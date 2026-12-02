@@ -265,7 +265,8 @@ export function WatchSurface({
   const thumbnail = preview?.artwork_url || remote?.artwork_url || (local ? libraryThumbnail(local) : null);
   const duration = readNumber(raw, 'duration') || remote?.duration || local?.duration || mediaDuration;
   const views = readNumber(raw, 'view_count') || remote?.view_count || null;
-  const sourceDescription = readString(raw, 'description');
+  // Timestamp offsets refer to the original string, including any leading whitespace.
+  const sourceDescription = typeof raw.description === 'string' && raw.description.trim() ? raw.description : null;
   const published = readString(raw, 'upload_date') || remote?.published_at;
   const sourceHeight = readNumber(raw, 'height');
   const knownResolution = readString(raw, 'resolution') || (sourceHeight ? `${sourceHeight}p` : null);

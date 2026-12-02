@@ -2,7 +2,7 @@ import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { expect, test, type Page } from '@playwright/test';
 
-import { item, mockApi, mockTitles, movieTitle, signIn, titleEpisodes, titleUserData } from './lumina-mock';
+import { fulfillRangeMedia, item, mockApi, mockTitles, movieTitle, signIn, titleEpisodes, titleUserData } from './lumina-mock';
 
 const OUT = process.env.WATCH_QUALITY_OUT;
 
@@ -135,11 +135,15 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 
       await mockApi(page, {});
       await mockTitles(page);
       const itemId = kind === 'movie' ? 'item-movie-4k' : 'item-ep-2-3';
+      const episodeSynopsis = '0:01 The keepers argue about the lamp.';
       if (kind === 'episode') {
         const episode = titleEpisodes[2][2];
+        await page.route(`**/api/library/${itemId}/media`, fulfillRangeMedia);
+        await page.route(`**/api/titles/${episode.id}`, route => route.fulfill({ json: { ...episode, overview: episodeSynopsis, versions: [] } }));
         await page.route(`**/api/library/${itemId}`, route => route.fulfill({ json: {
           ...item, id: itemId, title_id: episode.id, kind: 'episode', extractor: 'external_library',
-          metadata_json: { description: episode.overview },
+          metadata_json: { description: `  ${episodeSynopsis}` },
+          description_timestamps: [{ start: 2, end: 6, seconds: 1, label: '0:01' }],
         } }));
       }
       await page.route(`**/api/library/${itemId}/provenance`, (route) => route.fulfill({ json: {
@@ -160,7 +164,7 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 
       await expect(page.getByRole('link', { name: 'Duplicate episode from source' })).toHaveCount(0);
       await expect(page.getByRole('button', { name: 'Share', exact: true })).toBeVisible();
       const synopsis = details.getByText('Synopsis', { exact: true });
-      const copy = details.getByText((kind === 'episode' ? titleEpisodes[2][2].overview : movieTitle.overview) as string, { exact: true });
+      const copy = details.getByText((kind === 'episode' ? episodeSynopsis : movieTitle.overview) as string, { exact: true });
       await expect(copy).toHaveCount(1);
       const source = details.getByText('Source description', { exact: true });
       if (kind === 'episode') {
@@ -173,6 +177,13 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 
       }
       const wide = viewport.width > 960;
       await expect(copy).toBeVisible({ visible: wide });
+      if (wide && kind === 'episode') {
+        const video = page.locator('.lumina-player video').first();
+        await expect.poll(() => video.evaluate((media: HTMLVideoElement) => media.readyState)).toBeGreaterThan(0);
+        await video.evaluate((media: HTMLVideoElement) => { media.pause(); media.currentTime = 0; });
+        await details.getByRole('button', { name: 'Seek to 0:01' }).press('Enter');
+        await expect.poll(() => video.evaluate((media: HTMLVideoElement) => media.currentTime)).toBeCloseTo(1, 1);
+      }
       await page.setViewportSize({ width: wide ? 390 : 1440, height: viewport.height });
       await expect(copy).toBeVisible({ visible: !wide });
       await synopsis.press('Enter');

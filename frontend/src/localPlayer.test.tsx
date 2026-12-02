@@ -218,7 +218,7 @@ describe('LocalLibraryPlayer tracks and probe', () => {
     api.getLocalPlaybackOptions.mockRejectedValue(new Error('offline'));
     const onOptions = vi.fn();
     render(<LocalLibraryPlayer itemId="i2" kind="video" onOptions={onOptions} poster={null} title="Clip" />);
-    await waitFor(() => expect(onOptions).toHaveBeenCalledWith(null, 'i2', undefined));
+    await waitFor(() => expect(onOptions).toHaveBeenCalledWith(null, 'i2', undefined, true));
     expect((screen.getByLabelText('Clip video') as HTMLVideoElement).getAttribute('src')).toBe('/api/library/i2/media');
   });
 
@@ -238,9 +238,11 @@ describe('LocalLibraryPlayer tracks and probe', () => {
     api.startLocalPlaybackSession.mockResolvedValue({ session_id: 'recovered', mode: 'transcode', playback_url: '/api/playback-sessions/recovered/index.m3u8', start: 42 });
     api.stopLocalPlaybackSession.mockResolvedValue(undefined);
 
-    render(<LocalLibraryPlayer itemId="missing" kind="video" poster={null} request={{ max_height: 720 }} startAt={42} title="Clip" />);
+    const onOptions = vi.fn();
+    render(<LocalLibraryPlayer itemId="missing" kind="video" onOptions={onOptions} poster={null} request={{ max_height: 720 }} startAt={42} title="Clip" />);
 
     expect(await screen.findByText('This file is no longer available. Refresh the stream to check the current library item.')).toBeTruthy();
+    expect(onOptions).toHaveBeenCalledWith(null, 'missing', undefined, false);
     expect(screen.queryByText('Media file is not available.')).toBeNull();
     expect(screen.queryByLabelText('Clip video')).toBeNull();
     expect(document.body.innerHTML).not.toContain('/api/library/missing/media');

@@ -229,13 +229,13 @@ export function WatchSurface({
   const [mediaDuration, setMediaDuration] = useState<number | null>(null);
   const [sessionRequest, setSessionRequest] = useState<PlaybackSessionRequest>(NO_REQUEST);
   const [selectionRevision, setSelectionRevision] = useState(0);
-  const [sourceOptions, setSourceOptions] = useState<{ itemId: string; resolvedId?: string; options: LocalPlaybackOptions | null } | null>(null);
+  const [sourceOptions, setSourceOptions] = useState<{ itemId: string; resolvedId?: string; options: LocalPlaybackOptions | null; directFallback?: boolean } | null>(null);
   const playId = sessionRequest.version_id ?? local?.id ?? null;
   const activeFile = sourceOptions?.itemId === playId ? sourceOptions : null;
   const activeFileId = activeFile?.resolvedId ?? (activeFile?.options ? activeFile.itemId : null);
   const playbackOptions = activeFile?.options ?? null;
-  const onLocalOptions = useCallback((options: LocalPlaybackOptions | null, itemId: string, resolvedId?: string) => {
-    setSourceOptions({ itemId, resolvedId, options });
+  const onLocalOptions = useCallback((options: LocalPlaybackOptions | null, itemId: string, resolvedId?: string, directFallback?: boolean) => {
+    setSourceOptions({ itemId, resolvedId, options, directFallback });
   }, []);
   // A remote source that failed inspection is honestly unavailable, not "still downloadable".
   const inspectionProblem = remote && !preview ? sourceProblem : null;
@@ -561,8 +561,9 @@ export function WatchSurface({
   );
   const timelineDuration = playbackOptions?.facts?.duration ?? duration;
   const descriptionTimestamps = mediaTitle?.overview ? [] : preview?.description_timestamps || local?.description_timestamps || [];
+  const castingItemId = activeFileId ?? (activeFile?.directFallback ? playId : null);
   const playerExtensions = {
-    casting: local && activeFileId && !isAudioItem(local) ? <ChromecastPanel audioIndex={sessionRequest.audio_index ?? null} getMedia={() => playerRef.current} itemId={activeFileId} key={activeFileId} onProgress={(position, duration) => onPlaybackCheckpoint(local, position, duration, duration !== null && position >= duration - 1)} subtitle={subtitle} /> : undefined,
+    casting: local && castingItemId && !isAudioItem(local) ? <ChromecastPanel audioIndex={sessionRequest.audio_index ?? null} getMedia={() => playerRef.current} itemId={castingItemId} key={castingItemId} onProgress={(position, duration) => onPlaybackCheckpoint(local, position, duration, duration !== null && position >= duration - 1)} subtitle={subtitle} /> : undefined,
     ...(remote ? { unavailableAction } : {}),
     chapters: timelineDuration && markers.length ? <ChapterSeekMarkers chapters={markers} currentTime={currentTime} duration={timelineDuration} interactive={false} onSeek={seekPlayback} /> : undefined,
     theater: <TheaterModeControl onTheaterModeChange={onTheaterModeChange} shortcutEnabled={!mini} theaterMode={theaterMode} />,

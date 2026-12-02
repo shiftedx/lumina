@@ -19,8 +19,8 @@ type LocalPlayerProps = Omit<ComponentProps<typeof LuminaPlayer>, 'source' | 're
   onRequestChange?: (next: PlaybackSessionRequest) => void;
   /** Text subtitle tracks; carried in every playback mode. */
   tracks?: LuminaPlayerTrack[];
-  /** Probe result and the exact file selected for this watch request. */
-  onOptions?: (options: LocalPlaybackOptions | null, itemId: string, resolvedId?: string) => void;
+  /** Probe result, exact file, and whether a failed probe still permits direct play. */
+  onOptions?: (options: LocalPlaybackOptions | null, itemId: string, resolvedId?: string, directFallback?: boolean) => void;
   /** Where playback starts, in seconds: the resume point or the watch link's `t`. A later change seeks there. */
   startAt?: number;
   /** Changes when the same `startAt` is asked for again (the same moment pressed twice), so it seeks again. */
@@ -208,7 +208,15 @@ export function LocalLibraryPlayer({ itemId, kind, poster, extensions, onLoadedM
       },
       // An unreachable probe should not block a file the browser may still play. A definitive 404 must
       // not be hidden by that fallback: direct media would only repeat the same missing-source failure.
-      (error: unknown) => { if (active) { if (isMissingSourceProbe(error)) setSourceMissing(true); else if (error instanceof ApiRequestError && [409, 429].includes(error.status)) setDecisionProblem(error.message); else setProbeFailed(true); onOptionsRef.current?.(null, playId, selection.resolvedId); } },
+      (error: unknown) => {
+        if (!active) return;
+        const missing = isMissingSourceProbe(error);
+        const blocked = error instanceof ApiRequestError && [409, 429].includes(error.status);
+        if (missing) setSourceMissing(true);
+        else if (blocked) setDecisionProblem(error.message);
+        else setProbeFailed(true);
+        onOptionsRef.current?.(null, playId, selection.resolvedId, !missing && !blocked);
+      },
     );
     return () => { active = false; };
   }, [playId, selection, decisionAttempt, decisionBandwidthBps, decisionKey, request?.max_height]);

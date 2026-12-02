@@ -913,7 +913,9 @@ extension NativeProofJourney {
         try launchAndResetSession(extraLaunchArguments: ["--ui-testing-static-hero-artwork"])
         try signIn(using: fixture, waitsForAccount: false)
         try selectTourLibraryCategory("tv", screen: "libraryScreen")
-        try activate(element("libraryItem-\(fixture.showID)"))
+        let show = try revealLibraryItem(id: fixture.showID, named: "show for episode selection")
+        // The poster's context menu can make its visible button non-hittable in XCTest.
+        show.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
         let collection = element("videoCollectionScreen")
         try waitForExistence(collection, timeout: 20, named: "show collection")
 
@@ -960,20 +962,65 @@ extension NativeProofJourney {
                 .firstMatch
         }
 
-        try selectCollectionSeason(fixture.seasonID)
+        let phoneContentViewport = usesStandardPhonePushedChrome ? try standardPhoneNavigationViewport() : nil
+
+        func revealCollectionControl(_ control: XCUIElement, named name: String) throws {
+            try revealDetailElement(control, in: collection, named: name,
+                                    requiresHittable: phoneContentViewport == nil)
+        }
+
+        func tapCollectionControl(_ control: XCUIElement, named name: String) throws {
+            if let phoneContentViewport {
+                // XCTest can lose the hit point for controls in the scrolled collection.
+                let frame = control.frame
+                let visible = frame.intersection(phoneContentViewport)
+                guard !visible.isEmpty else { throw ProofFailure.ui("The \(name) is outside the content viewport.") }
+                control.coordinate(withNormalizedOffset: CGVector(
+                    dx: (visible.midX - frame.minX) / frame.width,
+                    dy: (visible.midY - frame.minY) / frame.height
+                )).tap()
+            } else {
+                try activate(control)
+            }
+        }
+
+        func closeEpisodePlayer() throws {
+            guard usesStandardPhonePushedChrome else {
+                try closePlayer()
+                return
+            }
+            let close = application!.buttons["closePlayerButton"]
+            if !close.exists {
+                let surface = application!.buttons["videoControlsSurface"]
+                try waitForExistence(surface, timeout: 10, named: "episode playback controls")
+                surface.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+            }
+            try waitForExistence(close, timeout: 10, named: "episode player close button")
+            close.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+            guard disappears(element("playbackScreen"), timeout: 10) else {
+                throw ProofFailure.ui("The episode player did not close.")
+            }
+        }
+
+        try selectCollectionSeason(fixture.seasonID, tapVisibleSelector: usesStandardPhonePushedChrome)
         let selectedEpisode = element("videoEpisode-\(fixture.secondEpisodeID)")
-        try revealDetailElement(selectedEpisode, in: collection, named: "episode to open in its show", requiresHittable: true)
-        try activate(selectedEpisode)
+        try revealCollectionControl(selectedEpisode, named: "episode to open in its show")
+        try tapCollectionControl(selectedEpisode, named: "episode to open in its show")
         try waitForExistence(element("playbackScreen"), timeout: 30, named: "selected episode playback")
-        try closePlayer()
+        try closeEpisodePlayer()
 
         try waitForExistence(collection, timeout: 20, named: "parent show after selecting an episode")
         XCTAssertFalse(element("detailScreen").exists,
                        "Selecting an episode must keep browsing in the parent show rather than open a standalone detail.")
         XCTAssertFalse(element("collectionEpisodeTitle").exists)
         XCTAssertTrue(waitUntil(timeout: 10) {
-            self.hasVisibleFrame(selectedEpisode) && selectedEpisode.isHittable
-        }, "Playback return must retain the selected episode card.")
+            guard let phoneContentViewport else {
+                return self.hasVisibleFrame(selectedEpisode) && selectedEpisode.isHittable
+            }
+            guard selectedEpisode.exists else { return false }
+            let frame = selectedEpisode.frame
+            return self.isFullyVerticallyContained(frame, in: phoneContentViewport) && frame.intersects(phoneContentViewport)
+        }, "Playback return must retain the visible selected episode card.")
         XCTAssertTrue(waitUntil(timeout: 10) { (self.element("videoSeasonSelector").value as? String) == "Season 1" },
                       "The episode's season must remain selected in the show.")
         XCTAssertTrue(waitUntil(timeout: 10) { (self.element("videoEpisode-\(fixture.secondEpisodeID)").value as? String) == "Selected" },
@@ -990,16 +1037,17 @@ extension NativeProofJourney {
         let selectedEpisodeText = aboutText(secondEpisodeAbout, in: selectedEpisodeAbout)
         if UIDevice.current.userInterfaceIdiom != .pad {
             XCTAssertFalse(hasVisibleFrame(selectedEpisodeText), "The phone initially collapses Synopsis.")
-            try activate(synopsisToggle)
+            try revealCollectionControl(synopsisToggle, named: "selected episode Synopsis")
+            try tapCollectionControl(synopsisToggle, named: "selected episode Synopsis")
         }
         try waitForExistence(selectedEpisodeText, timeout: 10, named: "expanded episode Synopsis")
         XCTAssertEqual(selectedEpisodeAbout.staticTexts.matching(NSPredicate(format: "label == %@", secondEpisodeAbout)).count, 1)
 
         let selectedEpisodeSource = aboutElement("mediaAboutSource", in: selectedEpisodeAbout)
         let sourceToggle = aboutElement("videoSynopsisSourceToggle", in: selectedEpisodeAbout)
-        try revealDetailElement(sourceToggle, in: collection, named: "episode source details", requiresHittable: true)
+        try revealCollectionControl(sourceToggle, named: "episode source details")
         XCTAssertFalse(hasVisibleFrame(selectedEpisodeSource), "Source details start collapsed.")
-        try activate(sourceToggle)
+        try tapCollectionControl(sourceToggle, named: "episode source details")
         try waitForExistence(selectedEpisodeSource, timeout: 10, named: "selected episode source credit")
         XCTAssertEqual(selectedEpisodeSource.label, "Source: \(secondEpisodeAboutSource)")
         try waitForExistence(aboutText(secondEpisodeAboutNote, in: selectedEpisodeAbout), timeout: 10,
@@ -1010,48 +1058,45 @@ extension NativeProofJourney {
         XCTAssertFalse(hasVisibleFrame(seriesAbout),
                        "The series About section must start collapsed behind its disclosure.")
         let seriesAboutToggle = element("seriesAboutToggle")
-        try revealDetailElement(seriesAboutToggle, in: collection,
-                                named: "series About disclosure", requiresHittable: true)
-        try activate(seriesAboutToggle)
+        try revealCollectionControl(seriesAboutToggle, named: "series About disclosure")
+        try tapCollectionControl(seriesAboutToggle, named: "series About disclosure")
         try waitForExistence(seriesAbout, timeout: 15, named: "expanded series About")
         let seriesSource = aboutElement("mediaAboutSource", in: seriesAbout)
         try waitForExistence(seriesSource, timeout: 15, named: "series About source")
         XCTAssertEqual(seriesSource.label, "Source: \(seriesAboutSource)")
         let showMore = aboutElement("mediaAboutShowMore", in: seriesAbout)
-        try revealDetailElement(showMore, in: collection,
-                                named: "series About Show more", requiresHittable: true)
-        try activate(showMore)
+        try revealCollectionControl(showMore, named: "series About Show more")
+        try tapCollectionControl(showMore, named: "series About Show more")
         let seriesFirstText = aboutText(seriesAboutFirstParagraph, in: seriesAbout)
         try waitForExistence(seriesFirstText, timeout: 15, named: "expanded series About opening synopsis")
         let seriesFinalText = aboutText(seriesAboutFinalParagraph, in: seriesAbout)
         try waitForExistence(seriesFinalText, timeout: 15, named: "expanded series About synopsis")
         let showLess = aboutElement("mediaAboutShowLess", in: seriesAbout)
-        try revealDetailElement(showLess, in: collection,
-                                named: "series About Show less", requiresHittable: true)
-        try activate(showLess)
+        try revealCollectionControl(showLess, named: "series About Show less")
+        try tapCollectionControl(showLess, named: "series About Show less")
         try waitForExistence(aboutElement("mediaAboutShowMore", in: seriesAbout), timeout: 15,
                              named: "collapsed series About synopsis")
 
         let otherSeasonID = try XCTUnwrap(fixture.secondSeasonID, "Generate the second synthetic show season.")
         XCTAssertFalse(element("seasonArtwork-\(fixture.seasonID)").exists,
                        "The season dropdown must replace season poster cards.")
-        try selectCollectionSeason(otherSeasonID, named: "Season 2")
+        try selectCollectionSeason(otherSeasonID, named: "Season 2", tapVisibleSelector: usesStandardPhonePushedChrome)
         try attachFrame(named: "Season dropdown showing second season episodes")
         let otherEpisodeID = try XCTUnwrap(fixture.secondSeasonEpisodeID, "Generate the second synthetic season episode.")
         let otherEpisode = element("videoEpisode-\(otherEpisodeID)")
-        try revealDetailElement(otherEpisode, in: collection, named: "episode in another show season", requiresHittable: true)
+        try revealCollectionControl(otherEpisode, named: "episode in another show season")
         XCTAssertTrue(waitUntil(timeout: 10) {
             (self.element("videoSeasonSelector").value as? String) == "Season 2"
                 && (self.element("videoEpisode-\(otherEpisodeID)").value as? String) == "Selected"
         }, "Switching seasons must retain the show and expose that season's selected episode.")
 
-        try selectCollectionSeason(fixture.seasonID)
+        try selectCollectionSeason(fixture.seasonID, tapVisibleSelector: usesStandardPhonePushedChrome)
 
         let siblingEpisode = element("videoEpisode-\(fixture.episodeID)")
-        try revealDetailElement(siblingEpisode, in: collection, named: "another episode in the selected season", requiresHittable: true)
-        try activate(siblingEpisode)
+        try revealCollectionControl(siblingEpisode, named: "another episode in the selected season")
+        try tapCollectionControl(siblingEpisode, named: "another episode in the selected season")
         try waitForExistence(element("playbackScreen"), timeout: 30, named: "sibling episode playback")
-        try closePlayer()
+        try closeEpisodePlayer()
         XCTAssertTrue(waitUntil(timeout: 10) {
             (self.element("videoEpisode-\(fixture.episodeID)").value as? String) == "Selected"
         }, "Selecting another episode must stay in the show and update its selected playback target.")
@@ -1061,12 +1106,14 @@ extension NativeProofJourney {
                                 named: "newly selected episode About", requiresHittable: false)
         let siblingEpisodeText = aboutText(episodeAbout, in: siblingEpisodeAbout)
         if UIDevice.current.userInterfaceIdiom != .pad {
-            try activate(aboutElement("videoSynopsisToggle", in: siblingEpisodeAbout))
+            let toggle = aboutElement("videoSynopsisToggle", in: siblingEpisodeAbout)
+            try revealCollectionControl(toggle, named: "newly selected episode Synopsis")
+            try tapCollectionControl(toggle, named: "newly selected episode Synopsis")
         }
         try waitForExistence(siblingEpisodeText, timeout: 15, named: "newly selected episode Synopsis")
         let siblingSourceToggle = aboutElement("videoSynopsisSourceToggle", in: siblingEpisodeAbout)
-        try revealDetailElement(siblingSourceToggle, in: collection, named: "sibling episode source details", requiresHittable: true)
-        try activate(siblingSourceToggle)
+        try revealCollectionControl(siblingSourceToggle, named: "sibling episode source details")
+        try tapCollectionControl(siblingSourceToggle, named: "sibling episode source details")
         XCTAssertEqual(aboutElement("mediaAboutSource", in: siblingEpisodeAbout).label,
                        "Source: \(episodeAboutSource)",
                        "Selecting a different episode must replace its source instead of using the series overview.")
@@ -1074,16 +1121,25 @@ extension NativeProofJourney {
                        "Selecting a different episode must replace the prior episode overview.")
 
         let play = element("playButton")
-        try revealDetailElement(play, in: collection, named: "selected episode play", requiresHittable: true)
+        try revealCollectionControl(play, named: "selected episode play")
         try attachFrame(named: "Standard iPhone visible selected episode Play")
-        _ = try startPlayback(using: "playButton")
+        try tapCollectionControl(play, named: "selected episode play")
+        let resumeChoice = element("resumePlaybackChoice")
+        let playback = element("playbackScreen")
+        guard waitUntil(timeout: 35, condition: { resumeChoice.exists || playback.exists }) else {
+            throw ProofFailure.timeout("The selected episode did not open playback or its Resume choice.")
+        }
+        if resumeChoice.exists {
+            try activate(resumeChoice.buttons.matching(NSPredicate(format: "label == %@", "Resume")).firstMatch)
+        }
+        try waitForExistence(playback, timeout: 35, named: "selected episode playback")
         _ = try await waitForServerProgress(api, identity: identity, itemID: fixture.episodeID, minimum: 1)
-        try activate(element("videoControlsSurface"))
-        try closePlayer()
+        try closeEpisodePlayer()
 
         // A horizontal drag that begins within the episode rail must stay in
         // the collection. This distinguishes rail interaction from the native
         // leading-edge Back gesture exercised below.
+        try revealCollectionControl(selectedEpisode, named: "episode rail before horizontal drag")
         let railStart = selectedEpisode.coordinate(withNormalizedOffset: CGVector(dx: 0.82, dy: 0.5))
         let railEnd = selectedEpisode.coordinate(withNormalizedOffset: CGVector(dx: 0.18, dy: 0.5))
         railStart.press(forDuration: 0.05, thenDragTo: railEnd)
@@ -1093,24 +1149,31 @@ extension NativeProofJourney {
             collection.swipeUp()
             try assertStandardPhoneCollectionHeader(in: collection, phase: "scrolled selected episode", requiresVisibleHeader: false)
 
-            // Start at the physical leading edge, in the hero gap above either
-            // horizontal rail. This verifies native interactive-pop rather than a
-            // generic swipe that could scroll season or episode content instead.
-            // First cancel a short drag: it must leave the collection in place.
-            let cancelledEdgeStart = application!.windows.firstMatch.coordinate(
-                withNormalizedOffset: CGVector(dx: 0.01, dy: 0.24)
-            )
-            let cancelledEdgeEnd = application!.windows.firstMatch.coordinate(
-                withNormalizedOffset: CGVector(dx: 0.07, dy: 0.24)
-            )
-            cancelledEdgeStart.press(forDuration: 0.05, thenDragTo: cancelledEdgeEnd)
+            let window = try applicationWindow()
+            let edgeY: CGFloat = 0.24
+            let edgeScreenY = window.frame.minY + window.frame.height * edgeY
+            let selector = element("videoSeasonSelector")
+            // Move the rail below the gesture after testing the scrolled header.
+            for _ in 0..<3 where selector.frame.minY < edgeScreenY + 44 {
+                collection.swipeDown(velocity: .fast)
+            }
+            XCTAssertGreaterThanOrEqual(selector.frame.minY, edgeScreenY + 44)
+            try attachFrame(named: "Collection hero before leading-edge Back")
+
+            let edgeStart = window.coordinate(withNormalizedOffset: CGVector(dx: 0.015, dy: edgeY))
+            let shortEdgeEnd = window.coordinate(withNormalizedOffset: CGVector(dx: 0.075, dy: edgeY))
+            edgeStart.press(forDuration: 0.05, thenDragTo: shortEdgeEnd,
+                            withVelocity: .slow, thenHoldForDuration: 0.5)
             try waitForExistence(collection, timeout: 15, named: "collection after cancelled leading-edge Back")
 
-            try performStandardPhoneLeadingEdgeBack(
-                from: collection,
-                to: element("libraryScreen"),
-                named: "focused show collection"
-            )
+            try assertStandardPhonePushedChrome(collection, named: "focused show collection")
+            let fullEdgeEnd = window.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: edgeY))
+            edgeStart.press(forDuration: 0.05, thenDragTo: fullEdgeEnd,
+                            withVelocity: .slow, thenHoldForDuration: 0.2)
+            guard disappears(collection, timeout: 15) else {
+                throw ProofFailure.ui("A completed leading-edge swipe must pop the focused show collection.")
+            }
+            try waitForExistence(element("libraryScreen"), timeout: 15, named: "Library after leading-edge Back")
         } else {
             try activate(application!.buttons.matching(identifier: "BackButton").firstMatch)
             try waitForExistence(element("libraryScreen"), timeout: 15, named: "Library after show Back")
@@ -1120,11 +1183,20 @@ extension NativeProofJourney {
         completed = true
     }
 
-    func selectCollectionSeason(_ seasonID: String, named seasonName: String = "Season 1") throws {
+    func selectCollectionSeason(
+        _ seasonID: String,
+        named seasonName: String = "Season 1",
+        tapVisibleSelector: Bool = false
+    ) throws {
         let selector = element("videoSeasonSelector")
         try revealDetailElement(selector, in: element("videoCollectionScreen"),
-                                named: "season dropdown", requiresHittable: true)
-        try activate(selector)
+                                named: "season dropdown", requiresHittable: !tapVisibleSelector)
+        if tapVisibleSelector {
+            // XCTest can report the visible SwiftUI menu as non-hittable after scrolling.
+            selector.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        } else {
+            try activate(selector)
+        }
         let identifiedOption = element("videoSeason-\(seasonID)")
         let option = identifiedOption.exists ? identifiedOption : application!.buttons[seasonName]
         try waitForHittable(option, timeout: 10, named: "season menu option")

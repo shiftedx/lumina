@@ -1,7 +1,7 @@
 import { useId, useState } from 'react';
 import { Play } from '../../luminaIcons';
 
-import { getPlaybackTracks, getTitle } from '../../api';
+import { ApiRequestError, getPlaybackTracks, getTitle } from '../../api';
 import type { TitleSummary } from '../../types';
 import { Button, Dialog } from '../../ui';
 import { episodeCode, formatRuntime, primaryAction, useFetched, versionAvailable, versionLabel } from '../titles/titleModel';
@@ -45,23 +45,26 @@ export function EpisodeDetails({ episode, onClose, onPlay }: {
   // The track lookup only follows a version in this episode's freshly authorized detail.
   const trackItemId = version && versionAvailable(version) ? version.item_id : null;
   const tracks = useFetched(trackItemId, (signal) => getPlaybackTracks(trackItemId!, signal));
+  // Playback can recover a stale item to a different cut, so wait for the exact-file lookup.
+  const trackUnavailable = tracks.error instanceof ApiRequestError && tracks.error.status === 404;
+  const playableItemId = !action?.reason && !tracks.loading && !trackUnavailable ? trackItemId : null;
   const shown = detail.data ?? episode;
-  const runtime = shown.runtime_seconds ?? version?.duration_seconds;
+  const runtime = version?.duration_seconds ?? shown.runtime_seconds;
   const description = [episodeCode(shown), formatRuntime(runtime) ?? (runtime ? `${runtime} sec` : null)].filter(Boolean).join(' · ');
 
   function play() {
-    if (!trackItemId || !detail.data || action?.reason) return;
+    if (!playableItemId || !detail.data) return;
     const { played, position_seconds, resume_item_id } = detail.data.user_data;
-    const start = !played && position_seconds > 0 && resume_item_id === trackItemId ? position_seconds : undefined;
+    const start = !played && position_seconds > 0 && resume_item_id === playableItemId ? position_seconds : undefined;
     onClose();
-    onPlay(trackItemId, start);
+    onPlay(playableItemId, start);
   }
 
   return (
     <Dialog
       className="t-episode-details"
       description={description}
-      footer={action ? <Button disabled={!trackItemId || Boolean(action.reason)} icon={<Play fill="currentColor" />} onClick={play} variant="primary">{action.label}</Button> : null}
+      footer={action ? <Button disabled={!playableItemId} icon={<Play fill="currentColor" />} onClick={play} variant="primary">{action.label}</Button> : null}
       onClose={onClose}
       open
       size="sheet"
@@ -69,6 +72,7 @@ export function EpisodeDetails({ episode, onClose, onPlay }: {
     >
       {detail.loading ? <p role="status">Loading episode details…</p> : null}
       {detail.error ? <p role="alert">Episode details are unavailable.</p> : null}
+      {detail.error && episode.overview ? <p>{episode.overview}</p> : null}
       {detail.data ? (
         <>
           <p>{shown.overview || 'No synopsis available.'}</p>
@@ -84,12 +88,14 @@ export function EpisodeDetails({ episode, onClose, onPlay }: {
             </fieldset>
           ) : version ? <p><span className="g-label">Version</span> {versionLabel(version)}</p> : null}
           {action?.reason ? <p>{action.reason}</p> : null}
-          {tracks.loading ? <p role="status">Checking audio and subtitles…</p> : (
+          {trackUnavailable ? <p role="alert">This version is no longer available.</p> : null}
+          {tracks.loading ? <p role="status">Checking audio and subtitles…</p> : null}
+          {!tracks.loading && !trackUnavailable ? (
             <dl className="t-episode-tracks">
               <TrackList complete={tracks.data?.embedded_tracks_known ?? false} label="Audio" tracks={tracks.data?.audio_tracks.map((track) => ({ ...track, id: track.index })) ?? []} />
               <TrackList complete={tracks.data?.embedded_tracks_known ?? false} label="Subtitles" tracks={tracks.data?.subtitle_tracks ?? []} />
             </dl>
-          )}
+          ) : null}
         </>
       ) : null}
     </Dialog>

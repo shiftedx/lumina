@@ -763,6 +763,7 @@ def test_stale_web_playback_recovers_only_a_visible_live_version(lib, monkeypatc
     monkeypatch.setattr(local_playback.sessions, "start", start)
     monkeypatch.setattr(local_playback, "media_tool", lambda db, name: name)
     admin = client_for("admin")
+    assert admin.get(f"/api/library/{old_id}/playback-tracks").status_code == 404
     options = admin.get(f"/api/library/{old_id}/playback-options")
     media = admin.get(f"/api/library/{old_id}/media")
     conversion = admin.post(f"/api/library/{old_id}/playback-sessions", params={"start": 42})

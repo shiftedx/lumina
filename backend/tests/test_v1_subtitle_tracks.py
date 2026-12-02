@@ -14,6 +14,7 @@ from app.config import settings
 from app.models import LibraryItem
 from app.services import local_playback_sessions as lps
 from app.services import subtitle_tracks
+from app.services.media_probe import MediaProbeService
 from app.services.subtitle_tracks import list_tracks
 from tests.test_v1_artifacts import _client, _download, household  # noqa: F401
 from tests.test_v1_probe import make_media, pytestmark  # noqa: F401  (skips without ffmpeg)
@@ -57,6 +58,11 @@ def test_embedded_and_sidecar_tracks_list_and_convert(household: None, monkeypat
         assert embedded.status_code == 200 and embedded.headers["content-type"].startswith("text/vtt")
         assert embedded.text.startswith("WEBVTT") and CUE_TIME.search(embedded.text) and "Hello there" in embedded.text
         assert "Sidecar there" in client.get(tracks[1]["url"]).text
+        with monkeypatch.context() as failed_probe:
+            failed_probe.setattr(MediaProbeService, "cached_facts", lambda *_: {"error": "ffprobe_unavailable"})
+            preview = client.get(f"/api/library/{item_id}/playback-tracks")
+        assert preview.status_code == 200
+        assert preview.json() == {"embedded_tracks_known": False, "audio_tracks": [], "subtitle_tracks": [tracks[1]]}
     assert len(list(subtitle_tracks.subtitle_cache_root().glob("*.vtt"))) == 2
 
     def no_extraction(*args, **kwargs):  # noqa: ANN002, ANN003

@@ -22,7 +22,7 @@ const prefs: PlaybackPrefs = { normalizeLoudness: true, autoSkip: { intro: false
 function menu(overrides: Partial<Parameters<typeof PlaybackMenu>[0]> = {}) {
   const props = {
     itemId: 'i1', options, versions: [], currentVersionId: 'i1', tracks: [track('s:0'), track('i:3', { label: 'English', format: 'image', origin: 'embedded', url: null })],
-    subtitle: null, onSubtitle: vi.fn(), request: {}, onRequestChange: vi.fn(), prefs, onPrefs: vi.fn(), capabilities: { ai_summaries: false, asr: false }, onTracksChanged: vi.fn(), ...overrides,
+    subtitle: null, onSubtitle: vi.fn(), request: {}, onRequestChange: vi.fn(), onVersionChange: vi.fn(), prefs, onPrefs: vi.fn(), capabilities: { ai_summaries: false, asr: false }, onTracksChanged: vi.fn(), ...overrides,
   };
   const view = render(<PlaybackMenu {...props} />);
   return { ...props, view };
@@ -47,7 +47,7 @@ describe('PlaybackMenu', () => {
     expect(props.onSubtitle).toHaveBeenLastCalledWith(props.tracks[1]);
     await expand('Version');
     await userEvent.click(screen.getByRole('group', { name: 'Available versions' }).querySelectorAll('input')[1]);
-    expect(props.onRequestChange).toHaveBeenLastCalledWith({ version_id: 'i9' });
+    expect(props.onVersionChange).toHaveBeenCalledWith('i9');
     await expand('Sound and skipping');
     await userEvent.click(screen.getByRole('checkbox', { name: 'Even out loudness' }));
     expect(props.onPrefs).toHaveBeenLastCalledWith({ normalizeLoudness: false });

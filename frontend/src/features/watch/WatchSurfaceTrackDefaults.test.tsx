@@ -13,8 +13,8 @@ const options: LocalPlaybackOptions = { mode: 'direct', reason: null, facts: nul
 ] };
 vi.mock('../../localPlayer', async (original) => ({
   ...(await original<typeof import('../../localPlayer')>()),
-  LocalLibraryPlayer: ({ onOptions, request, tracks, extensions }: { onOptions?: (next: LocalPlaybackOptions) => void; request?: PlaybackSessionRequest; tracks?: Array<{ id: string; default?: boolean }>; extensions?: { menu?: ReactNode } }) => {
-    useEffect(() => { onOptions?.(options); }, [onOptions]);
+  LocalLibraryPlayer: ({ itemId, onOptions, request, tracks, extensions }: { itemId: string; onOptions?: (next: LocalPlaybackOptions, itemId: string) => void; request?: PlaybackSessionRequest; tracks?: Array<{ id: string; default?: boolean }>; extensions?: { menu?: ReactNode } }) => {
+    useEffect(() => { onOptions?.(options, itemId); }, [onOptions, itemId]);
     return <div><output aria-label="Resolved audio">{request?.audio_index ?? 'default'}</output><output aria-label="Resolved subtitles">{tracks?.find((track) => track.default)?.id ?? 'off'}</output>{extensions?.menu}</div>;
   },
 }));
@@ -37,7 +37,7 @@ describe('member track defaults in playback', () => {
     const props = { selection: { kind: 'library' as const, item }, captions };
     const view = render(watchSurface(props));
     await waitFor(() => expect(screen.getByRole('status', { name: 'Resolved audio' }).textContent).toBe('4'));
-    expect(screen.getByRole('status', { name: 'Resolved subtitles' }).textContent).toBe('e:6');
+    await waitFor(() => expect(screen.getByRole('status', { name: 'Resolved subtitles' }).textContent).toBe('e:6'));
     await userEvent.click(screen.getByRole('button', { name: 'Playback settings' }));
     await userEvent.click(screen.getByRole('radio', { name: 'English audio' }));
     await userEvent.click(screen.getByRole('radio', { name: 'Off' }));

@@ -177,8 +177,8 @@ def _playback_device(db: Session, request: Request) -> str:
     return getattr(request.state, "connected_app_id", None) or "web"
 
 
-def get_local_playback(item_id: str, request: Request, profiles: str | None = Query(None, max_length=2048), bandwidth_bps: int | None = Query(None, ge=100_000, le=1_000_000_000), current_user: User = Depends(get_current_user), db: Session = Depends(get_db, scope="function")) -> LocalPlaybackResponse:
-    item = playback_item_or_404(db, item_id, current_user)
+def get_local_playback(item_id: str, request: Request, profiles: str | None = Query(None, max_length=2048), bandwidth_bps: int | None = Query(None, ge=100_000, le=1_000_000_000), current_user: User = Depends(get_current_user), db: Session = Depends(get_db, scope="function"), *, exact: bool = False) -> LocalPlaybackResponse:
+    item = playback_item_or_404(db, item_id, current_user, exact=exact)
     screen_time.enforce(db, current_user, fresh=True)  # the web player asks this before every start, direct play too
     try:
         facts = MediaProbeService(db).facts(item)
@@ -349,13 +349,18 @@ def stop_playback_session(session_id: str, current_user: User = Depends(get_curr
         log_playback("local_playback.stop", "stopped", playback=session_id[:8])
 
 
-def list_subtitle_tracks(item_id: str, current_user: User = Depends(get_current_user), db: Session = Depends(get_db, scope="function")) -> list[SubtitleTrack]:
-    item = playback_item_or_404(db, item_id, current_user)
+def list_subtitle_tracks(item_id: str, current_user: User = Depends(get_current_user), db: Session = Depends(get_db, scope="function"), *, exact: bool = False) -> list[SubtitleTrack]:
+    item = playback_item_or_404(db, item_id, current_user, exact=exact)
     try:
         facts = MediaProbeService(db).facts(item)
     except FileNotFoundError as exc:
         raise HTTPException(status_code=404, detail=MEDIA_UNAVAILABLE) from exc
-    return _subtitle_tracks(db, item, facts)
+    tracks = _subtitle_tracks(db, item, facts)
+    if exact:
+        for track in tracks:
+            if track.url:
+                track.url += "?exact=true"
+    return tracks
 
 
 def _subtitle_tracks(db: Session, item: LibraryItem, facts: dict[str, Any]) -> list[SubtitleTrack]:
@@ -379,8 +384,8 @@ def get_playback_tracks(item_id: str, current_user: User = Depends(get_current_u
     )
 
 
-def get_subtitle_vtt(item_id: str, track_id: str, current_user: User = Depends(get_current_user), db: Session = Depends(get_db, scope="function")) -> Response:
-    item = playback_item_or_404(db, item_id, current_user)
+def get_subtitle_vtt(item_id: str, track_id: str, current_user: User = Depends(get_current_user), db: Session = Depends(get_db, scope="function"), *, exact: bool = False) -> Response:
+    item = playback_item_or_404(db, item_id, current_user, exact=exact)
     word_filter = profanity.member_filter(db, current_user)  # read before db.close(); driven by the pref, never the URL
     if track_id.startswith("t:"):
         transcript = db.get(Transcript, track_id[2:])

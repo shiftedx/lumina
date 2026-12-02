@@ -19,12 +19,14 @@ type LocalPlayerProps = Omit<ComponentProps<typeof LuminaPlayer>, 'source' | 're
   onRequestChange?: (next: PlaybackSessionRequest) => void;
   /** Text subtitle tracks; carried in every playback mode. */
   tracks?: LuminaPlayerTrack[];
-  /** The probe result for the playback menu and loudness; null when the probe is unreachable. */
-  onOptions?: (options: LocalPlaybackOptions | null, itemId: string) => void;
+  /** Probe result and the exact file selected for this watch request. */
+  onOptions?: (options: LocalPlaybackOptions | null, itemId: string, resolvedId?: string) => void;
   /** Where playback starts, in seconds: the resume point or the watch link's `t`. A later change seeks there. */
   startAt?: number;
   /** Changes when the same `startAt` is asked for again (the same moment pressed twice), so it seeks again. */
   startKey?: number;
+  /** A deliberate version selection can reopen the same requested item after recovery. */
+  selectionRevision?: number;
 };
 
 export const STOPPED_BY_ADMIN_MESSAGE = 'Playback was stopped by the server owner.';
@@ -101,21 +103,27 @@ export function playbackFactsLabel(options: LocalPlaybackOptions | null): string
 }
 
 /** Plays a Library item through the path its probed codecs and the member's choices actually need. */
-export function LocalLibraryPlayer({ itemId, kind, poster, extensions, onLoadedMetadata, request, onRequestChange, tracks, onOptions, startAt = 0, startKey, ...playerProps }: LocalPlayerProps) {
+export function LocalLibraryPlayer({ itemId, kind, poster, extensions, onLoadedMetadata, request, onRequestChange, tracks, onOptions, startAt = 0, startKey, selectionRevision = 0, ...playerProps }: LocalPlayerProps) {
   const playId = request?.version_id ?? itemId;
+  const selectionKey = `${itemId}|${playId}|${selectionRevision}`;
+  // Keep the negotiated file across quality and codec changes, even while options are loading.
+  const selectionRef = useRef<{ key: string; resolvedId?: string }>({ key: selectionKey });
+  if (selectionRef.current.key !== selectionKey) selectionRef.current = { key: selectionKey };
+  const selection = selectionRef.current;
   const bandwidthRef = useRef<{ playId: string; value: number | undefined } | null>(null);
   if (bandwidthRef.current?.playId !== playId) bandwidthRef.current = { playId, value: initialPlaybackBandwidthBps() };
   const bandwidthBps = bandwidthRef.current.value;
   // A member quality choice replaces the advisory initial decision. Do not reuse the capped prefetch for it.
   const decisionBandwidthBps = request?.max_height == null ? bandwidthBps : undefined;
-  const decisionKey = `${playId}|${request?.max_height ?? 'automatic'}`;
+  const decisionKey = `${selectionKey}|${request?.max_height ?? 'automatic'}`;
   const key = requestKey(request);
+  const choice = `${itemId}|${selectionRevision}|${key}`;
   const [options, setOptions] = useState<LocalPlaybackOptions | null>(null);
   const [optionsKey, setOptionsKey] = useState<string | null>(null);
   const decisionOptions = optionsKey === decisionKey ? options : null;
   const [probeFailed, setProbeFailed] = useState(false);
   const [decisionProblem, setDecisionProblem] = useState<string | null>(null);
-  const resolvedId = decisionOptions?.resolved_item_id;
+  const resolvedId = selection.resolvedId;
   const directId = resolvedId ?? playId;
   const directUrl = libraryMediaUrl(directId, resolvedId !== undefined);
   useEffect(() => () => { void stopDirectPlayback(directId).catch(() => undefined); }, [directId]);
@@ -136,7 +144,7 @@ export function LocalLibraryPlayer({ itemId, kind, poster, extensions, onLoadedM
   useEffect(() => { playStartRef.current ??= takePlayIntent(); }, []); // ??=: StrictMode runs this twice
   const [suggestLower, setSuggestLower] = useState(false);
   const restartedRef = useRef(false);
-  const choiceRef = useRef(`${itemId}|${key}`);
+  const choiceRef = useRef(choice);
   // The position the current session was asked for; copied video can start a little before it (session.start).
   const askedRef = useRef(0);
   const mediaRef = useRef<HTMLMediaElement | null>(null);
@@ -148,7 +156,7 @@ export function LocalLibraryPlayer({ itemId, kind, poster, extensions, onLoadedM
   const resumePlayingRef = useRef(true);
   const onOptionsRef = useRef(onOptions);
   onOptionsRef.current = onOptions;
-  if (choiceRef.current !== `${itemId}|${key}`) {
+  if (choiceRef.current !== choice) {
     choiceStartRef.current = Math.floor(mediaRef.current?.currentTime ?? 0);
     resumePlayingRef.current = mediaRef.current ? !mediaRef.current.paused : true;
   }
@@ -178,7 +186,7 @@ export function LocalLibraryPlayer({ itemId, kind, poster, extensions, onLoadedM
     return true;
   };
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     let active = true;
     setOptions(null);
     setOptionsKey(null);
@@ -186,27 +194,35 @@ export function LocalLibraryPlayer({ itemId, kind, poster, extensions, onLoadedM
     setDecisionProblem(null);
     setSourceMissing(false);
     setSession(null);
-    ((decisionAttempt || request?.max_height != null ? null : takePrefetchedOptions(playId, decisionBandwidthBps))
-      ?? (decisionBandwidthBps === undefined ? getLocalPlaybackOptions(playId) : getLocalPlaybackOptions(playId, decisionBandwidthBps))).then(
-      (next) => { if (active) { setOptions(next); setOptionsKey(decisionKey); onOptionsRef.current?.(next, playId); } },
+    const pinnedId = selection.resolvedId;
+    const prefetched = pinnedId || decisionAttempt || request?.max_height != null ? null : takePrefetchedOptions(playId, decisionBandwidthBps);
+    (prefetched ?? (pinnedId
+      ? getLocalPlaybackOptions(pinnedId, decisionBandwidthBps, true)
+      : decisionBandwidthBps === undefined ? getLocalPlaybackOptions(playId) : getLocalPlaybackOptions(playId, decisionBandwidthBps))).then(
+      (next) => {
+        if (!active) return;
+        selection.resolvedId ??= next.resolved_item_id;
+        setOptions(next);
+        setOptionsKey(decisionKey);
+        onOptionsRef.current?.(next, playId, selection.resolvedId);
+      },
       // An unreachable probe should not block a file the browser may still play. A definitive 404 must
       // not be hidden by that fallback: direct media would only repeat the same missing-source failure.
-      (error: unknown) => { if (active) { if (isMissingSourceProbe(error)) setSourceMissing(true); else if (error instanceof ApiRequestError && [409, 429].includes(error.status)) setDecisionProblem(error.message); else setProbeFailed(true); onOptionsRef.current?.(null, playId); } },
+      (error: unknown) => { if (active) { if (isMissingSourceProbe(error)) setSourceMissing(true); else if (error instanceof ApiRequestError && [409, 429].includes(error.status)) setDecisionProblem(error.message); else setProbeFailed(true); onOptionsRef.current?.(null, playId, selection.resolvedId); } },
     );
     return () => { active = false; };
-  }, [playId, decisionAttempt, decisionBandwidthBps, decisionKey, request?.max_height]);
+  }, [playId, selection, decisionAttempt, decisionBandwidthBps, decisionKey, request?.max_height]);
 
   // A new choice (version, audio, subtitle, quality) restarts at the current position, like a far seek.
   // A new item starts from the beginning and resets the choice memory.
   useEffect(() => {
-    const next = `${itemId}|${key}`;
-    if (choiceRef.current === next) return;
+    if (choiceRef.current === choice) return;
     const sameItem = choiceRef.current.split('|', 1)[0] === itemId;
-    choiceRef.current = next;
+    choiceRef.current = choice;
     setSuggestLower(false);
     restartedRef.current = sameItem;
     setTarget({ start: sameItem ? choiceStartRef.current : 0, key });
-  }, [itemId, key]);
+  }, [choice, itemId, key]);
 
   // A new watch-link time for the open item seeks there; a converted session restarts through its seeking handler.
   useEffect(() => {

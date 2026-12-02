@@ -763,7 +763,8 @@ def test_stale_web_playback_recovers_only_a_visible_live_version(lib, monkeypatc
         probed.append(path)
         start, end = (4, 18) if path == old_path else (9, 26)
         chapters = [] if provider and path == new_path else [{"title": "Opening", "start_time": start, "end_time": end}]
-        return {**facts, "chapters": chapters}
+        subtitle = {"index": 2, "type": "subtitle", "codec": "subrip", "title": path.stem}
+        return {**facts, "chapters": chapters, "streams": [*facts["streams"], subtitle]}
     monkeypatch.setattr(MediaProbeService, "_probe", probe)
     started = []
     def start(**kwargs):
@@ -771,6 +772,7 @@ def test_stale_web_playback_recovers_only_a_visible_live_version(lib, monkeypatc
         return SimpleNamespace(id="recovered", mode="remux", media_start=kwargs["start"], kind="remux", info={})
     monkeypatch.setattr(local_playback.sessions, "start", start)
     monkeypatch.setattr(local_playback, "media_tool", lambda db, name: name)
+    monkeypatch.setattr(local_playback.subtitle_tracks, "vtt_body", lambda track_id, **kwargs: f"WEBVTT\n\n{kwargs['source'].stem}")
     admin = client_for("admin")
     if blocked is None:
         original = admin.get(f"/api/library/{old_id}/segments").json()["segments"]
@@ -791,6 +793,8 @@ def test_stale_web_playback_recovers_only_a_visible_live_version(lib, monkeypatc
         media = admin.get(f"/api/library/{old_id}/media")
         conversion = admin.post(f"/api/library/{old_id}/playback-sessions", params={"start": 42})
         assert (options.status_code, media.status_code, conversion.status_code) == (404, 404, 404)
+        assert admin.get(f"/api/library/{old_id}/playback-options", params={"exact": True}).status_code == 404
+        assert admin.get(f"/api/library/{old_id}/subtitle-tracks", params={"exact": True}).status_code == 404
         assert not probed
         assert not started
     else:
@@ -811,6 +815,14 @@ def test_stale_web_playback_recovers_only_a_visible_live_version(lib, monkeypatc
         assert probed == [new_path]
 
         write(old_path, b"old-version")
+        exact = {"exact": True}
+        options_url = f"/api/library/{resolved_id}/playback-options"
+        subtitle_url = f"/api/library/{resolved_id}/subtitle-tracks"
+        assert admin.get(options_url, params=exact).json()["resolved_item_id"] == resolved_id
+        tracks = admin.get(subtitle_url, params=exact).json()
+        vtt_url = tracks[0]["url"]
+        assert vtt_url == f"{subtitle_url}/e%3A2.vtt?exact=true"
+        assert admin.get(vtt_url).text.endswith(new_path.stem)
         media_url = f"/api/library/{resolved_id}/media"
         conversion_url = f"/api/library/{resolved_id}/playback-sessions"
         media = admin.get(media_url, params={"exact": True}, headers={"Range": "bytes=0-10"})
@@ -824,6 +836,11 @@ def test_stale_web_playback_recovers_only_a_visible_live_version(lib, monkeypatc
         assert admin.get(f"/api/library/{resolved_id}/segments").json() == replacement_segments
 
         new_path.unlink()
+        assert admin.get(options_url, params=exact).status_code == 404
+        assert admin.get(subtitle_url, params=exact).status_code == 404
+        assert admin.get(vtt_url).status_code == 404
+        assert admin.get(options_url).json()["resolved_item_id"] == old_id
+        assert admin.get(subtitle_url + "/e%3A2.vtt").text.endswith(old_path.stem)
         assert admin.get(media_url, params={"exact": True}).status_code == 404
         assert admin.post(conversion_url, params={"exact": True}).status_code == 404
         assert len(started) == 1

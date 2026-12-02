@@ -562,8 +562,8 @@ export const searchLibrary = (query: string, limit = 12, scope?: SearchScope, op
 
 export const libraryMediaUrl = (id: string, exact = false): string => `${apiBaseUrl}/api/library/${enc(id)}/media${qs({ exact: exact || undefined })}`;
 const localPlaybackProfiles = (): string | undefined => browserSupportedPlaybackProfiles().join(',') || undefined;
-export const getLocalPlaybackOptions = (id: string, bandwidthBps?: number): Promise<LocalPlaybackOptions> =>
-  requestJson(`/api/library/${enc(id)}/playback-options${qs({ profiles: localPlaybackProfiles(), bandwidth_bps: bandwidthBps })}`, undefined, { timeoutMs: 30000 });
+export const getLocalPlaybackOptions = (id: string, bandwidthBps?: number, exact = false): Promise<LocalPlaybackOptions> =>
+  requestJson(`/api/library/${enc(id)}/playback-options${qs({ profiles: localPlaybackProfiles(), bandwidth_bps: bandwidthBps, exact: exact || undefined })}`, undefined, { timeoutMs: 30000 });
 export const getPlaybackTracks = (id: string, signal?: AbortSignal): Promise<PlaybackTracks> =>
   requestJson(`/api/library/${enc(id)}/playback-tracks`, undefined, { ...BACKGROUND, signal, timeoutMs: 30000 });
 export const startLocalPlaybackSession = (id: string, start = 0, request?: PlaybackSessionRequest, bandwidthBps?: number, exact = false): Promise<LocalPlaybackSession> =>
@@ -1044,7 +1044,7 @@ export const discoverHouseholdTransfer = (provider: HouseholdTransferProvider, p
   post(`/api/admin/household-transfer/${provider}/discover`, payload, { signal, timeoutMs: 120000 });
 export const runTranscodeDiagnostics = (): Promise<TranscodeDiagnostics> => post('/api/admin/media-server/transcode-diagnostics', undefined, { timeoutMs: 90_000 });
 
-export const listSubtitleTracks = (itemId: string): Promise<SubtitleTrack[]> => requestJson(`/api/library/${enc(itemId)}/subtitle-tracks`, undefined, BACKGROUND);
+export const listSubtitleTracks = (itemId: string, exact = false): Promise<SubtitleTrack[]> => requestJson(`/api/library/${enc(itemId)}/subtitle-tracks${qs({ exact: exact || undefined })}`, undefined, BACKGROUND);
 export type SubtitleJobRequest = { kind: 'generate' } | { kind: 'sync'; trackId: string } | { kind: 'translate'; trackId: string; targetLanguage: string };
 export function requestSubtitleJob(itemId: string, request: SubtitleJobRequest): Promise<EnrichmentJob> {
   const base = `/api/library/${enc(itemId)}/subtitle-tracks`;

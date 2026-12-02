@@ -78,20 +78,53 @@ describe('Watch for a title', () => {
     expect(synopsis.closest('details')?.hasAttribute('open')).toBe(false);
   });
 
-  it('uses the recovered cut for media, segments, and provider chapters', async () => {
+  it('keeps the recovered cut across quality changes and file-specific lookups', async () => {
     available();
-    api.getLocalPlaybackOptions.mockResolvedValue({
-      ...direct, resolved_item_id: 'i-e1-replacement',
+    const recovered = 'i-e1-replacement';
+    const options = {
+      ...direct, resolved_item_id: recovered, quality_heights: [480],
       facts: { ...direct.facts, chapters: [{ start_time: 20, end_time: 40, title: 'Replacement chapter' }] },
-    });
+      audio_tracks: [
+        { index: 6, label: 'Replacement default audio', language: 'spa', default: true },
+        { index: 7, label: 'Replacement commentary', language: 'eng', default: false },
+      ],
+    };
+    api.getLocalPlaybackOptions.mockResolvedValueOnce(options).mockImplementation(async (id) =>
+      id === recovered ? options : { ...direct, resolved_item_id: item.id });
+    const originalCaption = { ...textTrack, label: 'Original cut captions' };
+    const replacementCaption = { ...textTrack, label: 'Replacement cut captions', url: textTrack.url?.replace(item.id, recovered) };
+    api.listSubtitleTracks.mockImplementation(async (id) => [id === recovered ? replacementCaption : originalCaption]);
+    api.startLocalPlaybackSession.mockResolvedValue({ session_id: 'replacement', mode: 'transcode', playback_url: '/api/playback-sessions/replacement/index.m3u8', start: 31 });
+    api.stopLocalPlaybackSession.mockResolvedValue(undefined);
+    const onPlaybackCheckpoint = vi.fn();
     render(watchSurface({
       selection: { kind: 'library', item: { ...item, chapters: [{ start_time: 10, title: 'Missing cut chapter' }] } },
+      captions: { size: 'medium', background: 'shadow', tracks: { audioLanguages: ['es'], subtitleLanguages: [], subtitlesEnabled: false, forcedOnly: false, preferSdh: false } },
+      onPlaybackCheckpoint,
+      playbackPrefs: { normalizeLoudness: false, profanity: { enabled: true, words: ['example'] }, autoSkip: { intro: false, credits: false, recap: false } },
     }));
-    await waitFor(() => expect(document.querySelector('video')?.getAttribute('src')).toBe('/api/library/i-e1-replacement/media?exact=true'));
+    const video = await waitFor(() => {
+      const media = screen.getByLabelText('Episode 1 video') as HTMLVideoElement;
+      expect(media.getAttribute('src')).toBe(`/api/library/${recovered}/media?exact=true`);
+      return media;
+    });
     await userEvent.click(screen.getByRole('tab', { name: 'Moments' }));
     expect(await screen.findByRole('button', { name: /Replacement chapter/ })).toBeTruthy();
     expect(screen.queryByRole('button', { name: /Missing cut chapter/ })).toBeNull();
-    await waitFor(() => expect(api.getMediaSegments).toHaveBeenCalledExactlyOnceWith('i-e1-replacement'));
+    await waitFor(() => expect(api.getMediaSegments).toHaveBeenCalledExactlyOnceWith(recovered));
+    expect(api.getMuteRanges).toHaveBeenCalledExactlyOnceWith(recovered);
+    await userEvent.click(screen.getByRole('button', { name: 'Playback settings' }));
+    expect((screen.getByRole('radio', { name: 'Replacement default audio' }) as HTMLInputElement).checked).toBe(true);
+    await userEvent.click(await screen.findByRole('radio', { name: /Replacement cut captions/ }));
+    expect(screen.queryByRole('radio', { name: /Original cut captions/ })).toBeNull();
+    expect(video.querySelector('track[default]')?.getAttribute('src')).toBe(replacementCaption.url);
+    Object.defineProperty(video, 'duration', { value: 1320 });
+    video.currentTime = 31;
+    fireEvent.timeUpdate(video);
+    expect(onPlaybackCheckpoint).toHaveBeenCalledWith(expect.objectContaining({ id: item.id }), 31, 1320, false);
+    await userEvent.click(screen.getByRole('radio', { name: '480p' }));
+    await waitFor(() => expect(api.startLocalPlaybackSession).toHaveBeenCalledExactlyOnceWith(recovered, 31, { audio_index: 6, max_height: 480 }, undefined, true));
+    expect(api.getLocalPlaybackOptions).toHaveBeenLastCalledWith(recovered, undefined, true);
   });
 
   it('keeps the active tool when title detail changes the library layout', async () => {
@@ -186,6 +219,7 @@ describe('Watch for a title', () => {
     // The old file's burned-in stream does not carry over; the new version's own tracks load.
     await waitFor(() => expect(api.startLocalPlaybackSession).toHaveBeenLastCalledWith('i-e1', 312, { version_id: 'i-e1-sd' }));
     await waitFor(() => expect(api.listSubtitleTracks).toHaveBeenLastCalledWith('i-e1-sd'));
+    await userEvent.click(screen.getByRole('button', { name: 'Playback settings' }));
     expect((screen.getByRole('radio', { name: 'Off' }) as HTMLInputElement).checked).toBe(true);
   });
 });

@@ -70,11 +70,15 @@ END=90000
 title=Act Two
 """)
     direct = season / "Realstack Chapters S01E01 - Original.mp4"
-    ffmpeg(*SEEK_LAVFI, "-i", metadata, "-map_chapters", "2", *H264, "-shortest", direct)
+    ffmpeg(*SEEK_LAVFI, "-i", metadata, "-map_chapters", "2", "-vf", "scale=960:540", *H264, "-shortest", direct)
     ffmpeg("-i", direct, "-map", "0:v:0", "-map", "0:a:0", "-map_chapters", "0", *MPEG4,
            season / "Realstack Chapters S01E01 - Compatible.mkv")
     ffmpeg("-i", direct, "-map", "0:v:0", "-map", "0:a:0", "-map_chapters", "-1", "-c", "copy",
            season / "Realstack Chapters S01E01 - Alternate.mp4")
+    for version, language, cue in (("Alternate", "eng", "Original choice only"), ("Compatible", "fra", "Recovered cut only")):
+        (season / f"Realstack Chapters S01E01 - {version}.{language}.srt").write_text(
+            f"1\n00:00:05,000 --> 00:01:25,000\n{cue}\n"
+        )
 
 
 def build_media(media: Path) -> None:

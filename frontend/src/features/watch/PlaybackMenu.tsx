@@ -31,9 +31,10 @@ const NO_TRACKS: SubtitleTrack[] = [];
 const TURNED_OFF = 'Turned off by the vault owner.';
 
 /** The item's subtitle tracks; `reload` after a job adds one. An unavailable list (404, offline) means none. */
-export function useSubtitleTracks(itemId: string | null) {
+export function useSubtitleTracks(itemId: string | null, exact = false) {
   const [revision, setRevision] = useState(0);
-  const tracks = useFetched(itemId, () => listSubtitleTracks(itemId as string), revision);
+  const key = itemId && exact ? `${itemId}?exact` : itemId;
+  const tracks = useFetched(key, () => exact ? listSubtitleTracks(itemId as string, true) : listSubtitleTracks(itemId as string), revision);
   return { tracks: tracks.data ?? NO_TRACKS, reload: () => setRevision((value) => value + 1) };
 }
 
@@ -50,17 +51,17 @@ function PlaybackSection({ title, value, group, children }: { title: string; val
 }
 
 /** Drives LocalLibraryPlayer `request`: it restarts where the member is, only when a session is needed. */
-export function PlaybackMenu({ itemId, options, versions, currentVersionId, tracks, subtitle, onSubtitle, request, onRequestChange, prefs, onPrefs, capabilities, onTracksChanged, captions, onCaptionsChange }: {
-  itemId: string;
+export function PlaybackMenu({ itemId, options, versions, currentVersionId, tracks, subtitle, onSubtitle, request, onRequestChange, onVersionChange, prefs, onPrefs, capabilities, onTracksChanged, captions, onCaptionsChange }: {
+  itemId: string | null;
   options: LocalPlaybackOptions | null;
   versions: TitleVersion[];
-  /** The Library item that was opened; picking it again clears `version_id`. */
   currentVersionId: string;
   tracks: SubtitleTrack[];
   subtitle: string | null;
   onSubtitle: (track: SubtitleTrack | null) => void;
   request: PlaybackSessionRequest;
   onRequestChange: (next: PlaybackSessionRequest) => void;
+  onVersionChange: (itemId: string) => void;
   prefs: PlaybackPrefs;
   onPrefs: (patch: Partial<PlaybackPrefs>) => void;
   capabilities: EnrichmentCapabilities | null;
@@ -99,10 +100,11 @@ export function PlaybackMenu({ itemId, options, versions, currentVersionId, trac
   const audio = options?.audio_tracks ?? [];
   const defaultAudio = audio.find((entry) => entry.default)?.index ?? audio[0]?.index ?? null;
   const selectedAudio = audio.find((entry) => entry.index === (request.audio_index ?? defaultAudio));
-  const selectedVersion = versions.find((version) => version.item_id === (request.version_id ?? currentVersionId));
+  const selectedVersion = versions.find((version) => version.item_id === currentVersionId);
   const playbackFacts = playbackFactsLabel(options);
 
   async function start(request: SubtitleJobRequest) {
+    if (!itemId) return;
     setJobError(null);
     try {
       setJob(await requestSubtitleJob(itemId, request));
@@ -113,7 +115,7 @@ export function PlaybackMenu({ itemId, options, versions, currentVersionId, trac
   }
   const action = (key: keyof typeof reasons, label: string, request: SubtitleJobRequest | null) => (
     <>
-      <Button aria-describedby={reasons[key] ? `${id}-${key}` : undefined} disabled={Boolean(reasons[key]) || busy || !request} onClick={() => { if (request) void start(request); }} variant="secondary">{label}</Button>
+      <Button aria-describedby={reasons[key] ? `${id}-${key}` : undefined} disabled={Boolean(reasons[key]) || busy || !itemId || !request} onClick={() => { if (request) void start(request); }} variant="secondary">{label}</Button>
       {reasons[key] ? <p className="playback-menu-reason" id={`${id}-${key}`}>{reasons[key]}</p> : null}
     </>
   );
@@ -164,7 +166,7 @@ export function PlaybackMenu({ itemId, options, versions, currentVersionId, trac
       {versions.length > 1 ? (
         <PlaybackSection group={id} title="Version" value={selectedVersion ? versionLabel(selectedVersion) : `${versions.length} files`}>
           <fieldset aria-label="Available versions">
-            {versions.map((version) => <label key={version.item_id}><input checked={selectedVersion?.item_id === version.item_id} disabled={!versionAvailable(version)} name={`${id}-version`} onChange={() => onRequestChange({ ...request, version_id: version.item_id === currentVersionId ? null : version.item_id })} type="radio" /> <span>{versionLabel(version)}</span></label>)}
+            {versions.map((version) => <label key={version.item_id}><input checked={selectedVersion?.item_id === version.item_id} disabled={!versionAvailable(version)} name={`${id}-version`} onChange={() => onVersionChange(version.item_id)} type="radio" /> <span>{versionLabel(version)}</span></label>)}
           </fieldset>
         </PlaybackSection>
       ) : null}

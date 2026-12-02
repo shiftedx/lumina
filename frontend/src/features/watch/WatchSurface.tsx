@@ -228,11 +228,15 @@ export function WatchSurface({
   // the playing element's own duration is the one source that's always right once it loads.
   const [mediaDuration, setMediaDuration] = useState<number | null>(null);
   const [sessionRequest, setSessionRequest] = useState<PlaybackSessionRequest>(NO_REQUEST);
-  const [sourceOptions, setSourceOptions] = useState<{ itemId: string; options: LocalPlaybackOptions | null } | null>(null);
+  const [selectionRevision, setSelectionRevision] = useState(0);
+  const [sourceOptions, setSourceOptions] = useState<{ itemId: string; resolvedId?: string; options: LocalPlaybackOptions | null } | null>(null);
   const playId = sessionRequest.version_id ?? local?.id ?? null;
-  const playbackOptions = sourceOptions?.itemId === playId ? sourceOptions.options : null;
-  // Wait for the playback decision to identify the file before showing its chapters or segments.
-  const chapterSourceId = sourceOptions?.itemId === playId ? playbackOptions?.resolved_item_id ?? playId : null;
+  const activeFile = sourceOptions?.itemId === playId ? sourceOptions : null;
+  const activeFileId = activeFile?.resolvedId ?? (activeFile?.options ? activeFile.itemId : null);
+  const playbackOptions = activeFile?.options ?? null;
+  const onLocalOptions = useCallback((options: LocalPlaybackOptions | null, itemId: string, resolvedId?: string) => {
+    setSourceOptions({ itemId, resolvedId, options });
+  }, []);
   // A remote source that failed inspection is honestly unavailable, not "still downloadable".
   const inspectionProblem = remote && !preview ? sourceProblem : null;
   const playUnavailable = Boolean(inspectionProblem) || capabilityActionDisabled(capabilities, 'play');
@@ -363,7 +367,7 @@ export function WatchSurface({
   const [remoteProgress, setRemoteProgress] = useState<RemotePlaybackProgress | null>(null);
   const shareUrl = sourceUrl || window.location.href;
   const embeddedChapters = playbackOptions?.facts?.chapters;
-  const itemChapters = chapterSourceId === local?.id ? local?.chapters : undefined;
+  const itemChapters = activeFileId === local?.id ? local?.chapters : undefined;
   const chapters = preview?.chapters ?? (embeddedChapters?.length ? embeddedChapters : itemChapters) ?? NO_CHAPTERS;
   const [transcriptRevision, setTranscriptRevision] = useState(0);
   const transcripts = useTranscripts(local?.id, transcriptRevision);
@@ -448,10 +452,11 @@ export function WatchSurface({
   const nextTrack = useMemo(() => (album && audio ? stepFrom(audio.id, album.tracks ?? NO_TRACKS, 1) : null), [album, audio]);
   const previousTrack = useMemo(() => (album && audio ? stepFrom(audio.id, album.tracks ?? NO_TRACKS, -1) : null), [album, audio]);
   const [subtitle, setSubtitle] = useState<string | null>(null);
-  const { tracks: subtitleTracks, reload: reloadSubtitleTracks } = useSubtitleTracks(playId);
-  const trackChoices = useRef({ id: playId, audio: false, subtitle: false });
+  const { tracks: subtitleTracks, reload: reloadSubtitleTracks } = useSubtitleTracks(activeFileId, Boolean(activeFile?.resolvedId));
+  const trackChoices = useRef({ id: activeFileId, audio: false, subtitle: false });
   useEffect(() => {
-    if (trackChoices.current.id !== playId) trackChoices.current = { id: playId, audio: false, subtitle: false };
+    if (!activeFileId) return;
+    if (trackChoices.current.id !== activeFileId) trackChoices.current = { id: activeFileId, audio: false, subtitle: false };
     const defaults = captions?.tracks;
     if (!defaults) return;
     if (!trackChoices.current.audio && playbackOptions?.audio_tracks?.length) {
@@ -465,12 +470,12 @@ export function WatchSurface({
       setSubtitle(selected?.id ?? null);
       setSessionRequest((current) => ({ ...current, subtitle: selected?.format === 'image' ? selected.id : null }));
     }
-  }, [playId, playbackOptions, subtitleTracks, captions?.tracks]);
+  }, [activeFileId, playbackOptions, subtitleTracks, captions?.tracks]);
   const selectedTextTrack = subtitleTracks.some((track) => track.id === subtitle && track.format === 'text') ? subtitle : null;
   // The chosen text track renders as <track default>, so a session restart's new media element keeps it.
   const playerTracks = useMemo(() => subtitleTrackSources(subtitleTracks).map((track) => ({ ...track, default: track.id === selectedTextTrack })), [subtitleTracks, selectedTextTrack]);
-  const playbackSegments = useFetched(chapterSourceId, () => getMediaSegments(chapterSourceId as string)).data;
-  const segments = playbackSegments?.item_id === chapterSourceId ? playbackSegments.segments : NO_SEGMENTS;
+  const playbackSegments = useFetched(activeFileId, () => getMediaSegments(activeFileId as string)).data;
+  const segments = playbackSegments?.item_id === activeFileId ? playbackSegments.segments : NO_SEGMENTS;
   const recap = useFetched(episode?.id ?? null, () => getRecap(episode?.id as string)).data ?? null;
   const upNextCancelledRef = useRef(false);
   const upNext = useMemo<UpNext | null>(() => {
@@ -512,25 +517,29 @@ export function WatchSurface({
     if ((sessionRequest.subtitle ?? null) !== burnedIn) setSessionRequest((current) => ({ ...current, subtitle: burnedIn }));
   }
 
-  /** A version change drops the old file's subtitle choice (its stream ids belong to that file). */
   function changeSessionRequest(next: PlaybackSessionRequest) {
     if (next.audio_index !== sessionRequest.audio_index) trackChoices.current.audio = true;
-    if ((next.version_id ?? null) === (sessionRequest.version_id ?? null)) { setSessionRequest(next); return; }
-    const nextItemId = next.version_id ?? local?.id;
-    if (nextItemId && onOpenLibraryItem) {
+    setSessionRequest(next);
+  }
+
+  /** A version change drops stream ids and can explicitly reopen the requested cut after recovery. */
+  function chooseVersion(nextItemId: string) {
+    if (nextItemId !== local?.id && onOpenLibraryItem) {
       checkpointPlayer(true);
       onOpenLibraryItem(nextItemId);
       return;
     }
     setSubtitle(null);
+    trackChoices.current = { id: null, audio: false, subtitle: false };
     setSourceOptions(null);
-    setSessionRequest({ ...next, audio_index: null, subtitle: null });
+    if (nextItemId === playId) setSelectionRevision((current) => current + 1);
+    setSessionRequest({ ...sessionRequest, version_id: nextItemId === local?.id ? null : nextItemId, audio_index: null, subtitle: null });
   }
 
   // Loudness × mute go through the one per-element audio graph, never a re-encode.
-  const muteKey = playId && prefs.profanity.enabled ? `${playId}:${prefs.profanity.words.join('\n')}` : null;
+  const muteKey = activeFileId && prefs.profanity.enabled ? `${activeFileId}:${prefs.profanity.words.join('\n')}` : null;
   // refetched when the word list changes; the server reads the saved list, so an edit applies after the 650 ms autosave.
-  const muteRanges = useFetched(muteKey, () => getMuteRanges(playId as string)).data ?? NO_MUTE;
+  const muteRanges = useFetched(muteKey, () => getMuteRanges(activeFileId as string)).data ?? NO_MUTE;
   const playerAudio = useMemo<PlayerAudio>(
     () => ({ gain: loudnessGain(playbackOptions, prefs.normalizeLoudness), muteRanges }),
     [playbackOptions, prefs.normalizeLoudness, muteRanges],
@@ -553,12 +562,12 @@ export function WatchSurface({
   const timelineDuration = playbackOptions?.facts?.duration ?? duration;
   const descriptionTimestamps = mediaTitle?.overview ? [] : preview?.description_timestamps || local?.description_timestamps || [];
   const playerExtensions = {
-    casting: local && !isAudioItem(local) ? <ChromecastPanel audioIndex={sessionRequest.audio_index ?? null} getMedia={() => playerRef.current} itemId={sessionRequest.version_id || local.id} key={sessionRequest.version_id || local.id} onProgress={(position, duration) => onPlaybackCheckpoint(local, position, duration, duration !== null && position >= duration - 1)} subtitle={subtitle} /> : undefined,
+    casting: local && activeFileId && !isAudioItem(local) ? <ChromecastPanel audioIndex={sessionRequest.audio_index ?? null} getMedia={() => playerRef.current} itemId={activeFileId} key={activeFileId} onProgress={(position, duration) => onPlaybackCheckpoint(local, position, duration, duration !== null && position >= duration - 1)} subtitle={subtitle} /> : undefined,
     ...(remote ? { unavailableAction } : {}),
     chapters: timelineDuration && markers.length ? <ChapterSeekMarkers chapters={markers} currentTime={currentTime} duration={timelineDuration} interactive={false} onSeek={seekPlayback} /> : undefined,
     theater: <TheaterModeControl onTheaterModeChange={onTheaterModeChange} shortcutEnabled={!mini} theaterMode={theaterMode} />,
     ...(local ? {
-      menu: <PlaybackMenu captions={captions} capabilities={enrichment} onCaptionsChange={onCaptionsChange} currentVersionId={local.id} itemId={playId as string} onPrefs={onPlaybackPrefsChange ?? (() => undefined)} onRequestChange={changeSessionRequest} onSubtitle={chooseSubtitle} onTracksChanged={reloadSubtitleTracks} options={playbackOptions} prefs={prefs} request={sessionRequest} subtitle={subtitle} tracks={subtitleTracks} versions={mediaTitle?.versions ?? []} />,
+      menu: <PlaybackMenu key={`${playId}|${selectionRevision}`} captions={captions} capabilities={enrichment} onCaptionsChange={onCaptionsChange} currentVersionId={activeFileId ?? playId ?? local.id} itemId={activeFileId} onPrefs={onPlaybackPrefsChange ?? (() => undefined)} onRequestChange={changeSessionRequest} onSubtitle={chooseSubtitle} onTracksChanged={reloadSubtitleTracks} onVersionChange={chooseVersion} options={playbackOptions} prefs={prefs} request={sessionRequest} subtitle={subtitle} tracks={subtitleTracks} versions={mediaTitle?.versions ?? []} />,
       // Music gets no up-next card: its countdown would cut the last 20 s off every song. The stage names the next track.
       overlay: !mini ? <PlayerOverlays autoSkip={prefs.autoSkip} autoplay={autoAdvance} currentTime={currentTime} duration={duration} onCancelUpNext={() => { upNextCancelledRef.current = true; }} onSeek={seekPlayback} recap={recap} segments={segments} stillWatching={audio ? null : stillWatching} upNext={audio ? null : upNext} /> : undefined,
     } : {}),
@@ -953,7 +962,7 @@ export function WatchSurface({
           <div className={`player-frame${audio ? ' has-audio-stage' : ''}`}>
             {audio ? <AudioStage album={album} item={audio} next={nextTrack} onPlayItem={(itemId) => onOpenLibraryItem?.(itemId)} onSeek={seekPlayback} previous={previousTrack} /> : null}
             <PlayerPreferencesContext.Provider value={playerPreferences}>
-              {previewLoading ? <RemotePlayerLoading /> : local ? <LocalLibraryPlayer audio={playerAudio} extensions={playerExtensions} mediaRef={playerRef} onEnded={handlePlaybackEnded} onLoadedMetadata={(media) => { playerRef.current = media; if (Number.isFinite(media.duration)) setMediaDuration(media.duration); showTextTrack(media.textTracks, selectedTextTrack); }} onOptions={(options, itemId) => setSourceOptions({ itemId, options })} onRequestChange={changeSessionRequest} request={sessionRequest} startAt={startAt} startKey={startRef.current?.key} tracks={playerTracks} onPause={() => checkpointPlayer(true)} onSeeked={(media) => { resetAutoplayCycle(media); checkpointPlayer(true); }} onTimeUpdate={(media) => { resetAutoplayCycle(media); setCurrentTime(media.currentTime); checkpointPlayer(); }} itemId={local.id} kind={isAudioItem(local) ? 'audio' : 'video'} poster={thumbnail} title={title} /> : remote && !playUnavailable ? <RemotePlayer allowAcquisition={!acquireUnavailable} extensions={playerExtensions} onEnded={handlePlaybackEnded} onLiveEnded={() => setLiveEnded(true)} onMediaRef={(media) => { playerRef.current = media; }} onPause={() => checkpointPlayer(true)} onReacquire={onReacquireRemote ? () => onReacquireRemote(remote) : undefined} onSeeked={(media) => { resetAutoplayCycle(media); checkpointPlayer(true); }} onTimeUpdate={(media) => { resetAutoplayCycle(media); setCurrentTime(media.currentTime); checkpointPlayer(); }} playback={preview?.playback} poster={thumbnail} resumePosition={preview?.playback?.live ? null : remoteProgress && !remoteProgress.completed ? remoteProgress.position_seconds : null} title={title} /> : <LuminaPlayer extensions={{ ...playerExtensions, unavailableAction }} source={{ id: 'unavailable', kind: 'video', src: null, state: 'unsupported', message: playUnavailableCopy || 'You can still download this video to the vault.' }} title={title} />}
+              {previewLoading ? <RemotePlayerLoading /> : local ? <LocalLibraryPlayer audio={playerAudio} extensions={playerExtensions} mediaRef={playerRef} onEnded={handlePlaybackEnded} onLoadedMetadata={(media) => { playerRef.current = media; if (Number.isFinite(media.duration)) setMediaDuration(media.duration); showTextTrack(media.textTracks, selectedTextTrack); }} onOptions={onLocalOptions} onRequestChange={changeSessionRequest} request={sessionRequest} selectionRevision={selectionRevision} startAt={startAt} startKey={startRef.current?.key} tracks={playerTracks} onPause={() => checkpointPlayer(true)} onSeeked={(media) => { resetAutoplayCycle(media); checkpointPlayer(true); }} onTimeUpdate={(media) => { resetAutoplayCycle(media); setCurrentTime(media.currentTime); checkpointPlayer(); }} itemId={local.id} kind={isAudioItem(local) ? 'audio' : 'video'} poster={thumbnail} title={title} /> : remote && !playUnavailable ? <RemotePlayer allowAcquisition={!acquireUnavailable} extensions={playerExtensions} onEnded={handlePlaybackEnded} onLiveEnded={() => setLiveEnded(true)} onMediaRef={(media) => { playerRef.current = media; }} onPause={() => checkpointPlayer(true)} onReacquire={onReacquireRemote ? () => onReacquireRemote(remote) : undefined} onSeeked={(media) => { resetAutoplayCycle(media); checkpointPlayer(true); }} onTimeUpdate={(media) => { resetAutoplayCycle(media); setCurrentTime(media.currentTime); checkpointPlayer(); }} playback={preview?.playback} poster={thumbnail} resumePosition={preview?.playback?.live ? null : remoteProgress && !remoteProgress.completed ? remoteProgress.position_seconds : null} title={title} /> : <LuminaPlayer extensions={{ ...playerExtensions, unavailableAction }} source={{ id: 'unavailable', kind: 'video', src: null, state: 'unsupported', message: playUnavailableCopy || 'You can still download this video to the vault.' }} title={title} />}
             </PlayerPreferencesContext.Provider>
           </div>
           {webVideo ? (

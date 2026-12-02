@@ -4,7 +4,9 @@
 
 ## December 2 qualification
 
-On `fded9dd`, real-server Chrome checks on phone and desktop passed for Music Home, shelf editing, contextual mixes, explicit resume, and two-browser queue conflicts. A cold offline restart restored a paused queue. After explicit playback, seeking and a competing edit, Keep this device preserved duplicate occurrences and Wait. The offline verifier required a fresh-fixture retry after its player locator collapsed. Both the capability-disabled server and the older `a453323` server returned the viewer to Browse and preserved the paused queue.
+On `fded9dd`, real-server Chrome checks on phone and desktop passed for Music Home, keyboard shelf editing, explicit resume and downloads. Mix preview left the queue unchanged, playlist save completed, and both append behind Wait and confirmed replacement passed. In a two-browser conflict, the competing revision and queue survived. Authenticated server checks also passed for member isolation, private-seed denial, stale revisions, duplicates and Wait. Both the capability-disabled server and the older `a453323` server returned the viewer to Browse and preserved the paused queue until explicit playback.
+
+A cold offline restart restored a paused queue. After explicit playback, seeking and a competing edit, Keep this device preserved duplicate occurrences and Wait. The offline verifier required a fresh-fixture retry after it lost the expanded player locator.
 
 All eight matched web median comparisons passed. The run used Chrome 158 on loopback, four alternating rounds and 20 fresh contexts per revision per viewport. The Albums comparison used `a453323`; actual Music Home readiness used `79561d7` and ended when the seeded Resume control became visible and enabled. Native test processes were active during measurement. First audio and Next measured buffered Web Audio scheduling. [Samples, comparisons and host load](evidence/music-home/web-loopback-2026-12-02.json).
 
@@ -14,6 +16,40 @@ All eight matched web median comparisons passed. The run used Chrome 158 on loop
 | Albums ready | 820.4 / 875.2 | 818.2 / 824.5 |
 | First audio | 117.6 / 169.4 | 126.7 / 141.1 |
 | Manual Next | 82.6 / 89.4 | 81.6 / 89.8 |
+
+### Signed Debug simulator checks
+
+The simulator runs started from `fded9dd` and used disposable #343 fixtures. Unsigned Debug attempts stopped at Keychain error `-34018` during sign-in. Local signing with the simulator entitlements allowed the runs below to exercise the actual workflows.
+
+| Simulator | Workflow | Passing time |
+| --- | --- | ---: |
+| iPhone 17, iOS 26.5 | Cold offline restore, explicit downloaded playback, reconnect and Keep this device preserving duplicates, pending acquisition and Wait | 129.449 s |
+| iPhone 17, iOS 26.5 | Album Instant Mix and Track Radio, playlist save with unchanged queue revision, and preview controls after foreground return | 111.438 s |
+| iPad (A16), iPadOS 26.5 | Background and foreground continuity with the same active track and queue, and advancing playback | 80.175 s |
+| iPad (A16), iPadOS 26.5 | Accessibility Large shelf hide, reorder and reset, followed by Browse using the verified XCTest transition | 115.699 s |
+| Apple TV 4K, tvOS 27.0 | Paused Home restore, Back focus, Remote Play/Pause and legacy Browse playback on the enabled fixture | 124.835 s |
+| Apple TV 4K, tvOS 27.0 | Contextual mix entry and dismissal, return to originating focus and unchanged queue | 130.709 s |
+| Apple TV 4K, tvOS 27.0 | Continuation opt-in, system Home and foreground, and the next recommendation at natural end | 108.819 s |
+| Apple TV 4K, tvOS 27.0 | Download both tracks, cold-launch forced offline, restore paused, explicitly resume local audio and recover after a purge | 156.037 s |
+| Apple TV 4K, tvOS 27.0 | With the playlist focus repair, restore focus to the initiating row on Back and complete the same offline journey twice | 141.215 s and 142.290 s |
+
+On iPhone and iPad, XCTest could see the Browse row and still report it as unhittable. The corrected journey uses the row's center when the visible, enabled Browse control has no XCTest activation point, and verifies arrival in the catalog. The iPhone mix journey uses frame-based gestures for the album, Instant Mix and the Track Radio long press. The iPad shelf journey passed twice at Accessibility Large.
+
+The first Apple TV offline run returned from the playlist to Music Home with no focused control, and directional presses could not reach Downloads. Two unchanged retries could reach Downloads. An explicit assertion on the original build then reproduced the loss of focus on the initiating playlist row before any directional presses. The repair presents the playlist over the mounted Music Home view to preserve its focus context and retains the Now Playing bar. The new assertion passed, and the original workflow verified resumed downloaded audio, an advancing clock and unavailable recovery after a purge. The adjacent Browse shortcut focus test also passed in 66.104 s.
+
+The current native Core suite passed 59 focused tests. Authenticated capability probes on enabled and disabled `fded9dd` servers returned HTTP 200 and the selected setting. `a453323` returned HTTP 404. All three probes preserved the checkpoint, duplicates and Wait, and the current native Core executable passed direct, compatible and progressive playback against each server.
+
+### Native timing
+
+Both Apple TV 4K runs used tvOS 27.0, locally signed Debug builds and the same #343 fixture recipe. The candidate included the playlist focus repair. The matched pair met all three #343 budgets. One other Xcode job finished during candidate setup, before Browse timing began. The process monitor observed zero other Xcode jobs during all six timed intervals. [Samples and process overlap](evidence/music-home/native-simulator-2026-12-02.json).
+
+| Apple TV proxy | `a453323` (ms) | Candidate (ms) |
+| --- | ---: | ---: |
+| Browse ready | 21,137 | 22,242 |
+| First audio | 11,943 | 12,245 |
+| Manual Next | 8,266 | 8,480 |
+
+iPhone Music Home reached the enabled Resume control in 12,862 ms and kept the player closed. An overlapping Xcode job makes this a functional checkpoint. Both initial iPhone Browse journeys reached the album and then stopped at its XCTest activation point. The candidate passed Browse, Play and Next in a signed Debug functional retry in 87.072 s after requiring a visible album, applying the existing center-tap fallback and confirming a pause at teardown. The iPhone matched comparison and native beta p95 cohorts remain open. The physical iPhone was unavailable, and Xcode listed no physical iPad or Apple TV for this run. Physical-device, receiver and owner TestFlight checks remain open.
 
 ## November 20 dogfood and TestFlight handoff
 

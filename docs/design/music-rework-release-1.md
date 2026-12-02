@@ -2,6 +2,19 @@
 
 [Music Rework rollout issue](https://github.com/shiftedx/lumina/issues/355) · [Shared workflow contract](music-home-and-queue-workflows.md) · [Performance baseline](music-home-baseline.md)
 
+## December 2 qualification
+
+On `fded9dd`, real-server Chrome checks on phone and desktop passed for Music Home, shelf editing, contextual mixes, explicit resume, and two-browser queue conflicts. A cold offline restart restored a paused queue. After explicit playback, seeking and a competing edit, Keep this device preserved duplicate occurrences and Wait. The offline verifier required a fresh-fixture retry after its player locator collapsed. Both the capability-disabled server and the older `a453323` server returned the viewer to Browse and preserved the paused queue.
+
+All eight matched web median comparisons passed. The run used Chrome 158 on loopback, four alternating rounds and 20 fresh contexts per revision per viewport. The Albums comparison used `a453323`; actual Music Home readiness used `79561d7` and ended when the seeded Resume control became visible and enabled. Native test processes were active during measurement. First audio and Next measured buffered Web Audio scheduling. [Samples, comparisons and host load](evidence/music-home/web-loopback-2026-12-02.json).
+
+| Candidate metric | Desktop median / p95 (ms) | Phone median / p95 (ms) |
+| --- | --- | --- |
+| Music Home ready | 817.5 / 834.0 | 821.2 / 847.9 |
+| Albums ready | 820.4 / 875.2 | 818.2 / 824.5 |
+| First audio | 117.6 / 169.4 | 126.7 / 141.1 |
+| Manual Next | 82.6 / 89.4 | 81.6 / 89.8 |
+
 ## November 20 dogfood and TestFlight handoff
 
 - **Real-server qualification** passed on product source `fcffcc6`. Chrome desktop and phone covered Music Home browse and play, preview with a stable session revision, playlist save, append behind Wait, replace, downloads, and opt-in continuation with a second-browser conflict. One persistent browser profile saved audio, cold relaunched with browser networking disabled, stayed paused until Resume, and reconciled a competing revision with Keep this device. The final server queue preserved duplicates and Wait. The authenticated server checks also passed member isolation and Finamp-shaped track, album and artist mixes. Two initial fixture or locator failures passed on fresh-fixture retries. [Real-server evidence](evidence/music-home/real-server-qualification.json).

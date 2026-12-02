@@ -1,0 +1,693 @@
+{
+  "browser": "158.0.8127.91",
+  "measurements": 160,
+  "p95_method": "nearest rank",
+  "comparisons": [
+    {
+      "suite": "albums",
+      "view": "desktop",
+      "metric": "browse_ready_ms",
+      "reference": "baseline",
+      "measurements": {
+        "baseline": {
+          "median_ms": 820.5500000044703,
+          "p95_ms": 1025.2000000029802,
+          "min_ms": 804,
+          "max_ms": 1255.2999999970198,
+          "n": 20
+        },
+        "candidate": {
+          "median_ms": 820.3500000014901,
+          "p95_ms": 875.2000000029802,
+          "min_ms": 805.2999999970198,
+          "max_ms": 881.9000000059605,
+          "n": 20
+        }
+      },
+      "candidate_minus_reference_median_ms": -0.20000000298023224,
+      "median_budget_max_increase_ms": 150,
+      "matched_marker": true,
+      "median_budget_pass": true,
+      "candidate_minus_reference_round_medians_ms": [
+        0.29999999701976776,
+        -87.20000000298023,
+        -0.6000000089406967,
+        2.0999999940395355
+      ]
+    },
+    {
+      "suite": "albums",
+      "view": "desktop",
+      "metric": "first_audio_ms",
+      "reference": "baseline",
+      "measurements": {
+        "baseline": {
+          "median_ms": 129.89999999850988,
+          "p95_ms": 260.40000000596046,
+          "min_ms": 114.5,
+          "max_ms": 300.90000000596046,
+          "n": 20,
+          "markers": {
+            "buffer-scheduled": 20
+          }
+        },
+        "candidate": {
+          "median_ms": 117.64999999850988,
+          "p95_ms": 169.40000000596046,
+          "min_ms": 111.5,
+          "max_ms": 174.20000000298023,
+          "n": 20,
+          "markers": {
+            "buffer-scheduled": 20
+          }
+        }
+      },
+      "candidate_minus_reference_median_ms": -12.25,
+      "median_budget_max_increase_ms": 100,
+      "matched_marker": true,
+      "median_budget_pass": true,
+      "candidate_minus_reference_round_medians_ms": [
+        -9.899999991059303,
+        -65.8999999910593,
+        -14.799999997019768,
+        -3.000000014901161
+      ]
+    },
+    {
+      "suite": "albums",
+      "view": "desktop",
+      "metric": "next_track_ms",
+      "reference": "baseline",
+      "measurements": {
+        "baseline": {
+          "median_ms": 82.95000000298023,
+          "p95_ms": 93.40000000596046,
+          "min_ms": 78.40000000596046,
+          "max_ms": 118.79999999701977,
+          "n": 20,
+          "markers": {
+            "buffer-scheduled": 20
+          }
+        },
+        "candidate": {
+          "median_ms": 82.59999999403954,
+          "p95_ms": 89.3999999910593,
+          "min_ms": 79.29999999701977,
+          "max_ms": 106.6000000089407,
+          "n": 20,
+          "markers": {
+            "buffer-scheduled": 20
+          }
+        }
+      },
+      "candidate_minus_reference_median_ms": -0.3500000089406967,
+      "median_budget_max_increase_ms": 100,
+      "matched_marker": true,
+      "median_budget_pass": true,
+      "candidate_minus_reference_round_medians_ms": [
+        -4.199999988079071,
+        0.29999999701976776,
+        -0.7999999970197678,
+        4.299999997019768
+      ]
+    },
+    {
+      "suite": "albums",
+      "view": "phone",
+      "metric": "browse_ready_ms",
+      "reference": "baseline",
+      "measurements": {
+        "baseline": {
+          "median_ms": 816.8999999985099,
+          "p95_ms": 841.0999999940395,
+          "min_ms": 802.7000000029802,
+          "max_ms": 870.5,
+          "n": 20
+        },
+        "candidate": {
+          "median_ms": 818.1500000059605,
+          "p95_ms": 824.5,
+          "min_ms": 801,
+          "max_ms": 891.0999999940395,
+          "n": 20
+        }
+      },
+      "candidate_minus_reference_median_ms": 1.2500000074505806,
+      "median_budget_max_increase_ms": 150,
+      "matched_marker": true,
+      "median_budget_pass": true,
+      "candidate_minus_reference_round_medians_ms": [
+        3.2000000029802322,
+        -0.29999999701976776,
+        5.4000000059604645,
+        -11.700000002980232
+      ]
+    },
+    {
+      "suite": "albums",
+      "view": "phone",
+      "metric": "first_audio_ms",
+      "reference": "baseline",
+      "measurements": {
+        "baseline": {
+          "median_ms": 126.65000000596046,
+          "p95_ms": 146.3999999910593,
+          "min_ms": 115.40000000596046,
+          "max_ms": 153.90000000596046,
+          "n": 20,
+          "markers": {
+            "buffer-scheduled": 20
+          }
+        },
+        "candidate": {
+          "median_ms": 126.69999999552965,
+          "p95_ms": 141.1000000089407,
+          "min_ms": 114.79999999701977,
+          "max_ms": 207.20000000298023,
+          "n": 20,
+          "markers": {
+            "buffer-scheduled": 20
+          }
+        }
+      },
+      "candidate_minus_reference_median_ms": 0.049999989569187164,
+      "median_budget_max_increase_ms": 100,
+      "matched_marker": true,
+      "median_budget_pass": true,
+      "candidate_minus_reference_round_medians_ms": [
+        8.899999991059303,
+        -1.7000000029802322,
+        -2.6000000089406967,
+        -20.69999998807907
+      ]
+    },
+    {
+      "suite": "albums",
+      "view": "phone",
+      "metric": "next_track_ms",
+      "reference": "baseline",
+      "measurements": {
+        "baseline": {
+          "median_ms": 80.79999999701977,
+          "p95_ms": 99.70000000298023,
+          "min_ms": 78,
+          "max_ms": 108.40000000596046,
+          "n": 20,
+          "markers": {
+            "buffer-scheduled": 20
+          }
+        },
+        "candidate": {
+          "median_ms": 81.55000000447035,
+          "p95_ms": 89.79999999701977,
+          "min_ms": 77.29999999701977,
+          "max_ms": 90.09999999403954,
+          "n": 20,
+          "markers": {
+            "buffer-scheduled": 20
+          }
+        }
+      },
+      "candidate_minus_reference_median_ms": 0.7500000074505806,
+      "median_budget_max_increase_ms": 100,
+      "matched_marker": true,
+      "median_budget_pass": true,
+      "candidate_minus_reference_round_medians_ms": [
+        1.800000011920929,
+        1.5000000149011612,
+        -5.5999999940395355,
+        -0.5
+      ]
+    },
+    {
+      "suite": "home",
+      "view": "desktop",
+      "metric": "home_ready_ms",
+      "reference": "home-reference",
+      "measurements": {
+        "home-reference": {
+          "median_ms": 819.7999999970198,
+          "p95_ms": 838.7000000029802,
+          "min_ms": 806.6000000089407,
+          "max_ms": 869.6999999880791,
+          "n": 20
+        },
+        "candidate": {
+          "median_ms": 817.5499999970198,
+          "p95_ms": 834,
+          "min_ms": 809.7999999970198,
+          "max_ms": 838.2000000029802,
+          "n": 20
+        }
+      },
+      "candidate_minus_reference_median_ms": -2.25,
+      "median_budget_max_increase_ms": 150,
+      "matched_marker": true,
+      "median_budget_pass": true,
+      "candidate_minus_reference_round_medians_ms": [
+        -1.2000000029802322,
+        -2.7000000029802322,
+        -1.0,
+        -1.9999999850988388
+      ]
+    },
+    {
+      "suite": "home",
+      "view": "phone",
+      "metric": "home_ready_ms",
+      "reference": "home-reference",
+      "measurements": {
+        "home-reference": {
+          "median_ms": 821.6999999955297,
+          "p95_ms": 1025.1000000089407,
+          "min_ms": 810.5999999940395,
+          "max_ms": 1050.5,
+          "n": 20
+        },
+        "candidate": {
+          "median_ms": 821.2499999925494,
+          "p95_ms": 847.8999999910593,
+          "min_ms": 806.5,
+          "max_ms": 878,
+          "n": 20
+        }
+      },
+      "candidate_minus_reference_median_ms": -0.45000000298023224,
+      "median_budget_max_increase_ms": 150,
+      "matched_marker": true,
+      "median_budget_pass": true,
+      "candidate_minus_reference_round_medians_ms": [
+        -4.199999988079071,
+        3.6000000089406967,
+        -1.9000000059604645,
+        -52.8999999910593
+      ]
+    }
+  ],
+  "host_load": {
+    "samples": 49,
+    "logical_cpu_count": 16,
+    "loadavg_1m": {
+      "min": 29.24267578125,
+      "median": 128.30810546875,
+      "max": 316.9931640625
+    },
+    "all_process_cpu_pct": {
+      "min": 381.5,
+      "median": 857.0,
+      "max": 1439.4
+    },
+    "native_test_and_app_cpu_pct": {
+      "min": 0.8,
+      "median": 50.6,
+      "max": 209.39999999999998
+    },
+    "native_activity_sample_count": 49,
+    "xcodebuild_or_xctrace_sample_count": 49,
+    "full_gate_overlap_detected": false
+  },
+  "window": {
+    "started_utc": "2026-12-02T16:51:54.599+00:00",
+    "ended_utc": "2026-12-02T16:56:03.762+00:00",
+    "exit": 0
+  },
+  "lock_wait_s": 860.057,
+  "samples_by_cohort": {
+    "albums/desktop/baseline": {
+      "revision": "a45332351a27d795f2f7e63ba0a9b4331086d0de",
+      "browse_ready_ms": [
+        834.8,
+        817,
+        824.5,
+        819.9,
+        811.1,
+        804,
+        869,
+        1255.3,
+        912.5,
+        1025.2,
+        894.1,
+        837.9,
+        809,
+        816.4,
+        820.3,
+        820.8,
+        815.5,
+        825.8,
+        810.2,
+        819.4
+      ],
+      "first_audio_ms": [
+        260.4,
+        199.2,
+        114.8,
+        127.3,
+        116.5,
+        168,
+        226,
+        300.9,
+        190.5,
+        171.8,
+        142.1,
+        132.5,
+        124.4,
+        118,
+        132.8,
+        115,
+        123.9,
+        114.5,
+        120.3,
+        122.3
+      ],
+      "next_track_ms": [
+        82.9,
+        90.5,
+        84.6,
+        86.9,
+        79.7,
+        118.8,
+        84.6,
+        79.9,
+        78.4,
+        84.3,
+        79.4,
+        87.4,
+        80.7,
+        83,
+        93.4,
+        81.4,
+        83.7,
+        81.9,
+        79.2,
+        81.6
+      ]
+    },
+    "albums/desktop/candidate": {
+      "revision": "fded9ddaa73303743da5dc80ed9297dc80b26509",
+      "browse_ready_ms": [
+        817.5,
+        827.4,
+        820.5,
+        819.2,
+        820.2,
+        828.5,
+        816.4,
+        819.7,
+        881.9,
+        825.3,
+        805.3,
+        875.2,
+        823.2,
+        819.7,
+        816.7,
+        812.2,
+        821.5,
+        810.8,
+        823.4,
+        842.7
+      ],
+      "first_audio_ms": [
+        117.6,
+        115.5,
+        111.5,
+        117.4,
+        122.2,
+        116.2,
+        169.4,
+        174.2,
+        124.6,
+        120.7,
+        125.2,
+        119.3,
+        115.1,
+        117.7,
+        114.2,
+        117.3,
+        116,
+        128.9,
+        119.1,
+        117.3
+      ],
+      "next_track_ms": [
+        79.3,
+        82.3,
+        80.6,
+        79.6,
+        80.4,
+        82.6,
+        84.6,
+        86.5,
+        81.5,
+        87.4,
+        88.1,
+        83.5,
+        80.5,
+        79.6,
+        82.2,
+        82.6,
+        106.6,
+        89.4,
+        85.9,
+        82.9
+      ]
+    },
+    "albums/phone/baseline": {
+      "revision": "a45332351a27d795f2f7e63ba0a9b4331086d0de",
+      "browse_ready_ms": [
+        818.7,
+        820.2,
+        812.1,
+        816.3,
+        811.7,
+        870.5,
+        826.8,
+        817.5,
+        808.8,
+        812.4,
+        822.8,
+        813.9,
+        821.4,
+        810.4,
+        802.7,
+        803.7,
+        841.1,
+        827,
+        814.4,
+        833
+      ],
+      "first_audio_ms": [
+        115.4,
+        116.4,
+        118.6,
+        118.7,
+        119.1,
+        141.8,
+        124.3,
+        125.4,
+        122.3,
+        126.3,
+        133,
+        145.8,
+        139.9,
+        132.3,
+        130.3,
+        118.8,
+        153.9,
+        142.7,
+        146.4,
+        127
+      ],
+      "next_track_ms": [
+        79.3,
+        80.9,
+        80,
+        79.3,
+        79.6,
+        83.4,
+        86.3,
+        79.5,
+        80.7,
+        79.5,
+        85.9,
+        108.4,
+        97.9,
+        80.2,
+        87.3,
+        81.5,
+        78,
+        99.7,
+        99.7,
+        79.7
+      ]
+    },
+    "albums/phone/candidate": {
+      "revision": "fded9ddaa73303743da5dc80ed9297dc80b26509",
+      "browse_ready_ms": [
+        824.5,
+        891.1,
+        818.7,
+        814.9,
+        819.5,
+        817.2,
+        804.5,
+        817.8,
+        818.9,
+        816.9,
+        819.6,
+        819.3,
+        819.3,
+        818.1,
+        814.1,
+        818.2,
+        822,
+        801,
+        815.3,
+        812
+      ],
+      "first_audio_ms": [
+        141.1,
+        135.7,
+        121.1,
+        127.5,
+        126.1,
+        123.7,
+        121.6,
+        129.2,
+        117.3,
+        207.2,
+        131.8,
+        129,
+        131.9,
+        115.2,
+        130.4,
+        126.7,
+        126.7,
+        114.8,
+        122,
+        121
+      ],
+      "next_track_ms": [
+        78.6,
+        83.6,
+        81.4,
+        79.4,
+        83.7,
+        82.2,
+        79.6,
+        83,
+        77.3,
+        90.1,
+        81.7,
+        80.5,
+        85.8,
+        78.8,
+        86.9,
+        87.3,
+        89.8,
+        78.7,
+        81,
+        77.6
+      ]
+    },
+    "home/desktop/home-reference": {
+      "revision": "79561d789a9a68439f5826550b67bf6fdcd37cc2",
+      "home_ready_ms": [
+        821.3,
+        838.7,
+        820.8,
+        819.7,
+        823.1,
+        810.6,
+        817.8,
+        819.5,
+        821.4,
+        821,
+        808.1,
+        815.6,
+        816.9,
+        816.7,
+        822.8,
+        819.2,
+        828.3,
+        869.7,
+        819.9,
+        806.6
+      ]
+    },
+    "home/desktop/candidate": {
+      "revision": "fded9ddaa73303743da5dc80ed9297dc80b26509",
+      "home_ready_ms": [
+        821.1,
+        817.2,
+        816.4,
+        820.1,
+        823.2,
+        818.6,
+        816.8,
+        813.4,
+        813.9,
+        822.6,
+        820.9,
+        815.7,
+        818.5,
+        814.7,
+        815.5,
+        809.8,
+        817.9,
+        838.2,
+        834,
+        812
+      ]
+    },
+    "home/phone/home-reference": {
+      "revision": "79561d789a9a68439f5826550b67bf6fdcd37cc2",
+      "home_ready_ms": [
+        820.8,
+        821.1,
+        842.1,
+        821.4,
+        822,
+        818,
+        823.4,
+        810.6,
+        822.9,
+        819.4,
+        818.7,
+        820.2,
+        832.3,
+        819.9,
+        818.9,
+        1050.5,
+        1025.1,
+        833.2,
+        878.8,
+        830.1
+      ]
+    },
+    "home/phone/candidate": {
+      "revision": "fded9ddaa73303743da5dc80ed9297dc80b26509",
+      "home_ready_ms": [
+        813.3,
+        820.4,
+        806.5,
+        817.2,
+        825,
+        823,
+        825.6,
+        822.1,
+        814.3,
+        825.9,
+        820.1,
+        819.6,
+        818,
+        815.1,
+        812.9,
+        822.6,
+        825.9,
+        825.3,
+        847.9,
+        878
+      ]
+    }
+  }
+}

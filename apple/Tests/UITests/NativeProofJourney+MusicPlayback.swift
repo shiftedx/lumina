@@ -1147,6 +1147,8 @@ extension NativeProofJourney {
         try revealMusicControl(element("downloadAudioButton"))
         try activate(element("downloadAudioButton"))
         try musicBack()
+        XCTAssertTrue(waitUntil(timeout: 10) { playlist.hasFocus },
+                      "Back from the playlist must restore remote focus to its Music Home row.")
         try activate(element("tvMusicHomeDownloads"))
         try waitForExistence(element("musicLibraryScreen"), timeout: 20, named: "Music Home downloads")
         try waitForExistence(element("downloadedTrack-\(fixture.audioTrackID)"), timeout: 60, named: "downloaded track")

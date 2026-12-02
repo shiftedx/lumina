@@ -69,6 +69,9 @@ test('a remux keeps simultaneous signs apart during playback and after seeking',
     [/French/, 's:0', 'WebVTT sidecar only.'],
   ] as const) {
     await chooseSubtitle(page, name);
+    await expect.poll(() => video.locator(`track[id="${trackId}"]`).evaluate((track: HTMLTrackElement) => track.readyState)).toBe(2);
+    // Changing tracks can restore the last player checkpoint. Compare at the same cue time.
+    await video.evaluate((media: HTMLVideoElement) => { media.pause(); media.currentTime = 1; });
     await expect.poll(async () => (await subtitleState(video)).filter((track) => track.mode === 'showing')).toEqual([
       { id: trackId, mode: 'showing', cues: [{ text, line: 'auto', position: 'auto', align: 'center' }] },
     ]);

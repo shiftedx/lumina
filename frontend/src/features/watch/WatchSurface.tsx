@@ -86,6 +86,18 @@ function WatchChatSeamForViewport(props: Omit<ComponentProps<typeof WatchChatSea
   return <WatchChatSeam {...props} phone={useMediaQuery('(max-width: 599px)')} />;
 }
 
+function WatchSynopsis({ children }: { children: ReactNode }) {
+  const wide = useMediaQuery('(min-width: 961px)');
+  const [manual, setManual] = useState<boolean | null>(null);
+  const open = manual ?? wide;
+  return (
+    <details className="watch-synopsis" open={open}>
+      <summary onClick={(event) => { event.preventDefault(); setManual(!open); }}>Synopsis</summary>
+      {children}
+    </details>
+  );
+}
+
 export function WatchSurface({
   selection,
   previewLoading,
@@ -434,6 +446,8 @@ export function WatchSurface({
   const mediaTitle = !local?.extra_type && (watchTitle.data?.type === 'episode' || watchTitle.data?.type === 'movie') ? watchTitle.data : null;
   const title = mediaTitle?.name || sourceTitle;
   const description = mediaTitle?.overview || sourceDescription;
+  const showSourceDescription = Boolean(sourceDescription && mediaTitle?.overview
+    && sourceDescription.trim() !== mediaTitle.overview.trim());
   // Up next for a titled item (an episode's following episodes, a movie's collection); untitled items keep related videos.
   const [upNextRevision, setUpNextRevision] = useState(0);
   const libraryNext = useFetched(local?.title_id && !isAudioItem(local) ? local.id : null, () => getLibraryUpNext(local?.id as string), upNextRevision);
@@ -916,8 +930,12 @@ export function WatchSurface({
           {local.title !== title ? <dl className="watch-file-name"><div><dt>File</dt><dd>{local.title}</dd></div></dl> : null}
           <ProvenancePanel compact itemId={local.id} key={local.id} onOpenItem={onOpenLibraryItem} />
           <div className="watch-description-disclosures">
-          {description ? <details className="watch-synopsis"><summary>Synopsis</summary><p>{description}</p></details> : null}
-          {mediaTitle.overview && sourceDescription ? <details className="watch-source-description"><summary>Source description</summary><DescriptionWithTimestamps description={sourceDescription} onSeek={seekPlayback} timestamps={local.description_timestamps || []} /></details> : null}
+          {description ? <WatchSynopsis key={local.id}>
+            {sourceDescription && !showSourceDescription
+              ? <DescriptionWithTimestamps description={sourceDescription} onSeek={seekPlayback} timestamps={local.description_timestamps ?? []} />
+              : <p>{description}</p>}
+          </WatchSynopsis> : null}
+          {showSourceDescription && sourceDescription ? <details className="watch-source-description"><summary>Source description</summary><DescriptionWithTimestamps description={sourceDescription} onSeek={seekPlayback} timestamps={local.description_timestamps || []} /></details> : null}
           </div>
         </div> : <>
         <div className="description-card">

@@ -47,13 +47,13 @@ vi.mock('dashjs', () => {
   return { MediaPlayer };
 });
 
-import { getSession, getUpNext, listLibraryNotes } from './api';
+import { getLocalPlaybackOptions, getSession, getUpNext, listLibraryNotes } from './api';
 import { hlsCalls, resetHlsCalls } from './test/fakeHls';
 import { AUTO_START_BANDWIDTH_BPS, RemotePlayer } from './remotePlayer';
 import { watchSurface } from './test/watchSurface';
 import type { LibraryItem, MemberRecommendationSnapshot, RemotePlayback, YouTubeSearchResult } from './types';
 
-vi.mock('./api', async (importOriginal) => ({ ...(await importOriginal<typeof import('./api')>()), getUpNext: vi.fn(), listLibraryNotes: vi.fn() }));
+vi.mock('./api', async (importOriginal) => ({ ...(await importOriginal<typeof import('./api')>()), getLocalPlaybackOptions: vi.fn(), getUpNext: vi.fn(), listLibraryNotes: vi.fn() }));
 
 const upNext = (items: MemberRecommendationSnapshot['items']): MemberRecommendationSnapshot => ({ items, categories: [], state: 'ready', refreshing: false, stale: false, error: null });
 
@@ -1199,6 +1199,7 @@ describe('WatchSurface remote playback contract', () => {
 
 describe('WatchSurface autoplay queue', () => {
   beforeEach(() => {
+    vi.mocked(getLocalPlaybackOptions).mockReset().mockResolvedValue({ mode: 'direct', reason: null, facts: null });
     vi.mocked(getUpNext).mockReset().mockResolvedValue(upNext([]));
     vi.mocked(listLibraryNotes).mockReset().mockResolvedValue([]);
   });

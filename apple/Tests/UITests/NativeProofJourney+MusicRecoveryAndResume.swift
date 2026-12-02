@@ -493,9 +493,7 @@ extension NativeProofJourney {
         XCTAssertTrue(album.label.contains(fixture.audioAlbumTitle))
         return album
         #else
-        if element("musicHomeBrowseButton").waitForExistence(timeout: 3) {
-            try activate(element("musicHomeBrowseButton"))
-        }
+        try browseFromMusicHome()
         try waitForExistence(album, timeout: 25, named: name)
         return album
         #endif

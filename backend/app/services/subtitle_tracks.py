@@ -4,7 +4,8 @@ Track ids (media_schemas.SUBTITLE_TRACK_ID_PATTERN): ``e:{stream}`` embedded tex
 item's n-th scanner sidecar, ``i:{stream}`` an image track (burned in by a session, never VTT).
 The route appends ``t:{transcript}`` tracks to ``list_tracks`` and answers them in the route; the
 order is append-only because Jellyfin clients address MediaStreams by position. Cue times stay
-absolute (hls.js timelineOffset keeps media time absolute). ASS styling is lost (JASSUB could restore it).
+absolute (hls.js timelineOffset keeps media time absolute). Static ASS placement travels as WebVTT
+cue settings. The browser still applies its own caption typography.
 """
 from __future__ import annotations
 
@@ -24,6 +25,7 @@ from urllib.parse import quote
 from app.config import settings
 from app.media_schemas import SUBTITLE_TRACK_ID_PATTERN, SubtitleTrack
 from app.models import LibraryItem
+from app.services.ass_webvtt import preserve_positions
 from app.services.background_work import background_work
 from app.services.media_artifacts import artifact_file
 from app.services.media_probe import LOCAL_INPUT_ARGS
@@ -31,6 +33,7 @@ from app.services.playback_decision import IMAGE_SUBTITLE_CODECS
 from app.services.transcripts import language_name
 
 TEXT_CODECS = frozenset({"subrip", "srt", "ass", "ssa", "webvtt", "mov_text", "text"})
+ASS_CODECS = frozenset({"ass", "ssa"})
 SIDECAR_INPUT_ARGS = ["-protocol_whitelist", "file", "-format_whitelist", "srt,ass,webvtt"]
 EXTRACT_TIMEOUT_SECONDS = 300  # An embedded track is read from the whole file once, then cached
 MAX_VTT_BYTES = 20 * 1024 * 1024
@@ -118,7 +121,8 @@ def vtt_body(
         stream = next((s for s in facts.get("streams") or [] if s.get("index") == int(value) and s.get("type") == "subtitle" and s.get("codec") in TEXT_CODECS), None)
         if stream is None:
             raise LookupError(track_id)
-        args, version = [*LOCAL_INPUT_ARGS, "-i", str(source), "-map", f"0:{stream['index']}"], fingerprint
+        args, stream_specifier, version = [*LOCAL_INPUT_ARGS, "-i", str(source)], f"0:{stream['index']}", fingerprint
+        positioned = stream["codec"] in ASS_CODECS
     elif kind == "s":
         n = int(value)
         entry = sidecar_entries[n] if n < len(sidecar_entries) else None
@@ -128,13 +132,15 @@ def vtt_body(
             path = artifact_file(root, (source.parent / entry["filename"]).relative_to(root).as_posix())
         except (FileNotFoundError, ValueError) as exc:
             raise LookupError(track_id) from exc
-        args, version = [*SIDECAR_INPUT_ARGS, "-i", str(path)], f"{fingerprint}-{path.stat().st_mtime_ns}"
+        args, stream_specifier, version = [*SIDECAR_INPUT_ARGS, "-i", str(path)], "0:s:0", f"{fingerprint}-{path.stat().st_mtime_ns}"
+        positioned = path.suffix.lower().lstrip(".") in ASS_CODECS
     else:
         raise LookupError(track_id)  # t: tracks are answered by the route; i: tracks are burned in, never VTT
-    cache = subtitle_cache_root() / f"{artifact_id}-{version.replace(':', '-')}-{kind}{value}.vtt"
+    layout_version = "-layout1" if positioned else ""
+    cache = subtitle_cache_root() / f"{artifact_id}-{version.replace(':', '-')}-{kind}{value}{layout_version}.vtt"
     if not cache.is_file():
         _extract(
-            ffmpeg, args, cache, background=background, backfill=backfill,
+            ffmpeg, args, stream_specifier, cache, positioned=positioned, background=background, backfill=backfill,
             check_active=check_active, interactive=interactive,
         )
     os.utime(cache)  # prune_cache() drops the least recently used first
@@ -208,14 +214,20 @@ def _run_background_extract(
 
 
 def _extract(
-    ffmpeg: str, args: list[str], cache: Path, *, background: bool = False, backfill: bool = False,
+    ffmpeg: str, args: list[str], stream_specifier: str, cache: Path, *, positioned: bool = False,
+    background: bool = False, backfill: bool = False,
     check_active: Callable[[], None] | None = None, interactive: Callable[[], bool] | None = None,
 ) -> None:
     cache.parent.mkdir(parents=True, exist_ok=True)
     partial = cache.with_name(f"{cache.name}.{secrets.token_hex(4)}.part")
+    ass = partial.with_suffix(".ass.part") if positioned else None
     try:
         with _extract_slots:
-            command = [ffmpeg, "-nostdin", "-v", "error", *args, "-c:s", "webvtt", "-f", "webvtt", "-y", str(partial)]
+            selection = ["-map", stream_specifier]
+            command = [ffmpeg, "-nostdin", "-v", "error", "-y", *args, *selection, "-c:s", "webvtt", "-f", "webvtt", str(partial)]
+            if ass is not None:
+                # Extract cue metadata in the same pass over the media. A capped copy leaves plain VTT usable.
+                command += [*selection, "-c:s", "copy", "-f", "ass", "-fs", str(MAX_VTT_BYTES), str(ass)]
             if background:
                 returncode = _run_background_extract(
                     command, backfill=backfill, check_active=check_active, interactive=interactive,
@@ -224,13 +236,17 @@ def _extract(
                 returncode = subprocess.run(
                     command, capture_output=True, timeout=EXTRACT_TIMEOUT_SECONDS, check=False, stdin=subprocess.DEVNULL,
                 ).returncode
-        if returncode != 0 or not partial.is_file() or partial.stat().st_size > MAX_VTT_BYTES:
-            raise SubtitleError("subtitle_failed")
+            if returncode != 0 or not partial.is_file() or partial.stat().st_size > MAX_VTT_BYTES:
+                raise SubtitleError("subtitle_failed")
+            if ass is not None and ass.is_file() and ass.stat().st_size < MAX_VTT_BYTES:
+                preserve_positions(partial, ass, max_bytes=MAX_VTT_BYTES)
         os.replace(partial, cache)
     except subprocess.TimeoutExpired as exc:
         raise SubtitleError("subtitle_timeout") from exc
     finally:
         partial.unlink(missing_ok=True)
+        if ass is not None:
+            ass.unlink(missing_ok=True)
 
 
 def prune_cache() -> None:

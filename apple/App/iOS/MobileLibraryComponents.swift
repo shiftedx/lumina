@@ -676,10 +676,16 @@ struct TitleDetailView: View {
 
                     if let overview = currentItem.overview, !overview.isEmpty {
                         VStack(alignment: .leading, spacing: 12) {
-                            Text("About").font(.title3.bold()).accessibilityAddTraits(.isHeader)
-                            NativeMediaAbout(overview: MediaOverview(overview))
-                                .padding(.trailing, UIDevice.current.userInterfaceIdiom == .pad || usesStandardPhonePushedChrome ? 0 : 64)
+                            if currentItem.isAudio {
+                                Text("About").font(.title3.bold()).accessibilityAddTraits(.isHeader)
+                                NativeMediaAbout(overview: MediaOverview(overview))
+                            } else {
+                                NativeVideoSynopsis(overview: MediaOverview(overview))
+                                    .id(currentItem.id)
+                                    .tint(LuminaTheme.ink)
+                            }
                         }
+                        .padding(.trailing, UIDevice.current.userInterfaceIdiom == .pad || usesStandardPhonePushedChrome ? 0 : 64)
                         .foregroundStyle(LuminaTheme.ink)
                     }
 

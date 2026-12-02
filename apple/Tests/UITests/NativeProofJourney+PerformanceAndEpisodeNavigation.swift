@@ -819,10 +819,10 @@ extension NativeProofJourney {
         try revealDetailElement(savedEpisode, in: collection, named: "saved episode thumbnail", requiresHittable: false)
         XCTAssertTrue(accessibilityText(savedEpisode).contains("in progress"))
         XCTAssertFalse(accessibilityText(savedEpisode).contains("Unwatched"))
-        let aboutHeading = element("episodeAboutHeading")
-        try waitForExistence(aboutHeading, timeout: 10, named: "episode About heading")
+        let synopsisHeading = element("videoSynopsisToggle")
+        try waitForExistence(synopsisHeading, timeout: 10, named: "episode Synopsis disclosure")
         let episodesHeading = application!.staticTexts["Episodes"].firstMatch
-        for text in [episodesHeading, selector, aboutHeading] {
+        for text in [episodesHeading, selector, synopsisHeading] {
             XCTAssertEqual(savedEpisode.frame.minX, text.frame.minX, accuracy: 2,
                            "The artwork card's outer edge must align with text above and below it.")
         }
@@ -852,6 +852,52 @@ extension NativeProofJourney {
         completed = true
     }
 
+    func journeyIPadSynopsisRetainsChoiceAcrossRotation() throws {
+        guard UIDevice.current.userInterfaceIdiom == .pad else {
+            throw XCTSkip("This Synopsis workflow exercises the regular-width iPad layout.")
+        }
+        XCUIDevice.shared.orientation = .portrait
+        defer { XCUIDevice.shared.orientation = .portrait }
+        var completed = false
+        defer { captureScreenshot(succeeded: completed) }
+
+        let fixture = try loadFixture()
+        try launchAndResetSession(extraLaunchArguments: ["--ui-testing-static-hero-artwork"])
+        try signIn(using: fixture, waitsForAccount: false)
+        try selectTourLibraryCategory("movies", screen: "libraryScreen")
+        let movie = try revealLibraryItem(id: fixture.directItemID, named: "synthetic movie")
+        movie.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+
+        let detail = element("detailScreen")
+        try waitForExistence(detail, timeout: 20, named: "movie detail")
+        let toggle = element("videoSynopsisToggle")
+        let synopsis = detail.staticTexts["Synthetic Apple proof fixture."]
+        try revealDetailElement(toggle, in: detail, named: "regular iPad Synopsis", requiresHittable: false)
+        try waitForExistence(synopsis, timeout: 10, named: "automatically expanded movie Synopsis")
+        toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.2, dy: 0.5)).tap()
+        XCTAssertTrue(disappears(synopsis, timeout: 5), "The open Synopsis can be collapsed.")
+
+        let portraitWidth = try applicationViewport().width
+        XCUIDevice.shared.orientation = .landscapeLeft
+        guard waitUntil(timeout: 10, condition: {
+            (try? self.applicationViewport().width).map { $0 > portraitWidth } == true
+        }) else { throw ProofFailure.ui("The iPad did not widen.") }
+        try revealDetailElement(toggle, in: detail, named: "Synopsis on the wider iPad", requiresHittable: false)
+        XCTAssertFalse(synopsis.exists, "Widening the iPad preserves the collapsed choice.")
+        try attachFrame(named: "Wider iPad with Synopsis manually collapsed")
+
+        toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.2, dy: 0.5)).tap()
+        try waitForExistence(synopsis, timeout: 10, named: "manually expanded movie Synopsis")
+        let landscapeWidth = try applicationViewport().width
+        XCUIDevice.shared.orientation = .portrait
+        guard waitUntil(timeout: 10, condition: {
+            (try? self.applicationViewport().width).map { $0 < landscapeWidth } == true
+        }) else { throw ProofFailure.ui("The iPad did not narrow.") }
+        try revealDetailElement(synopsis, in: detail, named: "Synopsis on the narrower iPad", requiresHittable: false)
+        try attachFrame(named: "Narrower iPad with Synopsis manually expanded")
+        completed = true
+    }
+
     func journeyEpisodeSelectionReturnsToShowContext() async throws {
         var completed = false
         defer { captureScreenshot(succeeded: completed) }
@@ -864,8 +910,8 @@ extension NativeProofJourney {
         try await api.seedProgress(identity: identity, itemID: fixture.episodeID, seconds: 0)
         try await api.seedProgress(identity: identity, itemID: fixture.secondEpisodeID, seconds: 0)
 
-        try launchAndResetSession()
-        try signIn(using: fixture)
+        try launchAndResetSession(extraLaunchArguments: ["--ui-testing-static-hero-artwork"])
+        try signIn(using: fixture, waitsForAccount: false)
         try selectTourLibraryCategory("tv", screen: "libraryScreen")
         try activate(element("libraryItem-\(fixture.showID)"))
         let collection = element("videoCollectionScreen")
@@ -940,20 +986,25 @@ extension NativeProofJourney {
         let selectedEpisodeAbout = element("episodeAbout")
         try revealDetailElement(selectedEpisodeAbout, in: collection,
                                 named: "selected episode About", requiresHittable: false)
-        let selectedEpisodeSource = aboutElement("mediaAboutSource", in: selectedEpisodeAbout)
-        try waitForExistence(selectedEpisodeSource, timeout: 15, named: "selected episode About source")
-        XCTAssertEqual(selectedEpisodeSource.label, "Source: \(secondEpisodeAboutSource)",
-                       "The selected episode must expose its own source as a plain caption.")
+        let synopsisToggle = aboutElement("videoSynopsisToggle", in: selectedEpisodeAbout)
         let selectedEpisodeText = aboutText(secondEpisodeAbout, in: selectedEpisodeAbout)
-        try waitForExistence(selectedEpisodeText, timeout: 15, named: "selected episode About text")
-        let selectedEpisodeNotes = aboutElement("mediaAboutNotes", in: selectedEpisodeAbout)
-        try revealDetailElement(selectedEpisodeNotes, in: collection,
-                                named: "selected episode About notes", requiresHittable: true)
-        let selectedEpisodeNote = aboutText(secondEpisodeAboutNote, in: selectedEpisodeAbout)
-        XCTAssertFalse(hasVisibleFrame(selectedEpisodeNote),
-                       "Episode About notes must start collapsed.")
-        try activate(selectedEpisodeNotes)
-        try waitForExistence(selectedEpisodeNote, timeout: 15, named: "expanded selected episode About note")
+        if UIDevice.current.userInterfaceIdiom != .pad {
+            XCTAssertFalse(hasVisibleFrame(selectedEpisodeText), "The phone initially collapses Synopsis.")
+            try activate(synopsisToggle)
+        }
+        try waitForExistence(selectedEpisodeText, timeout: 10, named: "expanded episode Synopsis")
+        XCTAssertEqual(selectedEpisodeAbout.staticTexts.matching(NSPredicate(format: "label == %@", secondEpisodeAbout)).count, 1)
+
+        let selectedEpisodeSource = aboutElement("mediaAboutSource", in: selectedEpisodeAbout)
+        let sourceToggle = aboutElement("videoSynopsisSourceToggle", in: selectedEpisodeAbout)
+        try revealDetailElement(sourceToggle, in: collection, named: "episode source details", requiresHittable: true)
+        XCTAssertFalse(hasVisibleFrame(selectedEpisodeSource), "Source details start collapsed.")
+        try activate(sourceToggle)
+        try waitForExistence(selectedEpisodeSource, timeout: 10, named: "selected episode source credit")
+        XCTAssertEqual(selectedEpisodeSource.label, "Source: \(secondEpisodeAboutSource)")
+        try waitForExistence(aboutText(secondEpisodeAboutNote, in: selectedEpisodeAbout), timeout: 10,
+                             named: "selected episode source notes")
+        try attachFrame(named: "Selected episode Synopsis and source details")
 
         let seriesAbout = element("seriesAbout")
         XCTAssertFalse(hasVisibleFrame(seriesAbout),
@@ -1009,7 +1060,13 @@ extension NativeProofJourney {
         try revealDetailElement(siblingEpisodeAbout, in: collection,
                                 named: "newly selected episode About", requiresHittable: false)
         let siblingEpisodeText = aboutText(episodeAbout, in: siblingEpisodeAbout)
-        try waitForExistence(siblingEpisodeText, timeout: 15, named: "newly selected episode About text")
+        if UIDevice.current.userInterfaceIdiom != .pad {
+            try activate(aboutElement("videoSynopsisToggle", in: siblingEpisodeAbout))
+        }
+        try waitForExistence(siblingEpisodeText, timeout: 15, named: "newly selected episode Synopsis")
+        let siblingSourceToggle = aboutElement("videoSynopsisSourceToggle", in: siblingEpisodeAbout)
+        try revealDetailElement(siblingSourceToggle, in: collection, named: "sibling episode source details", requiresHittable: true)
+        try activate(siblingSourceToggle)
         XCTAssertEqual(aboutElement("mediaAboutSource", in: siblingEpisodeAbout).label,
                        "Source: \(episodeAboutSource)",
                        "Selecting a different episode must replace its source instead of using the series overview.")
@@ -1019,8 +1076,7 @@ extension NativeProofJourney {
         let play = element("playButton")
         try revealDetailElement(play, in: collection, named: "selected episode play", requiresHittable: true)
         try attachFrame(named: "Standard iPhone visible selected episode Play")
-        try activate(play)
-        try waitForExistence(element("playbackScreen"), timeout: 30, named: "selected episode playback")
+        _ = try startPlayback(using: "playButton")
         _ = try await waitForServerProgress(api, identity: identity, itemID: fixture.episodeID, minimum: 1)
         try activate(element("videoControlsSurface"))
         try closePlayer()

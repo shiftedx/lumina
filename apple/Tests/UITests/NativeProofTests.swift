@@ -439,6 +439,10 @@ final class NativeEpisodeShowContextTests: NativeProofJourney {
     func testSelectingEpisodeReturnsToItsShowWithTheEpisodeSelected() async throws {
         try await journeyEpisodeSelectionReturnsToShowContext()
     }
+
+    func testRegularIPadSynopsisRetainsChoiceAcrossRotation() throws {
+        try journeyIPadSynopsisRetainsChoiceAcrossRotation()
+    }
 }
 @MainActor
 final class NativeStandardPhoneEpisodeChromeTests: NativeProofJourney {

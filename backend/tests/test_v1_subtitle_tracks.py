@@ -14,12 +14,14 @@ from app.config import settings
 from app.models import LibraryItem
 from app.services import local_playback_sessions as lps
 from app.services import subtitle_tracks
+from app.services.media_artifacts import MediaArtifactService
 from app.services.media_probe import MediaProbeService
 from app.services.subtitle_tracks import list_tracks
 from tests.test_v1_artifacts import _client, _download, household  # noqa: F401
 from tests.test_v1_probe import make_media, pytestmark  # noqa: F401  (skips without ffmpeg)
 
 SRT = "1\n00:00:00,500 --> 00:00:01,500\nHello there\n\n"
+ASS_FIXTURE = Path(__file__).parent / "fixtures" / "positioned-subtitles.ass"
 # ffmpeg's webvtt muxer omits zero hours (00:00.500), unlike the source SRT.
 CUE_TIME = re.compile(r"(?:\d{2}:)?\d{2}:\d{2}\.\d{3} --> (?:\d{2}:)?\d{2}:\d{2}\.\d{3}")
 
@@ -38,6 +40,96 @@ def _set_sidecars(item_id: str, entries: list) -> None:
         item = db.get(LibraryItem, item_id)
         item.metadata_json = {**(item.metadata_json or {}), "lumina_subtitles": entries}
         db.commit()
+
+
+def _with_ass(script: Path, body: str) -> tuple[Path, Path]:
+    folder = script.parent
+    clip = make_media(folder / "plain.mkv")
+    script.write_text(body, encoding="utf-8")
+    authored = folder / "authored.mkv"
+    subprocess.run([
+        "ffmpeg", "-v", "error", "-y", "-i", str(clip), "-i", str(script),
+        "-map", "0", "-map", "1", "-c", "copy", str(authored),
+    ], check=True, timeout=60)
+    return clip, authored
+
+
+def test_ass_positions_survive_webvtt_delivery(household: None) -> None:
+    folder = settings.library_root / "alice"
+    script = folder / "signs.ass"
+    clip, authored = _with_ass(script, ASS_FIXTURE.read_text(encoding="utf-8"))
+    out = folder / "movie.mkv"
+    # Matroska preserves the millisecond offset that an ASS source file cannot represent.
+    subprocess.run([
+        "ffmpeg", "-v", "error", "-y", "-i", str(clip), "-itsoffset", "0.003", "-i", str(authored),
+        "-map", "0", "-map", "1:s:0", "-c", "copy", str(out),
+    ], check=True, timeout=60)
+    item_id = _download("alice", out)
+    _set_sidecars(item_id, [{"filename": script.name, "format": "ass"}])
+
+    with _client("alice") as client:
+        tracks = client.get(f"/api/library/{item_id}/subtitle-tracks").json()
+        assert [track["id"] for track in tracks] == ["e:2", "s:0"]
+        with db_module.SessionLocal() as db:
+            artifact, _ = MediaArtifactService(db).artifact_for(item_id)
+            fingerprint = artifact.probe["fingerprint"].replace(":", "-")
+            old_cache = subtitle_tracks.subtitle_cache_root() / f"{artifact.id}-{fingerprint}-e2-layout1.vtt"
+        old_cache.parent.mkdir(parents=True, exist_ok=True)
+        old_cache.write_text("WEBVTT\n\n00:00.503 --> 00:01.503\nStale flattened cues.\n")
+        old_sidecar = old_cache.with_name(
+            old_cache.name.removesuffix("-e2-layout1.vtt") + f"-{script.stat().st_mtime_ns}-s0-layout1.vtt",
+        )
+        old_sidecar.write_text(old_cache.read_text())
+
+        for track, offset in zip(tracks, (3, 0), strict=True):
+            response = client.get(track["url"])
+            assert response.status_code == 200
+            dialogue_time = f"00:00.{500 + offset} --> 00:01.{500 + offset}"
+            signs_time = f"00:01.{600 + offset} --> 00:01.{900 + offset}"
+            left = " line:15.0000%,start position:10.0000% align:left"
+            right = " line:30.0000%,start position:90.0000% align:right"
+            center = " line:50.0000%,center position:50.0000% align:center"
+            cues = [
+                (dialogue_time + left, "Platform A"),
+                (dialogue_time + right, "Platform B"),
+                (dialogue_time, "Meet me downstairs."),
+                (signs_time + left, "Same words"),
+                (signs_time + right, "Same words"),
+                (signs_time + center, r"<i>Platform\hC</i>"),
+            ]
+            assert response.text == "WEBVTT\n\n" + "\n\n".join(f"{timing}\n{text}" for timing, text in cues) + "\n"
+
+
+def test_ass_ambiguous_occurrences_keep_decoded_webvtt(household: None) -> None:
+    folder = settings.library_root / "alice"
+    script = folder / "signs.ass"
+    # The literal tag survives extraction but disappears from the VTT matching key.
+    clip, authored = _with_ass(script, ASS_FIXTURE.read_text(encoding="utf-8") + (
+        r"Dialogue: 0,0:00:01.92,0:00:01.99,Default,,0,0,0,,{\an7\pos(40,45)}Look here" "\n"
+        r"Dialogue: 0,0:00:01.92,0:00:01.99,Default,,0,0,0,,{\an9\pos(360,90)}<i>Look here" "\n"
+    ))
+    out = folder / "movie.mkv"
+    # The second identical sign starts 2 ms later, still inside the same ASS time bucket.
+    subprocess.run([
+        "ffmpeg", "-v", "error", "-y", "-i", str(clip), "-itsoffset", "0.001", "-i", str(authored),
+        "-map", "0", "-map", "1:s:0", "-c", "copy",
+        "-bsf:s", r"setts=pts=PTS+2*eq(N\,4):dts=DTS+2*eq(N\,4)", str(out),
+    ], check=True, timeout=60)
+    item_id = _download("alice", out)
+    with _client("alice") as client:
+        response = client.get(f"/api/library/{item_id}/subtitle-tracks/e:2.vtt")
+    assert response.status_code == 200
+    cues = [
+        ("00:00.501 --> 00:01.501 line:15.0000%,start position:10.0000% align:left", "Platform A"),
+        ("00:00.501 --> 00:01.501 line:30.0000%,start position:90.0000% align:right", "Platform B"),
+        ("00:00.501 --> 00:01.501", "Meet me downstairs."),
+        ("00:01.601 --> 00:01.901", "Same words"),
+        ("00:01.603 --> 00:01.903", "Same words"),
+        ("00:01.603 --> 00:01.903 line:50.0000%,center position:50.0000% align:center", r"<i>Platform\hC</i>"),
+        ("00:01.921 --> 00:01.991", "Look here"),
+        ("00:01.921 --> 00:01.991", "<i>Look here"),
+    ]
+    assert response.text == "WEBVTT\n\n" + "\n\n".join(f"{timing}\n{text}" for timing, text in cues) + "\n"
 
 
 def test_embedded_and_sidecar_tracks_list_and_convert(household: None, monkeypatch: pytest.MonkeyPatch) -> None:

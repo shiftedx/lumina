@@ -42,8 +42,11 @@ def movie(root: Path, title: str, year: int, ext: str, codec: list[str], lavfi: 
 
 
 def build_media(media: Path) -> None:
+    from e2e.subtitle_fixture import add_subtitles
+
     movie(media, "Realstack Direct", 2024, ".webm", WEBM)
     movie(media, "Realstack Remux", 2023, ".mkv", H264)
+    add_subtitles(media / "Movies" / "Realstack Remux (2023)" / "Realstack Remux (2023).mkv")
     movie(media, "Realstack Transcode", 2022, ".mp4", HEVC)
     movie(media, "Realstack Legacy", 2018, ".avi", MPEG4)
     movie(media, "Realstack Reco Anchor", 2021, ".webm", WEBM,

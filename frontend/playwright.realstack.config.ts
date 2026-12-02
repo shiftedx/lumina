@@ -42,12 +42,12 @@ export default defineConfig({
   projects: [
     { name: 'setup', testMatch: /\.setup\.ts$/ },
     // Bundled Chromium has no H.264/HEVC decoder, so the real-decode WebKit spec runs separately (below).
-    { name: 'journeys', dependencies: ['setup'], testIgnore: /(playback\.webkit|perf)\.spec\.ts$/, use: { storageState: path.join(root, 'owner.json') } },
+    { name: 'journeys', dependencies: ['setup'], testIgnore: /(\.webkit|perf)\.spec\.ts$/, use: { storageState: path.join(root, 'owner.json') } },
     // Perf budgets under 4x CPU throttling (Chromium CDP); part of `make e2e-realstack`, so of `make check`.
     { name: 'perf', dependencies: ['setup'], testMatch: /perf\.spec\.ts$/, use: { storageState: path.join(root, 'owner.json') } },
     // Real WebKit decode of remux/transcode HLS output (issue #136). The combined full tier
     // includes this project after performance measurement; e2e-browsers remains its focused command.
-    { name: 'webkit-playback', dependencies: ['setup'], testMatch: /playback\.webkit\.spec\.ts$/, use: { ...devices['Desktop Safari'], launchOptions: {}, storageState: path.join(root, 'owner.json') } },
+    { name: 'webkit-playback', dependencies: ['setup'], testMatch: /\.webkit\.spec\.ts$/, use: { ...devices['Desktop Safari'], launchOptions: {}, storageState: path.join(root, 'owner.json') } },
   ],
   webServer: [
     {

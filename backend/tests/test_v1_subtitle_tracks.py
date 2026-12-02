@@ -48,6 +48,11 @@ def test_embedded_and_sidecar_tracks_list_and_convert(household: None, monkeypat
         tracks = client.get(f"/api/library/{item_id}/subtitle-tracks").json()
         assert [(t["id"], t["origin"], t["format"], t["language"], t["label"]) for t in tracks] == [
             ("e:2", "embedded", "text", "eng", "English"), ("s:0", "sidecar", "text", "eng", "English · SDH")]
+        preview = client.get(f"/api/library/{item_id}/playback-tracks")
+        assert preview.status_code == 200
+        assert preview.json()["embedded_tracks_known"] is True
+        assert [track["codec"] for track in preview.json()["audio_tracks"]] == ["aac"]
+        assert preview.json()["subtitle_tracks"] == tracks
         embedded = client.get(tracks[0]["url"])
         assert embedded.status_code == 200 and embedded.headers["content-type"].startswith("text/vtt")
         assert embedded.text.startswith("WEBVTT") and CUE_TIME.search(embedded.text) and "Hello there" in embedded.text

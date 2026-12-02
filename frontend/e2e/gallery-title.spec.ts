@@ -2,10 +2,11 @@ import AxeBuilder from '@axe-core/playwright';
 import { expect, test, type Page } from '@playwright/test';
 
 import { episodeSummary, FIXTURE_AT, keyScenes, movieSummary, seriesSummary, titleDetail, userData } from '../src/test/galleryFixtures';
-import type { TitleSummary } from '../src/types';
+import type { PlaybackTracks, TitleSummary } from '../src/types';
 import { showDetail } from '../src/features/requests/requestsFixtures';
 import { type GalleryTitleOptions, mockGalleryTitle } from './gallery-title-mock';
-import { mockApi, mockTitles, signIn } from './lumina-mock';
+import { item, mockApi, mockTitles, signIn } from './lumina-mock';
+import { SYNTHETIC_MEDIA_BASE64, SYNTHETIC_MEDIA_TYPE } from './synthetic-media';
 
 /** Gallery title page over the mocked API. */
 
@@ -80,6 +81,106 @@ test('show: meta line, the story so far, the row starting at the next episode, a
   await expect(page).toHaveURL(/\/watch\/library\/item-ep-2-2$/);
   expect(errors).toEqual([]);
 });
+
+for (const width of [1440, 320]) {
+  test(`episode details inspect the chosen file before playback at ${width}px`, async ({ page }, testInfo) => {
+    const original = 'item-ep-2-2';
+    const dub = 'item-ep-2-2-dub';
+    const details = titleDetail(seasonTwo[1], {
+      user_data: userData({ ...seasonTwo[1].user_data, resume_item_id: original }),
+      versions: [{ item_id: original, label: 'Original cut', hdr: false }, { item_id: dub, label: 'Dubbed cut', hdr: false }],
+    });
+    const seasonOne = showOptions.episodes![1][0];
+    const sideEffects: string[] = [];
+    page.on('request', (request) => {
+      const path = new URL(request.url()).pathname;
+      if (/\/playback-sessions(?:\/|$)|\/media$/.test(path) || (request.method() !== 'GET' && /\/(?:playback|watched)$/.test(path))) {
+        sideEffects.push(`${request.method()} ${path}`);
+      }
+    });
+
+    const calls = await open(page, '/title/series-1', {
+      ...showOptions,
+      others: [details, titleDetail(seasonOne, { versions: [{ item_id: seasonOne.play_item_id!, hdr: false }] })],
+    }, { width, height: 800 });
+    const audio = (label: string, language: string) => ({ index: 1, label, language, default: true });
+    const originalTracks: PlaybackTracks = {
+      embedded_tracks_known: true,
+      audio_tracks: [audio('Japanese · Original', 'jpn')],
+      subtitle_tracks: [{ id: 'e:2', label: 'Signs & Songs', language: 'jpn', origin: 'embedded', format: 'text', forced: false, default: true, hearing_impaired: true }],
+    };
+    await page.route(`**/api/library/${original}/playback-tracks`, (route) => route.fulfill({ json: originalTracks }));
+    await page.route(`**/api/library/${dub}/playback-tracks`, (route) => route.fulfill({
+      json: { embedded_tracks_known: true, audio_tracks: [audio('English · Dub', 'eng')], subtitle_tracks: [] } satisfies PlaybackTracks,
+    }));
+    await page.route(`**/api/library/${seasonOne.play_item_id}/playback-tracks`, (route) => route.fulfill({ status: 404 }));
+    await page.route(`**/api/library/${dub}`, (route) => route.fulfill({
+      json: { ...item, id: dub, kind: 'episode', extractor: 'external_library', title: 'Episode 2, dubbed cut', title_id: details.id },
+    }));
+    await page.route(`**/api/library/${dub}/playback`, (route) => route.fulfill({ json: null }));
+    await page.route(`**/api/library/${dub}/playback-options*`, (route) => route.fulfill({
+      json: { mode: 'direct', facts: { container: 'webm', video_codec: 'vp9', audio_codec: 'opus', duration: 1.5 } },
+    }));
+    await page.route(`**/api/library/${original}/playback-options*`, (route) => route.fulfill({
+      json: { mode: 'direct', facts: { container: 'webm', video_codec: 'vp9', audio_codec: 'opus', duration: 2640 } },
+    }));
+    await page.route(`**/api/library/${dub}/media`, (route) => route.fulfill({
+      contentType: SYNTHETIC_MEDIA_TYPE, body: Buffer.from(SYNTHETIC_MEDIA_BASE64, 'base64'),
+    }));
+
+    const openDetails = page.getByRole('button', { name: 'Details for 2. Episode 2', exact: true });
+    await openDetails.focus();
+    await page.keyboard.press('Enter');
+    const dialog = page.getByRole('dialog', { name: 'Episode 2' });
+    await expect(dialog).toContainText('S2 · E2 · 44m');
+    await expect(dialog).toContainText('The keepers argue about the lamp.');
+    await expect(dialog.getByText('Japanese · Original')).toBeVisible();
+    await expect(dialog.getByText('Signs & Songs · Japanese')).toBeVisible();
+    await expect(dialog.getByRole('button', { name: 'Resume at 16:00' })).toBeEnabled();
+    await expect(dialog.getByRole('radio', { name: 'Original cut' })).toBeChecked();
+    await dialog.getByRole('radio', { name: 'Dubbed cut' }).check();
+    await expect(dialog.getByText('English · Dub')).toBeVisible();
+    await expect(dialog.getByText('Japanese · Original')).toHaveCount(0);
+    await expect(dialog.getByText('None available.')).toBeVisible();
+    await expect(dialog.getByRole('button', { name: 'Play', exact: true })).toBeInViewport();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(1);
+    await dialog.screenshot({ path: testInfo.outputPath('episode-details.png') });
+    await page.keyboard.press('Escape');
+    await expect(dialog).toHaveCount(0);
+    await expect(openDetails).toBeFocused();
+
+    await page.getByRole('tab', { name: 'Season 1' }).click();
+    const first = page.getByRole('button', { name: 'Details for 1. Episode 1', exact: true });
+    await first.click();
+    const firstDialog = page.getByRole('dialog', { name: 'Episode 1' });
+    await expect(firstDialog).toContainText('S1 · E1 · 44m');
+    await expect(firstDialog.getByText('Availability unknown.')).toHaveCount(2);
+    await expect(firstDialog.getByText('English · Dub')).toHaveCount(0);
+    await firstDialog.getByRole('button', { name: 'Close' }).click();
+    await expect(first).toBeFocused();
+    expect(calls).toEqual(expect.arrayContaining(['GET /api/titles/ep-2-2', 'GET /api/titles/ep-1-1']));
+    expect(sideEffects).toEqual([]);
+    await expect(page.locator('video')).toHaveCount(0);
+
+    await page.getByRole('tab', { name: 'Season 2' }).click();
+    await openDetails.click();
+    await expect(dialog.getByRole('radio', { name: 'Original cut' })).toBeChecked();
+    await dialog.getByRole('radio', { name: 'Dubbed cut' }).check();
+    await dialog.getByRole('button', { name: 'Play', exact: true }).click();
+    await expect(page).toHaveURL(new RegExp(`/watch/library/${dub}$`));
+    await expect(page.locator('video').first()).toHaveAttribute('src', new RegExp(`/api/library/${dub}/media$`));
+
+    await page.goto('/title/series-1');
+    await openDetails.click();
+    await dialog.getByRole('button', { name: 'Resume at 16:00' }).click();
+    await expect(page.locator('video').first()).toHaveAttribute('src', new RegExp(`/api/library/${original}/media#t=960$`));
+
+    await page.goto('/title/series-1?season=1');
+    await page.getByRole('button', { name: 'Play 1. Episode 1, S1 · E1, watched', exact: true }).click();
+    await expect(page).toHaveURL(/\/watch\/library\/item-ep-1-1$/);
+    await expect(page.locator('video').first()).toHaveAttribute('src', /\/api\/library\/item-ep-1-1\/media$/);
+  });
+}
 
 test('movie: a key scene opens the player at its moment', async ({ page }) => {
   await open(page, '/title/movie-1', movieOptions);

@@ -76,6 +76,12 @@
 .t-episode-title { font: var(--g-type-episode); }
 .gallery.t-page .t-episode-meta { color: var(--g-ink-3); font-variant-numeric: tabular-nums; }
 .t-episode-blurb { display: -webkit-box; overflow: hidden; color: var(--g-ink-2); font: var(--g-type-body); -webkit-box-orient: vertical; -webkit-line-clamp: 3; }
+.t-episode-details .g-dialog-body { overflow-wrap: anywhere; font: var(--g-type-body); }
+.t-episode-details .g-dialog-body > p:first-child { margin-top: 0; }
+.t-episode-tracks { display: grid; gap: var(--g-space-3); margin: 0; }
+.t-episode-tracks dd { margin: 0; }
+.t-episode-tracks ul { margin: 0; padding-inline-start: var(--g-space-4); }
+.t-episode-tracks p { margin: 0; color: var(--g-ink-2); }
 .t-row-state { margin: 0; padding: var(--g-space-5) 0; color: var(--g-ink-2); font: var(--g-type-body); }
 .t-row-state .g-button { margin-left: var(--g-space-3); }
 

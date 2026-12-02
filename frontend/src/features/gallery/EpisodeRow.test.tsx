@@ -28,7 +28,7 @@ describe('EpisodeRow', () => {
     api.getEpisodeSummaries.mockResolvedValue({ available: false, items: [] });
     const onEdit = vi.fn();
     const { unmount } = render(row());
-    await screen.findByRole('button', { name: /Episode 1/ });
+    await screen.findByRole('button', { name: /^Play .*Episode 1/ });
     expect(screen.queryByRole('button', { name: /More for/ })).toBeNull();
     unmount();
     render(row({ canEdit: true, onEdit }));
@@ -45,7 +45,7 @@ describe('EpisodeRow', () => {
     const first = await screen.findByRole('button', { name: 'Play 1. Episode 1, S1 · E1, watched' });
     const second = screen.getByRole('button', { name: 'Play 2. Episode 2, S1 · E2, in progress, 28 minutes left' });
     const third = screen.getByRole('button', { name: 'Play 3. Episode 3, S1 · E3, unwatched' });
-    expect(screen.getAllByRole('button').map((button) => button.getAttribute('aria-label'))).toEqual([
+    expect(screen.getAllByRole('button', { name: /^Play / }).map((button) => button.getAttribute('aria-label'))).toEqual([
       'Play 1. Episode 1, S1 · E1, watched', 'Play 2. Episode 2, S1 · E2, in progress, 28 minutes left', 'Play 3. Episode 3, S1 · E3, unwatched',
     ]);
     expect(within(first).getByText('1. Episode 1')).toBeTruthy();

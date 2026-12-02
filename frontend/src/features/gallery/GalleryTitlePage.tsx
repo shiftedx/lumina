@@ -76,7 +76,7 @@ function SideColumn({ detail, onOpenTitle }: { detail: TitleDetail; onOpenTitle:
   );
 }
 
-function Seasons({ detail, season, revision, onSeason, onPlay, canEdit, onEdit }: { detail: TitleDetail; season: number | null; revision: number; onSeason: (season: number) => void; onPlay: (itemId: string) => void; canEdit: boolean; onEdit: (titleId: string) => void }) {
+function Seasons({ detail, season, revision, onSeason, onPlay, canEdit, onEdit }: { detail: TitleDetail; season: number | null; revision: number; onSeason: (season: number) => void; onPlay: GalleryTitlePageProps['onPlay']; canEdit: boolean; onEdit: (titleId: string) => void }) {
   const seasons = orderSeasons(detail.children.filter((child) => child.type === 'season'));
   const numbers = seasons.map((entry) => entry.index_number ?? 0);
   const active = season !== null && numbers.includes(season) ? season : detail.play_next?.season_number ?? numbers.find(Boolean) ?? numbers[0] ?? null;
@@ -108,7 +108,7 @@ function Seasons({ detail, season, revision, onSeason, onPlay, canEdit, onEdit }
         ) : null}
       </div>
       <div aria-labelledby={`season-tab-${active}`} id="t-episodes-panel" role="tabpanel">
-        <EpisodeRow canEdit={canEdit} onEdit={onEdit} onPlay={onPlay} playNextId={detail.play_next?.id ?? null} revision={revision} season={active} seriesId={detail.id} />
+        <EpisodeRow canEdit={canEdit} key={`${detail.id}:${active}`} onEdit={onEdit} onPlay={onPlay} playNextId={detail.play_next?.id ?? null} revision={revision} season={active} seriesId={detail.id} />
       </div>
     </section>
   );
@@ -224,6 +224,7 @@ export function GalleryTitlePage({ id, season, user, backLabel, onBack, onEdit, 
   useEffect(() => { if (shown && !hasBackdrop) heroSettled(); }, [shown?.id, hasBackdrop, heroSettled]); // eslint-disable-line react-hooks/exhaustive-deps
 
   function onKeyDown(event: KeyboardEvent<HTMLDivElement>) {
+    if ((event.target as HTMLElement).closest('dialog')) return;
     if ((event.key === 'Escape' || event.key === 'Backspace') && !(event.target as HTMLElement).closest(TEXT_ENTRY)) {
       event.preventDefault();
       back();

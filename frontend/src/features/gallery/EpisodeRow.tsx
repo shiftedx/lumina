@@ -9,8 +9,9 @@ import { MoreHorizontal } from '../../luminaIcons';
 
 import { getEpisodeSummaries, listSeasonEpisodes } from '../../api';
 import type { EpisodeSummaries, TitleSummary } from '../../types';
-import { Menu } from '../../ui';
+import { Menu, TextButton } from '../../ui';
 import { useFetched } from '../titles/titleModel';
+import { EpisodeDetails } from './EpisodeDetails';
 import { GalleryArt } from './GalleryArt';
 import { cardColour, posterMarker } from './galleryModel';
 import { ArtMarker } from './PosterCard';
@@ -25,11 +26,12 @@ export function EpisodeRow({ seriesId, season, playNextId, revision = 0, onPlay,
   season: number;
   playNextId: string | null;
   revision?: number;
-  onPlay: (itemId: string) => void;
+  onPlay: (itemId: string, startSeconds?: number) => void;
   canEdit?: boolean;
   onEdit?: (episodeId: string) => void;
 }) {
   const [attempt, setAttempt] = useState(0);
+  const [detailsId, setDetailsId] = useState<string | null>(null);
   const episodes = useFetched(`${seriesId}:${season}`, () => listSeasonEpisodes(seriesId, season), revision + attempt);
   const ordered = useMemo(() => (episodes.data ? [...episodes.data].sort(byIndex) : null), [episodes.data]);
   // Summaries exist only for watched episodes, so a season with none watched asks for nothing.
@@ -73,10 +75,15 @@ export function EpisodeRow({ seriesId, season, playNextId, revision = 0, onPlay,
               {meta ? <span className="t-episode-meta g-label" id={metaId}>{meta}</span> : null}
               {blurb ? <span className="t-episode-blurb" id={blurbId}>{blurb}</span> : null}
             </button>
+            <TextButton aria-haspopup="dialog" aria-label={`Details for ${episodeHeading(episode)}`} data-focus-item onClick={(event) => {
+              event.currentTarget.focus(); // Pointer activation does not focus buttons in every browser.
+              setDetailsId(episode.id);
+            }}>Details</TextButton>
             {canEdit && onEdit ? (
               <Menu align="end" arrowOpens={false} items={[{ kind: 'item', label: 'Edit details', onSelect: () => onEdit(episode.id) }]}
                 trigger={(props) => <button {...props} aria-label={`More for ${episodeLabel(episode)}`} className="g-icon-button t-episode-more" data-focus-item type="button"><MoreHorizontal aria-hidden="true" /></button>} />
             ) : null}
+            {detailsId === episode.id ? <EpisodeDetails episode={episode} onClose={() => setDetailsId(null)} onPlay={onPlay} /> : null}
           </li>
         );
       })}

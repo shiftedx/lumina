@@ -559,10 +559,17 @@ extension NativeProofJourney {
         let browseStarted = ContinuousClock.now
         emitPerformanceMarker(phase: "music_baseline_browse", event: "begin", started: browseStarted)
         try selectTourAudioRoot()
-        _ = try revealMusicAlbum(fixture, named: "baseline music album")
+        let album = try revealMusicAlbum(fixture, named: "baseline music album")
+        #if os(iOS)
+        try revealInLibraryViewport([album], in: element("audioScreen"))
+        #endif
         emitPerformanceMarker(phase: "music_baseline_browse", event: "ready", started: browseStarted)
 
-        try activate(element("audioItem-\(fixture.audioAlbumID)"))
+        #if os(iOS)
+        try activateTimingButton(album)
+        #else
+        try activate(album)
+        #endif
         try waitForExistence(element("musicCollectionScreen"), timeout: 25, named: "baseline album tracks")
         let firstTrack = element("musicItem-\(fixture.audioTrackID)")
         try waitForExistence(firstTrack, timeout: 20, named: "baseline first album track")
@@ -631,7 +638,10 @@ extension NativeProofJourney {
         #if os(tvOS)
         XCUIRemote.shared.press(.playPause)
         #else
-        try stopAudioPlayer()
+        let transport = application!.buttons.matching(identifier: "audioPlayPauseButton").firstMatch
+        try activateTimingButton(transport)
+        XCTAssertTrue(waitUntil(timeout: 10) { transport.label == "Play" },
+                      "Timing cleanup must leave playback paused.")
         #endif
         completed = true
     }

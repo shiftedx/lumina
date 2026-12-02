@@ -152,6 +152,43 @@ def test_the_jellyfin_api_obeys_the_same_access(household: TestClient, viewer: s
         assert (jellyfin_id(title_id) in hints) == bool(files & sees), term
 
 
+def test_episode_track_inspection_uses_only_the_requested_visible_version(household: TestClient) -> None:
+    from app.models import StorageRoot
+    from app.services.media_artifacts import MediaArtifactService
+
+    shared, private, sibling = uid(0xF11), uid(0xF12), uid(0xF13)
+    with db_module.SessionLocal() as session:
+        root = Path(session.get(StorageRoot, ROOT).path)
+        for item_id, episode, language, visibility in (
+            (shared, S1E1, "eng", "shared"), (private, S1E1, "jpn", "private"), (sibling, S2E1, "spa", "shared"),
+        ):
+            add_file(session, root, f"Show/{item_id}.mkv", item_id=item_id, title_id=episode, owner=ADULT,
+                     title="Episode version", visibility=visibility, probe={"chapters": [], "streams": [
+                         {"index": 1, "type": "audio", "codec": "aac", "language": language},
+                         {"index": 2, "type": "subtitle", "codec": "subrip", "language": language},
+                     ]})
+        session.commit()
+        stale, _ = MediaArtifactService(session).artifact_for(FILE[S1E1])
+        (root / stale.relative_path).unlink()
+
+    kid = as_user(household, KID)
+    versions = kid.get(f"/api/titles/{S1E1}").json()["versions"]
+    assert shared in {row["item_id"] for row in versions}
+    assert private not in {row["item_id"] for row in versions}
+    for item_id, language in ((shared, "eng"), (sibling, "spa")):
+        response = kid.get(f"/api/library/{item_id}/playback-tracks")
+        assert response.status_code == 200
+        body = response.json()
+        assert body["embedded_tracks_known"] is True
+        assert [track["language"] for track in body["audio_tracks"]] == [language]
+        assert [track["language"] for track in body["subtitle_tracks"]] == [language]
+    assert kid.get(f"/api/library/{private}/playback-tracks").status_code == 404
+    assert kid.get(f"/api/library/{FILE[S1E1]}/playback-tracks").status_code == 404
+    guest = as_user(household, GUEST)
+    assert guest.get(f"/api/titles/{S1E1}").status_code == 404
+    assert guest.get(f"/api/library/{shared}/playback-tracks").status_code == 404
+
+
 @pytest.mark.parametrize(("viewer", "parent", "source"), [
     (KID, MOVIE, MOVIE_4K),  # restricted: the R-rated movie stays hidden
     (KID, S1E1, FILE[S1E1]),  # restricted: the TV-Y7 episode remains playable

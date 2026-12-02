@@ -26,6 +26,7 @@ from app.services.playback_decision import MODERN_RUNGS, RUNGS, ClientCaps, Limi
 from app.services.playback_resources import Admission, playback_resources
 from app.services.playback_log import log_playback
 from app.services.probe_warming import probe_warming
+from app.services.storage_roots import StorageRootService
 from app.services.transcripts import TranscriptService, language_name
 from app.services.user_settings import playback_ceiling
 
@@ -55,6 +56,12 @@ class LocalPlaybackResponse(BaseModel):
     free_video_slots: int = 0  # max_playback_sessions - video_encodes(), never negative
     video_codec: str | None = None  # actual output codec (source codec for copied video)
     video_range: str | None = None  # actual output range (source range for copied video)
+
+
+class PlaybackTracksResponse(BaseModel):
+    embedded_tracks_known: bool
+    audio_tracks: list[AudioTrack]
+    subtitle_tracks: list[SubtitleTrack]
 
 
 class PlaybackSessionResponse(BaseModel):
@@ -336,7 +343,28 @@ def list_subtitle_tracks(item_id: str, current_user: User = Depends(get_current_
         facts = MediaProbeService(db).facts(item)
     except FileNotFoundError as exc:
         raise HTTPException(status_code=404, detail=MEDIA_UNAVAILABLE) from exc
+    return _subtitle_tracks(db, item, facts)
+
+
+def _subtitle_tracks(db: Session, item: LibraryItem, facts: dict[str, Any]) -> list[SubtitleTrack]:
     return subtitle_tracks.list_tracks(facts, item) + TranscriptService(db).subtitle_tracks(item.id)  # t: tracks append
+
+
+def get_playback_tracks(item_id: str, current_user: User = Depends(get_current_user), db: Session = Depends(get_db, scope="function")) -> PlaybackTracksResponse:
+    """Inspect the exact visible file without playback admission or recovery to another version."""
+    item = visible_item_or_404(db, item_id, current_user)
+    source = MediaArtifactService(db).artifact_for(item.id)
+    if source is None or not StorageRootService(db).is_online(source[1]):
+        raise HTTPException(status_code=404, detail=MEDIA_UNAVAILABLE)
+    try:
+        facts = MediaProbeService(db).facts(item)
+    except OSError as exc:
+        raise HTTPException(status_code=404, detail=MEDIA_UNAVAILABLE) from exc
+    return PlaybackTracksResponse(
+        embedded_tracks_known=isinstance(facts.get("streams"), list) and not facts.get("error"),
+        audio_tracks=audio_tracks(facts),
+        subtitle_tracks=_subtitle_tracks(db, item, facts),
+    )
 
 
 def get_subtitle_vtt(item_id: str, track_id: str, current_user: User = Depends(get_current_user), db: Session = Depends(get_db, scope="function")) -> Response:
@@ -375,6 +403,7 @@ def get_subtitle_vtt(item_id: str, track_id: str, current_user: User = Depends(g
 
 def register(app: FastAPI) -> None:
     app.get("/api/library/{item_id}/playback-options", response_model=LocalPlaybackResponse)(get_local_playback)
+    app.get("/api/library/{item_id}/playback-tracks", response_model=PlaybackTracksResponse)(get_playback_tracks)
     app.post("/api/library/{item_id}/playback-sessions", response_model=PlaybackSessionResponse, status_code=201)(start_playback_session)
     app.get("/api/playback-sessions/{session_id}/{name}")(get_playback_session_file)
     app.delete("/api/playback-sessions/{session_id}", status_code=204)(stop_playback_session)

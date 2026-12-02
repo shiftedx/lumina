@@ -519,4 +519,10 @@ export type LocalPlaybackOptions = {
   video_range?: string | null;
 };
 
+export type PlaybackTracks = {
+  embedded_tracks_known: boolean;
+  audio_tracks: Types.AudioTrack[];
+  subtitle_tracks: Types.SubtitleTrack[];
+};
+
 export type LocalPlaybackSession = { session_id: string; mode: 'remux' | 'transcode'; playback_url: string; start: number; kind?: 'remux' | 'audio' | 'video_sw' | 'video_hw'; video_codec?: string | null; video_range?: string | null };

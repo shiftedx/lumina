@@ -32,6 +32,7 @@ import type {
   LocalSearchResponse,
   PlaybackProgress,
   PlaybackSessionRequest,
+  PlaybackTracks,
   RemotePlayback,
   RemotePlaybackProgress,
   PreviewRequest,
@@ -563,6 +564,8 @@ export const libraryMediaUrl = (id: string): string => `${apiBaseUrl}/api/librar
 const localPlaybackProfiles = (): string | undefined => browserSupportedPlaybackProfiles().join(',') || undefined;
 export const getLocalPlaybackOptions = (id: string, bandwidthBps?: number): Promise<LocalPlaybackOptions> =>
   requestJson(`/api/library/${enc(id)}/playback-options${qs({ profiles: localPlaybackProfiles(), bandwidth_bps: bandwidthBps })}`, undefined, { timeoutMs: 30000 });
+export const getPlaybackTracks = (id: string, signal?: AbortSignal): Promise<PlaybackTracks> =>
+  requestJson(`/api/library/${enc(id)}/playback-tracks`, undefined, { ...BACKGROUND, signal, timeoutMs: 30000 });
 export const startLocalPlaybackSession = (id: string, start = 0, request?: PlaybackSessionRequest, bandwidthBps?: number): Promise<LocalPlaybackSession> =>
   post(`/api/library/${enc(id)}/playback-sessions${qs({ start: start || undefined, profiles: localPlaybackProfiles(), bandwidth_bps: bandwidthBps })}`, request, { timeoutMs: 30000 });
 export const stopLocalPlaybackSession = (sessionId: string): Promise<void> => del(`/api/playback-sessions/${enc(sessionId)}`);

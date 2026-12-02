@@ -76,7 +76,8 @@ function getOptions(itemId: string, bandwidthBps: number | undefined): Promise<L
   return bandwidthBps === undefined ? getLocalPlaybackOptions(itemId) : getLocalPlaybackOptions(itemId, bandwidthBps);
 }
 
-function startSession(itemId: string, start: number, bandwidthBps: number | undefined): Promise<LocalPlaybackSession> {
+function startSession(itemId: string, start: number, bandwidthBps: number | undefined, resolvedId?: string): Promise<LocalPlaybackSession> {
+  if (resolvedId) return startLocalPlaybackSession(resolvedId, start, undefined, bandwidthBps, true);
   return bandwidthBps === undefined ? startLocalPlaybackSession(itemId, start) : startLocalPlaybackSession(itemId, start, undefined, bandwidthBps);
 }
 
@@ -181,7 +182,7 @@ export function speculativeStart(itemId: string): void {
       if (entry.dead || conversionsHere > 0) return null; // the player took its hold (Play) while this was pending
       // No body: it must equal the player's request. If a remembered subtitle or quality default is ever sent by
       // the player on its first start, this must predict that same body, or the early session is never reused.
-      return startSession(itemId, startPoint(progress && !progress.completed ? progress.position_seconds : 0, decision.facts?.duration), bandwidthBps);
+      return startSession(itemId, startPoint(progress && !progress.completed ? progress.position_seconds : 0, decision.facts?.duration), bandwidthBps, decision.resolved_item_id);
     })
     .catch(() => null);
   entry.timer = setTimeout(() => stop(entry), SPECULATIVE_TTL_MS);

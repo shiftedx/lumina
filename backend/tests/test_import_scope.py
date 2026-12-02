@@ -717,8 +717,11 @@ def test_manager_reconciles_replacement_while_full_scan_is_running(lib, monkeypa
     assert lifecycles()["A Show/Season 1/Show S01E01 replacement.mp4"] == "available"  # older scan cannot undo newer observations
 
 
-@pytest.mark.parametrize("blocked", [None, "offline", "identity_mismatch", "private", "extra", "quarantined", "symlink"])
-def test_stale_web_playback_recovers_only_a_visible_live_version(lib, monkeypatch, blocked):  # noqa: ANN001
+@pytest.mark.parametrize(("blocked", "provider"), [
+    (None, False), (None, True), ("offline", False), ("identity_mismatch", False),
+    ("private", False), ("extra", False), ("quarantined", False), ("symlink", False),
+])
+def test_stale_web_playback_recovers_only_a_visible_live_version(lib, monkeypatch, blocked, provider):  # noqa: ANN001
     from types import SimpleNamespace
 
     from app.models import PlaybackProgress, StorageRoot
@@ -739,6 +742,7 @@ def test_stale_web_playback_recovers_only_a_visible_live_version(lib, monkeypatc
         new = db.get(LibraryItem, db.scalar(select(LibraryItemArtifact.library_item_id).where(LibraryItemArtifact.artifact_id == new_art.id)))
         old_id, new_id = old.id, new.id
         assert old.title_id == new.title_id
+        new.metadata_json = {"chapters": [{"title": "  Replacement chapter  ", "start_time": 9, "end_time": 700}]}
         db.add(PlaybackProgress(id="saved", item_id=old_id, user_id="admin", position_seconds=42, duration_seconds=600))
         if blocked == "private":
             new.visibility, new.user_id = "private", "another-member"
@@ -758,7 +762,8 @@ def test_stale_web_playback_recovers_only_a_visible_live_version(lib, monkeypatc
     def probe(self, path):
         probed.append(path)
         start, end = (4, 18) if path == old_path else (9, 26)
-        return {**facts, "chapters": [{"title": "Opening", "start_time": start, "end_time": end}]}
+        chapters = [] if provider and path == new_path else [{"title": "Opening", "start_time": start, "end_time": end}]
+        return {**facts, "chapters": chapters}
     monkeypatch.setattr(MediaProbeService, "_probe", probe)
     started = []
     def start(**kwargs):
@@ -776,28 +781,53 @@ def test_stale_web_playback_recovers_only_a_visible_live_version(lib, monkeypatc
         old_path.unlink()
     if blocked == "symlink":
         old_path.symlink_to(new_path)
-    segments = admin.get(f"/api/library/{old_id}/segments")
+    old_segments = f"/api/library/{old_id}/segments"
+    segments = admin.get(old_segments)
     assert segments.status_code == 200
     assert admin.get(f"/api/library/{old_id}/playback-tracks").status_code == 404
+    assert segments.json() == {"item_id": old_id, "segments": []}
     options = admin.get(f"/api/library/{old_id}/playback-options")
-    media = admin.get(f"/api/library/{old_id}/media")
-    conversion = admin.post(f"/api/library/{old_id}/playback-sessions", params={"start": 42})
     if blocked:
-        assert segments.json()["segments"] == []
+        media = admin.get(f"/api/library/{old_id}/media")
+        conversion = admin.post(f"/api/library/{old_id}/playback-sessions", params={"start": 42})
         assert (options.status_code, media.status_code, conversion.status_code) == (404, 404, 404)
         assert not probed
         assert not started
     else:
-        assert segments.json()["item_id"] == new_id
-        assert [(s["type"], s["start_seconds"], s["end_seconds"]) for s in segments.json()["segments"]] == [("intro", 9, 26)]
+        edit = {"segments": [{"type": "intro", "start_seconds": 5, "end_seconds": 19}]}
+        assert admin.put(old_segments, json=edit).status_code == 404
         assert options.status_code == 200 and options.json()["mode"] == "remux"
-        assert options.json()["resolved_item_id"] == new_id
-        assert options.json()["facts"]["chapters"] == [{"title": "Opening", "start_time": 9, "end_time": 26}]
-        assert admin.get(f"/api/library/{new_id}/segments").json() == segments.json()
+        resolved_id = options.json()["resolved_item_id"]
+        assert resolved_id == new_id
+        expected = {"title": "Replacement chapter", "start_time": 9, "end_time": 600} if provider else {
+            "title": "Opening", "start_time": 9, "end_time": 26,
+        }
+        assert options.json()["facts"]["chapters"] == [expected]
+        replacement_segments = admin.get(f"/api/library/{resolved_id}/segments").json()
+        assert replacement_segments["item_id"] == resolved_id
+        assert [(s["type"], s["start_seconds"], s["end_seconds"]) for s in replacement_segments["segments"]] == (
+            [] if provider else [("intro", 9, 26)]
+        )
         assert probed == [new_path]
-        assert media.status_code == 200 and media.content == b"replacement-video"
+
+        write(old_path, b"old-version")
+        media_url = f"/api/library/{resolved_id}/media"
+        conversion_url = f"/api/library/{resolved_id}/playback-sessions"
+        media = admin.get(media_url, params={"exact": True}, headers={"Range": "bytes=0-10"})
+        assert media.status_code == 206 and media.content == b"replacement"
+        conversion = admin.post(conversion_url, params={"exact": True, "start": 42})
         assert conversion.status_code == 201 and conversion.json()["start"] == 42
-        assert len(started) == 1 and started[0]["source"] == new_path and started[0]["item_id"] == new_id
+        assert len(started) == 1 and started[0]["source"] == new_path and started[0]["item_id"] == resolved_id
+        saved = admin.put(old_segments, json=edit)
+        assert saved.status_code == 200 and saved.json()["item_id"] == old_id
+        assert admin.get(old_segments).json() == saved.json()
+        assert admin.get(f"/api/library/{resolved_id}/segments").json() == replacement_segments
+
+        new_path.unlink()
+        assert admin.get(media_url, params={"exact": True}).status_code == 404
+        assert admin.post(conversion_url, params={"exact": True}).status_code == 404
+        assert len(started) == 1
+        assert admin.get(media_url).content == b"old-version"
     with db_module.SessionLocal() as db:
         assert db.get(LibraryItem, old_id).status == "available"  # playback never converts offline/unknown state to deletion
         assert db.get(PlaybackProgress, "saved").position_seconds == 42

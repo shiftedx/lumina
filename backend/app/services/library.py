@@ -477,8 +477,8 @@ class LibraryService:
         """The item's registered artifact file; never a raw stored path."""
         return MediaArtifactService(self.db).locate(item)[0]
 
-    def playback_item(self, item: LibraryItem, user: User) -> LibraryItem:
-        """Recover a stale playback choice using a visible, live version of the same leaf title.
+    def playback_item(self, item: LibraryItem, user: User, *, exact: bool = False) -> LibraryItem:
+        """Validate a playback choice and recover a visible sibling when exact selection is off.
 
         Offline roots, quarantine, permission errors and unsafe paths are not deletion
         evidence. This read-only fallback never changes history or file lifecycle.
@@ -495,6 +495,8 @@ class LibraryService:
             artifacts.locate(item)
             return item
         except FileNotFoundError:
+            if exact:
+                raise
             path = Path(root.path) / artifact.relative_path
             if os.path.realpath(path) != str(path):
                 raise

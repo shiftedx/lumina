@@ -560,14 +560,14 @@ export const moveHouseholdCollectionEntry = (collectionId: string, entryId: stri
 
 export const searchLibrary = (query: string, limit = 12, scope?: SearchScope, options?: RequestJsonOptions): Promise<LocalSearchResponse> => requestJson(`/api/search${qs({ q: query, limit, scope })}`, undefined, options);
 
-export const libraryMediaUrl = (id: string): string => `${apiBaseUrl}/api/library/${enc(id)}/media`;
+export const libraryMediaUrl = (id: string, exact = false): string => `${apiBaseUrl}/api/library/${enc(id)}/media${qs({ exact: exact || undefined })}`;
 const localPlaybackProfiles = (): string | undefined => browserSupportedPlaybackProfiles().join(',') || undefined;
 export const getLocalPlaybackOptions = (id: string, bandwidthBps?: number): Promise<LocalPlaybackOptions> =>
   requestJson(`/api/library/${enc(id)}/playback-options${qs({ profiles: localPlaybackProfiles(), bandwidth_bps: bandwidthBps })}`, undefined, { timeoutMs: 30000 });
 export const getPlaybackTracks = (id: string, signal?: AbortSignal): Promise<PlaybackTracks> =>
   requestJson(`/api/library/${enc(id)}/playback-tracks`, undefined, { ...BACKGROUND, signal, timeoutMs: 30000 });
-export const startLocalPlaybackSession = (id: string, start = 0, request?: PlaybackSessionRequest, bandwidthBps?: number): Promise<LocalPlaybackSession> =>
-  post(`/api/library/${enc(id)}/playback-sessions${qs({ start: start || undefined, profiles: localPlaybackProfiles(), bandwidth_bps: bandwidthBps })}`, request, { timeoutMs: 30000 });
+export const startLocalPlaybackSession = (id: string, start = 0, request?: PlaybackSessionRequest, bandwidthBps?: number, exact = false): Promise<LocalPlaybackSession> =>
+  post(`/api/library/${enc(id)}/playback-sessions${qs({ start: start || undefined, profiles: localPlaybackProfiles(), bandwidth_bps: bandwidthBps, exact: exact || undefined })}`, request, { timeoutMs: 30000 });
 export const stopLocalPlaybackSession = (sessionId: string): Promise<void> => del(`/api/playback-sessions/${enc(sessionId)}`);
 export const stopDirectPlayback = (itemId: string): Promise<void> => requestJson(`/api/library/${enc(itemId)}/playback/stop`, { method: 'POST', keepalive: true });
 

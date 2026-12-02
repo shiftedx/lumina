@@ -15,10 +15,10 @@ def visible_item_or_404(db: Session, item_id: str, user: User) -> LibraryItem:
     return item
 
 
-def playback_item_or_404(db: Session, item_id: str, user: User) -> LibraryItem:
+def playback_item_or_404(db: Session, item_id: str, user: User, *, exact: bool = False) -> LibraryItem:
     """A live playback source, including recovery of an already-open stale version."""
     item = visible_item_or_404(db, item_id, user)
     try:
-        return LibraryService(db).playback_item(item, user)
+        return LibraryService(db).playback_item(item, user, exact=exact)
     except (FileNotFoundError, OSError) as exc:
         raise HTTPException(status_code=404, detail="Media file is not available.") from exc

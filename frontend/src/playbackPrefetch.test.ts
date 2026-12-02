@@ -97,9 +97,9 @@ describe('speculative start', () => {
       await settle();
     }
     expect(api.startLocalPlaybackSession).not.toHaveBeenCalled();
-    (await ready({ mode: 'remux', free_video_slots: 0 })).speculativeStart('i1');
+    (await ready({ mode: 'remux', free_video_slots: 0, resolved_item_id: 'replacement' })).speculativeStart('i1');
     await settle();
-    expect(api.startLocalPlaybackSession).toHaveBeenLastCalledWith('i1', 754);
+    expect(api.startLocalPlaybackSession).toHaveBeenLastCalledWith('replacement', 754, undefined, undefined, true);
     (await ready()).speculativeStart('i1');
     await settle();
     expect(api.startLocalPlaybackSession).toHaveBeenCalledTimes(2);

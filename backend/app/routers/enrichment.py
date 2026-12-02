@@ -125,7 +125,7 @@ def get_segments(
 ) -> MediaSegmentList:
     item = visible_item_or_404(db, item_id, current_user)
     try:
-        item = LibraryService(db).playback_item(item, current_user)
+        LibraryService(db).playback_item(item, current_user, exact=True)
     except OSError:
         return MediaSegmentList(item_id=item.id, segments=[])
     return MediaSegmentList(item_id=item.id, segments=media_segments.segments_for(db, item.id, probe_missing_chapters=True))

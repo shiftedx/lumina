@@ -159,27 +159,51 @@ test('embedded chapters and Skip Intro follow the episode cut in direct and conv
   });
 });
 
-test('a missing cut recovers with the replacement’s chapters and Skip Intro', async ({ page }) => {
-  const [alternate, original, converted] = await Promise.all(
-    ['Alternate', 'Original', 'Compatible'].map((cut) => libraryItemId(page, cut)),
-  );
-  const file = path.join(MEDIA_ROOT, 'Series', 'Realstack Chapters', 'Season 01', 'Realstack Chapters S01E01 - Alternate.mp4');
-  await rename(file, file + '.unavailable');
-  try {
-    const decision = page.waitForResponse((response) => new URL(response.url()).pathname === `/api/library/${alternate}/playback-options`);
-    await page.goto(`/watch/library/${alternate}?t=5`);
-    const options = await decision;
-    expect(options.ok(), await options.text()).toBe(true);
-    expect([original, converted]).toContain((await options.json()).resolved_item_id);
-    await expect.poll(() => videoTime(page), { timeout: 15_000 }).toBeGreaterThan(5.2);
-    await expect(page.locator('[data-player-extension="chapters"] [data-moment-origin="source"]')).toHaveCount(4);
-    const skip = page.getByRole('button', { name: 'Skip intro', exact: true });
-    await expect(skip).toBeVisible();
-    await skip.click();
-    await expect.poll(() => videoTime(page)).toBeGreaterThanOrEqual(18);
-    await page.getByRole('tab', { name: 'Moments', exact: true }).click();
-    await expect(page.getByRole('button', { name: /^Seek to .*: Act One\. Chapter from the source/ })).toBeVisible();
-  } finally {
-    await rename(file + '.unavailable', file);
-  }
-});
+for (const { cut, hiddenCut, delivery, mode } of [
+  { cut: 'Original', hiddenCut: 'Compatible.mkv', delivery: 'media', mode: 'direct' },
+  { cut: 'Compatible', hiddenCut: 'Original.mp4', delivery: 'playback-sessions', mode: 'transcode' },
+]) {
+  test(`recovery keeps the ${mode} cut when the original choice returns before delivery`, async ({ page }) => {
+    const [requestedId, resolvedId] = await Promise.all(
+      ['Alternate', cut].map((name) => libraryItemId(page, name)),
+    );
+    const folder = path.join(MEDIA_ROOT, 'Series', 'Realstack Chapters', 'Season 01');
+    const requested = path.join(folder, 'Realstack Chapters S01E01 - Alternate.mp4');
+    const other = path.join(folder, `Realstack Chapters S01E01 - ${hiddenCut}`);
+    await rename(other, other + '.unavailable');
+    try {
+      await rename(requested, requested + '.unavailable');
+      let restored: Promise<void> | undefined;
+      try {
+        const deliveryRoute = new RegExp(`/api/library/[^/]+/${delivery}(?:\\?|$)`);
+        await page.route(deliveryRoute, async (route) => {
+          restored ??= rename(requested + '.unavailable', requested);
+          await restored;
+          await route.continue();
+        });
+        const decision = page.waitForResponse((response) => new URL(response.url()).pathname === `/api/library/${requestedId}/playback-options`);
+        const delivered = page.waitForResponse((response) => deliveryRoute.test(response.url()));
+        await page.goto(`/watch/library/${requestedId}?t=5`);
+        const options = await decision;
+        expect(options.ok(), await options.text()).toBe(true);
+        expect(await options.json()).toMatchObject({ mode, resolved_item_id: resolvedId });
+        const response = await delivered;
+        expect(new URL(response.url()).pathname).toBe(`/api/library/${resolvedId}/${delivery}`);
+        expect(new URL(response.url()).searchParams.get('exact')).toBe('true');
+        expect(response.ok()).toBe(true);
+        await expect.poll(() => videoTime(page), { timeout: 15_000 }).toBeGreaterThan(5.2);
+        await expect(page.locator('[data-player-extension="chapters"] [data-moment-origin="source"]')).toHaveCount(4);
+        const skip = page.getByRole('button', { name: 'Skip intro', exact: true });
+        await expect(skip).toBeVisible();
+        await skip.click();
+        await expect.poll(() => videoTime(page)).toBeGreaterThanOrEqual(18);
+        await page.getByRole('tab', { name: 'Moments', exact: true }).click();
+        await expect(page.getByRole('button', { name: /^Seek to .*: Act One\. Chapter from the source/ })).toBeVisible();
+      } finally {
+        await (restored ?? rename(requested + '.unavailable', requested));
+      }
+    } finally {
+      await rename(other + '.unavailable', other);
+    }
+  });
+}

@@ -78,16 +78,18 @@ describe('Watch for a title', () => {
     expect(synopsis.closest('details')?.hasAttribute('open')).toBe(false);
   });
 
-  it('uses the recovered cut for segments and omits the missing cut’s provider chapters', async () => {
+  it('uses the recovered cut for media, segments, and provider chapters', async () => {
     available();
     api.getLocalPlaybackOptions.mockResolvedValue({
-      ...direct, resolved_item_id: 'i-e1-replacement', facts: { ...direct.facts, chapters: [] },
+      ...direct, resolved_item_id: 'i-e1-replacement',
+      facts: { ...direct.facts, chapters: [{ start_time: 20, end_time: 40, title: 'Replacement chapter' }] },
     });
     render(watchSurface({
       selection: { kind: 'library', item: { ...item, chapters: [{ start_time: 10, title: 'Missing cut chapter' }] } },
     }));
-    await waitFor(() => expect(document.querySelector('video')?.getAttribute('src')).toBe('/api/library/i-e1/media'));
+    await waitFor(() => expect(document.querySelector('video')?.getAttribute('src')).toBe('/api/library/i-e1-replacement/media?exact=true'));
     await userEvent.click(screen.getByRole('tab', { name: 'Moments' }));
+    expect(await screen.findByRole('button', { name: /Replacement chapter/ })).toBeTruthy();
     expect(screen.queryByRole('button', { name: /Missing cut chapter/ })).toBeNull();
     await waitFor(() => expect(api.getMediaSegments).toHaveBeenCalledExactlyOnceWith('i-e1-replacement'));
   });

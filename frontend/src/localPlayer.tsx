@@ -115,7 +115,10 @@ export function LocalLibraryPlayer({ itemId, kind, poster, extensions, onLoadedM
   const decisionOptions = optionsKey === decisionKey ? options : null;
   const [probeFailed, setProbeFailed] = useState(false);
   const [decisionProblem, setDecisionProblem] = useState<string | null>(null);
-  useEffect(() => () => { void stopDirectPlayback(playId).catch(() => undefined); }, [playId]);
+  const resolvedId = decisionOptions?.resolved_item_id;
+  const directId = resolvedId ?? playId;
+  const directUrl = libraryMediaUrl(directId, resolvedId !== undefined);
+  useEffect(() => () => { void stopDirectPlayback(directId).catch(() => undefined); }, [directId]);
   const [sourceMissing, setSourceMissing] = useState(false);
   const [session, setSession] = useState<LocalPlaybackSession | null>(null);
   const [decodedSize, setDecodedSize] = useState<{ key: string; height: number } | null>(null);
@@ -227,13 +230,16 @@ export function LocalLibraryPlayer({ itemId, kind, poster, extensions, onLoadedM
     const release = holdConversion();
     setConversionProblem(null);
     const body = target.key === '{}' ? undefined : (JSON.parse(target.key) as PlaybackSessionRequest);
+    if (resolvedId && body) delete body.version_id;
     // The first start is clamped like the early start (startPoint), so both ask for the same position; the
     // options (and so the duration) arrive in the same render that turns `converts` on.
     const from = restartedRef.current ? target.start : startPoint(target.start, duration);
     askedRef.current = from;
-    (decisionBandwidthBps === undefined
-      ? startLocalPlaybackSession(itemId, from, body)
-      : startLocalPlaybackSession(itemId, from, body, decisionBandwidthBps)).then(
+    (resolvedId
+      ? startLocalPlaybackSession(resolvedId, from, body, decisionBandwidthBps, true)
+      : decisionBandwidthBps === undefined
+        ? startLocalPlaybackSession(itemId, from, body)
+        : startLocalPlaybackSession(itemId, from, body, decisionBandwidthBps)).then(
       (next) => {
         started = next.session_id;
         adoptSpeculativeStart(itemId, next.session_id); // the server returns the early session for the same start
@@ -253,7 +259,7 @@ export function LocalLibraryPlayer({ itemId, kind, poster, extensions, onLoadedM
       release();
       if (started) void stopLocalPlaybackSession(started).catch(() => undefined);
     };
-  }, [decisionBandwidthBps, converts, itemId, key, target]);
+  }, [decisionBandwidthBps, converts, itemId, key, resolvedId, target]);
 
   // A layout effect: hls.js detaches before the player hands its element on (picture-in-picture into the next item)
   // or loads the next source into it, so it never empties the element under the next item.
@@ -385,7 +391,7 @@ export function LocalLibraryPlayer({ itemId, kind, poster, extensions, onLoadedM
   if (stoppedByAdmin) source = { ...base, id: `${playId}:stopped`, src: null, state: 'failed', message: STOPPED_BY_ADMIN_MESSAGE };
   else if (sourceMissing) source = { ...base, id: `${playId}:missing`, src: null, state: 'failed', message: MISSING_SOURCE_MESSAGE, onRefresh: refreshMissingSource };
   else if (decisionProblem) source = { ...base, src: null, state: 'failed', message: decisionProblem, onRefresh: refreshMissingSource };
-  else if (probeFailed || (decisionOptions?.mode === 'direct' && !converts)) source = { ...base, src: `${libraryMediaUrl(playId)}${fragment}`, state: 'loading' };
+  else if (probeFailed || (decisionOptions?.mode === 'direct' && !converts)) source = { ...base, src: `${directUrl}${fragment}`, state: 'loading' };
   else if (decisionOptions?.mode === 'unavailable') source = { ...base, src: null, state: 'unsupported', message: 'This file has no playable audio or video.' };
   else if (conversionProblem) source = { ...base, id: `${playId}:failed`, src: null, state: 'failed', message: conversionProblem };
   else if (session) source = { ...base, id: `${playId}:converted`, src: nativeHls() ? `${apiBaseUrl}${session.playback_url}` : null, state: 'loading' };
@@ -448,7 +454,7 @@ export function LocalLibraryPlayer({ itemId, kind, poster, extensions, onLoadedM
         const code = media.error?.code;
         if ((code === 3 || code === 4) && fallBackRef.current()) return true; // MEDIA_ERR_DECODE, MEDIA_ERR_SRC_NOT_SUPPORTED
         // A <video> error carries no status, so a failed direct file asks the server for one byte to learn why.
-        if (!session) void fetch(libraryMediaUrl(playId), { credentials: 'include', headers: { Range: 'bytes=0-0' } }).then(async (response) => { const body = await response.text(); const stop = accessStopCode(response.status, body); if (stop) reportAccessStop(stop); else if (isStoppedByAdmin(response.status, body)) setStoppedByAdmin(true); }).catch(() => undefined);
+        if (!session) void fetch(directUrl, { credentials: 'include', headers: { Range: 'bytes=0-0' } }).then(async (response) => { const body = await response.text(); const stop = accessStopCode(response.status, body); if (stop) reportAccessStop(stop); else if (isStoppedByAdmin(response.status, body)) setStoppedByAdmin(true); }).catch(() => undefined);
         return playerProps.onError?.(media);
       }} extensions={{ ...extensions, quality }} onLoadedMetadata={loaded} onMediaReplaced={(at) => { askedRef.current = at; setMediaEpoch((epoch) => epoch + 1); }} onPlayIntentChange={(playing) => { resumePlayingRef.current = playing; playerProps.onPlayIntentChange?.(playing); }} ref={mediaRef} source={source} />
       {suggestLower && nextLower !== null ? (

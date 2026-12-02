@@ -104,7 +104,7 @@ describe('LocalLibraryPlayer tracks and probe', () => {
     const onOptions = vi.fn();
     const props = { itemId: 'i1', kind: 'video' as const, poster: null, title: 'Film', onOptions, tracks };
     const { rerender } = render(<LocalLibraryPlayer {...props} request={{}} />);
-    await waitFor(() => expect(onOptions).toHaveBeenCalledWith(direct));
+    await waitFor(() => expect(onOptions).toHaveBeenCalledWith(direct, 'i1'));
     expect(screen.getByLabelText('Film video').querySelector('track')?.id).toBe('s:0');
     rerender(<LocalLibraryPlayer {...props} request={{ max_height: 720 }} />);
     await waitFor(() => expect(hlsCalls.sources).toHaveLength(1));
@@ -218,7 +218,7 @@ describe('LocalLibraryPlayer tracks and probe', () => {
     api.getLocalPlaybackOptions.mockRejectedValue(new Error('offline'));
     const onOptions = vi.fn();
     render(<LocalLibraryPlayer itemId="i2" kind="video" onOptions={onOptions} poster={null} title="Clip" />);
-    await waitFor(() => expect(onOptions).toHaveBeenCalledWith(null));
+    await waitFor(() => expect(onOptions).toHaveBeenCalledWith(null, 'i2'));
     expect((screen.getByLabelText('Clip video') as HTMLVideoElement).getAttribute('src')).toBe('/api/library/i2/media');
   });
 

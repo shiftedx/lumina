@@ -6,13 +6,14 @@ from typing import Any, Literal, Mapping
 
 from fastapi import Body, Depends, FastAPI, HTTPException, Query, Request
 from fastapi.responses import Response
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from app.db import get_db
 from app.media_schemas import AudioTrack, PlaybackSessionRequest, SubtitleTrack
 from app.models import AppSettings, LibraryItem, Transcript, User
 from app.routers import playback_item_or_404, visible_item_or_404
+from app.schemas import NormalizedChapterResponse
 from app.security import get_current_user
 from app.services import activity, profanity, screen_time, subtitle_tracks
 from app.services.hwaccel import hwaccel
@@ -44,6 +45,7 @@ class MediaFacts(BaseModel):
     duration: float | None = None
     audio_tracks: int = 0
     subtitles: list[str] = []
+    chapters: list[NormalizedChapterResponse] = Field(default_factory=list)
 
 
 class LocalPlaybackResponse(BaseModel):

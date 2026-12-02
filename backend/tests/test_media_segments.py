@@ -5,6 +5,7 @@ import shutil
 import subprocess
 import time
 import uuid
+from pathlib import Path
 
 import pytest
 
@@ -101,7 +102,11 @@ def test_playback_segments_use_named_file_chapters_without_analysis(household: N
         assert [(s["type"], s["start_seconds"], s["end_seconds"]) for s in segments] == [
             ("intro", 10.47, 100.564), ("credits", 1330.58, 1390.653),
         ]
-        # Explicit edits, including removing all markers, remain authoritative.
+        edited = client.put(url, json={"segments": [{"type": "intro", "start_seconds": 15, "end_seconds": 90}]})
+        assert edited.status_code == 200
+        assert [(s["type"], s["source"], s["start_seconds"], s["end_seconds"]) for s in client.get(url).json()["segments"]] == [
+            ("intro", "user", 15, 90),
+        ]
         assert client.put(url, json={"segments": []}).json()["segments"] == []
         assert client.get(url).json()["segments"] == []
     _seed(item_id, [_seg("intro", 12_000, 99_000, "fingerprint", 1.0)])
@@ -158,6 +163,62 @@ def _media(name: str, *args: str) -> str:
     path.parent.mkdir(parents=True, exist_ok=True)
     _ffmpeg(*args, str(path))
     return _item(name)
+
+
+@needs_ffmpeg
+def test_local_episode_playback_uses_chapters_of_the_selected_file(household: None, tmp_path: Path) -> None:
+    chapter_metadata = tmp_path / "chapters.ffmetadata"
+    chapter_metadata.write_text(""";FFMETADATA1
+[CHAPTER]
+TIMEBASE=1/1000
+START=0
+END=1000
+[CHAPTER]
+TIMEBASE=1/1000
+START=1000
+END=3000
+title=Opening
+[CHAPTER]
+TIMEBASE=1/1000
+START=3000
+END=5000
+title=Act One
+""")
+    original = _media(
+        "chaptered.mkv", "-f", "lavfi", "-i", "testsrc2=size=160x90:rate=12:duration=5",
+        "-f", "lavfi", "-i", "sine=frequency=330:duration=5", "-i", str(chapter_metadata),
+        "-map_chapters", "2", "-c:v", "libx264", "-c:a", "aac",
+    )
+    alternate = _media(
+        "chapterless.mp4", "-i", str(settings.library_root / "alice" / "chaptered.mkv"),
+        "-map_chapters", "-1", "-c", "copy",
+    )
+    _season([original])
+    with db_module.SessionLocal() as db:
+        db.get(LibraryItem, alternate).title_id = "e1"
+        db.commit()
+
+    with _client("alice") as client:
+        original_path = f"/api/library/{original}"
+        alternate_path = f"/api/library/{alternate}"
+        # The marker request can arrive before playback options have probed the file.
+        cold_markers = client.get(original_path + "/segments")
+        options = client.get(original_path + "/playback-options")
+        assert options.status_code == 200
+        assert options.json()["mode"] == "remux"
+        chapters = options.json()["facts"].get("chapters", [])
+        assert [(chapter["start_time"], chapter["title"]) for chapter in chapters] == [
+            (0, "Chapter 1"), (1, "Opening"), (3, "Act One"),
+        ]
+        assert cold_markers.status_code == 200
+        assert [(s["type"], s["start_seconds"], s["end_seconds"]) for s in cold_markers.json()["segments"]] == [
+            ("intro", 1, 3),
+        ]
+        direct = client.get(alternate_path + "/playback-options")
+        assert direct.status_code == 200
+        assert direct.json()["mode"] == "direct"
+        assert direct.json()["facts"]["chapters"] == []
+        assert client.get(alternate_path + "/segments").json()["segments"] == []
 
 
 def _noise_episode(name: str, seed: int, intro_at: int, total: int = 240) -> str:

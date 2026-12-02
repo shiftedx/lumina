@@ -20,7 +20,7 @@ type LocalPlayerProps = Omit<ComponentProps<typeof LuminaPlayer>, 'source' | 're
   /** Text subtitle tracks; carried in every playback mode. */
   tracks?: LuminaPlayerTrack[];
   /** The probe result for the playback menu and loudness; null when the probe is unreachable. */
-  onOptions?: (options: LocalPlaybackOptions | null) => void;
+  onOptions?: (options: LocalPlaybackOptions | null, itemId: string) => void;
   /** Where playback starts, in seconds: the resume point or the watch link's `t`. A later change seeks there. */
   startAt?: number;
   /** Changes when the same `startAt` is asked for again (the same moment pressed twice), so it seeks again. */
@@ -185,10 +185,10 @@ export function LocalLibraryPlayer({ itemId, kind, poster, extensions, onLoadedM
     setSession(null);
     ((decisionAttempt || request?.max_height != null ? null : takePrefetchedOptions(playId, decisionBandwidthBps))
       ?? (decisionBandwidthBps === undefined ? getLocalPlaybackOptions(playId) : getLocalPlaybackOptions(playId, decisionBandwidthBps))).then(
-      (next) => { if (active) { setOptions(next); setOptionsKey(decisionKey); onOptionsRef.current?.(next); } },
+      (next) => { if (active) { setOptions(next); setOptionsKey(decisionKey); onOptionsRef.current?.(next, playId); } },
       // An unreachable probe should not block a file the browser may still play. A definitive 404 must
       // not be hidden by that fallback: direct media would only repeat the same missing-source failure.
-      (error: unknown) => { if (active) { if (isMissingSourceProbe(error)) setSourceMissing(true); else if (error instanceof ApiRequestError && [409, 429].includes(error.status)) setDecisionProblem(error.message); else setProbeFailed(true); onOptionsRef.current?.(null); } },
+      (error: unknown) => { if (active) { if (isMissingSourceProbe(error)) setSourceMissing(true); else if (error instanceof ApiRequestError && [409, 429].includes(error.status)) setDecisionProblem(error.message); else setProbeFailed(true); onOptionsRef.current?.(null, playId); } },
     );
     return () => { active = false; };
   }, [playId, decisionAttempt, decisionBandwidthBps, decisionKey, request?.max_height]);

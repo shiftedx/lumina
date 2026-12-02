@@ -1,4 +1,4 @@
-import { expect, test, videoTime } from './realstack';
+import { expect, libraryItemId, test, videoTime } from './realstack';
 
 test('a legacy source negotiates a proven modern output and WebKit decodes its real frames', async ({ page }) => {
   // The read-only endpoint reports the completed startup encoder probes.
@@ -72,4 +72,84 @@ test('seeking beyond the converted range restarts the transcode and lands near t
   await expect.poll(() => videoTime(page), { timeout: 20_000 }).toBeGreaterThan(69);
   await page.locator('video').evaluate((video: HTMLVideoElement) => video.pause());
   expect(await videoTime(page)).toBeLessThan(75);
+});
+
+test('embedded chapters and Skip Intro follow the episode cut in direct and converted playback', async ({ page }) => {
+  const original = await libraryItemId(page, 'Original');
+  const converted = await libraryItemId(page, 'Compatible');
+  const alternate = await libraryItemId(page, 'Alternate');
+  const item = await page.request.get(`/api/library/${original}`);
+  expect(item.ok()).toBe(true);
+  const detail = await page.request.get(`/api/titles/${(await item.json()).title_id}`);
+  expect(detail.ok()).toBe(true);
+  const versions = (await detail.json()).versions as Array<{ item_id: string }>;
+  expect(versions.map(({ item_id }) => item_id)).toEqual(expect.arrayContaining([original, converted, alternate]));
+  const markers = page.locator('[data-player-extension="chapters"] [data-moment-origin="source"]');
+  const moments = page.getByRole('tab', { name: 'Moments', exact: true });
+  const skip = page.getByRole('button', { name: 'Skip intro', exact: true });
+  const chapter = (name: string) => page.getByRole('button', { name: new RegExp(`^Seek to .*: ${name}\\. Chapter from the source`) });
+
+  await test.step('original playback shows and seeks to the selected file’s chapters', async () => {
+    await page.goto(`/watch/library/${original}?t=5`);
+    await expect(page.getByRole('region', { name: / player$/ })).toContainText('H.264 / AAC · Original');
+    await expect.poll(() => videoTime(page)).toBeGreaterThan(5.2);
+    await expect(markers).toHaveCount(4);
+    await expect(skip).toBeVisible();
+    await skip.click();
+    await expect.poll(() => videoTime(page)).toBeGreaterThanOrEqual(18);
+    await moments.click();
+    await expect(page.getByRole('list', { name: 'Chapters & moments' })).toBeVisible();
+    await chapter('Cold Open').click();
+    await expect.poll(() => videoTime(page)).toBeLessThan(2);
+  });
+
+  await test.step('changing versions clears chapters and the opening for the alternate cut', async () => {
+    await page.locator('video').evaluate((video: HTMLVideoElement) => video.pause());
+    await page.getByRole('button', { name: 'Playback settings' }).click();
+    const settings = page.getByRole('group', { name: 'Playback settings' });
+    await settings.locator('summary').getByText('Version', { exact: true }).click();
+    const cut = settings.getByRole('group', { name: 'Available versions' }).getByRole('radio').nth(versions.findIndex(({ item_id }) => item_id === alternate));
+    await cut.focus();
+    await cut.press('Space');
+    await expect(page).toHaveURL(new RegExp(`/watch/library/${alternate}$`));
+    await expect.poll(() => videoTime(page), { timeout: 12_000 }).toBeGreaterThan(5);
+    await expect(markers).toHaveCount(0);
+    await expect(skip).toHaveCount(0);
+    await moments.click();
+    await expect(page.getByText('No moments yet.', { exact: false })).toBeVisible();
+  });
+
+  await test.step('converted playback keeps source timings from a nonzero start', async () => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    const sessionAt = (start: string) => page.waitForResponse((response) => {
+      const url = new URL(response.url());
+      return response.status() === 201 && response.request().method() === 'POST'
+        && url.pathname === `/api/library/${converted}/playback-sessions`
+        && (url.searchParams.get('start') ?? '0') === start;
+    });
+    const session = sessionAt('5');
+    // Open the timestamp through the app's history handler while the previous cut is mounted.
+    await page.evaluate((id) => {
+      window.history.pushState(null, '', `/watch/library/${id}?t=5`);
+      window.dispatchEvent(new PopStateEvent('popstate'));
+    }, converted);
+    const response = await session;
+    expect(response.ok(), await response.text()).toBe(true);
+    expect(new URL(response.url()).searchParams.get('start')).toBe('5');
+    await expect(page.getByRole('region', { name: / player$/ })).toContainText('Transcoded');
+    await expect.poll(() => videoTime(page), { timeout: 15_000 }).toBeGreaterThan(5.2);
+    await expect(markers).toHaveCount(4);
+    await expect(skip).toBeVisible();
+    await skip.click();
+    await expect.poll(() => videoTime(page)).toBeGreaterThanOrEqual(18);
+    await moments.click();
+    // The first chapter precedes the current session. Seeking there must start a new conversion.
+    const restart = sessionAt('0');
+    await chapter('Cold Open').click();
+    await restart;
+    await expect.poll(() => videoTime(page)).toBeLessThan(2);
+    await chapter('Act Two').click();
+    await expect.poll(() => videoTime(page), { timeout: 15_000 }).toBeGreaterThan(70.2);
+    expect(await videoTime(page)).toBeLessThan(75);
+  });
 });

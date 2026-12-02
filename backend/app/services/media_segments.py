@@ -84,22 +84,34 @@ def _model(segment: dict[str, Any]) -> MediaSegment:
     )
 
 
-def segments_for(db: Session, item_id: str) -> list[MediaSegment]:
+def segments_for(db: Session, item_id: str, *, probe_missing_chapters: bool = False) -> list[MediaSegment]:
     current = current_analysis(db, item_id)
     if current is None:
         return []
     artifact, fingerprint, analysis = current
     segments = [_model(segment) for segment in effective(analysis)]
     # Explicit edits (including an empty list) and detected ranges win. Only
-    # cached chapters for this exact file may fill missing segment types; never
-    # guess that an unlabeled first chapter is an opening.
+    # chapters for this exact file may fill missing segment types.
+    if analysis.get("user_edited"):
+        return segments
+    recorded_types = {segment.type for segment in segments}
     probe = artifact.probe or {}
-    if analysis.get("user_edited") or probe.get("fingerprint") != fingerprint:
+    if (
+        probe_missing_chapters and not {"intro", "credits"} <= recorded_types
+        and (probe.get("fingerprint") != fingerprint or "chapters" not in probe)
+        and (item := db.get(LibraryItem, item_id)) is not None
+    ):
+        try:
+            MediaProbeService(db).facts(item)
+        except FileNotFoundError:
+            return []
+        # Recheck the file identity and marker precedence after probing.
+        return segments_for(db, item_id)
+    if probe.get("fingerprint") != fingerprint:
         return segments
     chapters = normalize_chapters(
         provider_chapters=probe.get("chapters"), description=None, duration=probe.get("duration"),
     )["chapters"]
-    recorded_types = {segment.type for segment in segments}
     for chapter in chapters:
         label = chapter["title"].strip().casefold()
         kind = None

@@ -510,7 +510,7 @@ export type WatchQueue = { revision: number; limit: number; entries: WatchQueueE
 export type LocalPlaybackOptions = {
   mode: 'direct' | 'remux' | 'transcode' | 'unavailable';
   reason: string | null;
-  facts: { container: string; video_codec: string | null; audio_codec: string | null; width: number | null; height: number | null; duration: number | null } | null;
+  facts: { container: string; video_codec: string | null; audio_codec: string | null; width: number | null; height: number | null; duration: number | null; chapters?: LibraryItem['chapters'] } | null;
   audio_tracks?: Types.AudioTrack[];
   quality_heights?: number[];
   loudness_gain_db?: number | null;

@@ -136,7 +136,7 @@ def vtt_body(
         positioned = path.suffix.lower().lstrip(".") in ASS_CODECS
     else:
         raise LookupError(track_id)  # t: tracks are answered by the route; i: tracks are burned in, never VTT
-    layout_version = "-layout1" if positioned else ""
+    layout_version = "-layout2" if positioned else ""
     cache = subtitle_cache_root() / f"{artifact_id}-{version.replace(':', '-')}-{kind}{value}{layout_version}.vtt"
     if not cache.is_file():
         _extract(

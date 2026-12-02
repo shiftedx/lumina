@@ -12,3 +12,6 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 Dialogue: 0,0:00:00.50,0:00:01.50,Default,,0,0,0,,{\an7\pos(40,45)}Platform A
 Dialogue: 0,0:00:00.50,0:00:01.50,Default,,0,0,0,,{\an9\pos(360,90)}Platform B
 Dialogue: 0,0:00:00.50,0:00:01.50,Default,,0,0,0,,Meet me downstairs.
+Dialogue: 0,0:00:01.60,0:00:01.90,Default,,0,0,0,,{\an7\pos(40,45)}Same words
+Dialogue: 0,0:00:01.60,0:00:01.90,Default,,0,0,0,,{\an9\pos(360,90)}Same words
+Dialogue: 0,0:00:01.60,0:00:01.90,Default,,0,0,0,,{\an5\pos(200,150)\i1}Platform\hC

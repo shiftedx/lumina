@@ -717,7 +717,7 @@ def test_manager_reconciles_replacement_while_full_scan_is_running(lib, monkeypa
     assert lifecycles()["A Show/Season 1/Show S01E01 replacement.mp4"] == "available"  # older scan cannot undo newer observations
 
 
-@pytest.mark.parametrize("blocked", [None, "offline", "private", "extra", "quarantined", "symlink"])
+@pytest.mark.parametrize("blocked", [None, "offline", "identity_mismatch", "private", "extra", "quarantined", "symlink"])
 def test_stale_web_playback_recovers_only_a_visible_live_version(lib, monkeypatch, blocked):  # noqa: ANN001
     from types import SimpleNamespace
 
@@ -746,16 +746,20 @@ def test_stale_web_playback_recovers_only_a_visible_live_version(lib, monkeypatc
             new.extra_type = "trailer"
         elif blocked == "quarantined":
             old_art.lifecycle = "quarantined"
-    old_path.unlink()
-    if blocked == "symlink":
-        old_path.symlink_to(new_path)
     if blocked == "offline":
         monkeypatch.setattr(StorageRootService, "is_online", lambda self, root: False)
+    if blocked == "identity_mismatch":
+        monkeypatch.setattr(StorageRootService, "_observe", lambda self, root, *, verify: {"state": "identity_mismatch"})
     facts = {"container": "matroska,webm", "video_codec": "h264", "audio_codec": "aac", "width": 1920, "height": 1080,
              "duration": 600, "bit_rate": 1000000, "audio_tracks": 1, "subtitles": [],
              "streams": [{"index": 0, "type": "video", "codec": "h264", "width": 1920, "height": 1080},
                          {"index": 1, "type": "audio", "codec": "aac", "channels": 2, "default": True}]}
-    monkeypatch.setattr(MediaProbeService, "_probe", lambda self, path: facts)
+    probed = []
+    def probe(self, path):
+        probed.append(path)
+        start, end = (4, 18) if path == old_path else (9, 26)
+        return {**facts, "chapters": [{"title": "Opening", "start_time": start, "end_time": end}]}
+    monkeypatch.setattr(MediaProbeService, "_probe", probe)
     started = []
     def start(**kwargs):
         started.append(kwargs)
@@ -763,15 +767,34 @@ def test_stale_web_playback_recovers_only_a_visible_live_version(lib, monkeypatc
     monkeypatch.setattr(local_playback.sessions, "start", start)
     monkeypatch.setattr(local_playback, "media_tool", lambda db, name: name)
     admin = client_for("admin")
+    if blocked is None:
+        original = admin.get(f"/api/library/{old_id}/segments").json()["segments"]
+        assert [(s["type"], s["start_seconds"], s["end_seconds"]) for s in original] == [("intro", 4, 18)]
+        assert probed == [old_path]
+        probed.clear()
+    if blocked != "identity_mismatch":
+        old_path.unlink()
+    if blocked == "symlink":
+        old_path.symlink_to(new_path)
+    segments = admin.get(f"/api/library/{old_id}/segments")
+    assert segments.status_code == 200
     assert admin.get(f"/api/library/{old_id}/playback-tracks").status_code == 404
     options = admin.get(f"/api/library/{old_id}/playback-options")
     media = admin.get(f"/api/library/{old_id}/media")
     conversion = admin.post(f"/api/library/{old_id}/playback-sessions", params={"start": 42})
     if blocked:
+        assert segments.json()["segments"] == []
         assert (options.status_code, media.status_code, conversion.status_code) == (404, 404, 404)
+        assert not probed
         assert not started
     else:
+        assert segments.json()["item_id"] == new_id
+        assert [(s["type"], s["start_seconds"], s["end_seconds"]) for s in segments.json()["segments"]] == [("intro", 9, 26)]
         assert options.status_code == 200 and options.json()["mode"] == "remux"
+        assert options.json()["resolved_item_id"] == new_id
+        assert options.json()["facts"]["chapters"] == [{"title": "Opening", "start_time": 9, "end_time": 26}]
+        assert admin.get(f"/api/library/{new_id}/segments").json() == segments.json()
+        assert probed == [new_path]
         assert media.status_code == 200 and media.content == b"replacement-video"
         assert conversion.status_code == 201 and conversion.json()["start"] == 42
         assert len(started) == 1 and started[0]["source"] == new_path and started[0]["item_id"] == new_id

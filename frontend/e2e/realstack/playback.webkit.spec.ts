@@ -1,4 +1,6 @@
-import { expect, libraryItemId, test, videoTime } from './realstack';
+import { rename } from 'node:fs/promises';
+import path from 'node:path';
+import { MEDIA_ROOT, expect, libraryItemId, test, videoTime } from './realstack';
 
 test('a legacy source negotiates a proven modern output and WebKit decodes its real frames', async ({ page }) => {
   // The read-only endpoint reports the completed startup encoder probes.
@@ -147,9 +149,37 @@ test('embedded chapters and Skip Intro follow the episode cut in direct and conv
     const restart = sessionAt('0');
     await chapter('Cold Open').click();
     await restart;
-    await expect.poll(() => videoTime(page)).toBeLessThan(2);
+    await expect.poll(async () => {
+      const time = await videoTime(page);
+      return time > 0.2 && time < 2;
+    }, { timeout: 15_000 }).toBe(true);
     await chapter('Act Two').click();
     await expect.poll(() => videoTime(page), { timeout: 15_000 }).toBeGreaterThan(70.2);
     expect(await videoTime(page)).toBeLessThan(75);
   });
+});
+
+test('a missing cut recovers with the replacement’s chapters and Skip Intro', async ({ page }) => {
+  const [alternate, original, converted] = await Promise.all(
+    ['Alternate', 'Original', 'Compatible'].map((cut) => libraryItemId(page, cut)),
+  );
+  const file = path.join(MEDIA_ROOT, 'Series', 'Realstack Chapters', 'Season 01', 'Realstack Chapters S01E01 - Alternate.mp4');
+  await rename(file, file + '.unavailable');
+  try {
+    const decision = page.waitForResponse((response) => new URL(response.url()).pathname === `/api/library/${alternate}/playback-options`);
+    await page.goto(`/watch/library/${alternate}?t=5`);
+    const options = await decision;
+    expect(options.ok(), await options.text()).toBe(true);
+    expect([original, converted]).toContain((await options.json()).resolved_item_id);
+    await expect.poll(() => videoTime(page), { timeout: 15_000 }).toBeGreaterThan(5.2);
+    await expect(page.locator('[data-player-extension="chapters"] [data-moment-origin="source"]')).toHaveCount(4);
+    const skip = page.getByRole('button', { name: 'Skip intro', exact: true });
+    await expect(skip).toBeVisible();
+    await skip.click();
+    await expect.poll(() => videoTime(page)).toBeGreaterThanOrEqual(18);
+    await page.getByRole('tab', { name: 'Moments', exact: true }).click();
+    await expect(page.getByRole('button', { name: /^Seek to .*: Act One\. Chapter from the source/ })).toBeVisible();
+  } finally {
+    await rename(file + '.unavailable', file);
+  }
 });

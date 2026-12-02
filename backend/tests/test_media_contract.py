@@ -64,7 +64,7 @@ def test_existing_shapes_carry_the_new_fields_on_both_sides() -> None:
         "PlaybackProgress": (schemas.PlaybackProgressResponse, {"title"}),
         "LocalSearchMatch": (schemas.LocalSearchMatchResponse, {"title_id", "start_ms", "media_title"}),
         "HouseholdCollection": (schemas.HouseholdCollectionResponse, {"rules", "titles"}),
-        "LocalPlaybackOptions": (LocalPlaybackResponse, {"audio_tracks", "quality_heights", "loudness_gain_db", "free_video_slots"}),
+        "LocalPlaybackOptions": (LocalPlaybackResponse, {"audio_tracks", "quality_heights", "loudness_gain_db", "free_video_slots", "resolved_item_id"}),
         "AdminDiagnostics": (DiagnosticsResponse, {"playback", "artwork", "media_loading"}),
     }
     for ts_name, (model, fields) in extended.items():

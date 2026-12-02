@@ -78,6 +78,20 @@ describe('Watch for a title', () => {
     expect(synopsis.closest('details')?.hasAttribute('open')).toBe(false);
   });
 
+  it('uses the recovered cut for segments and omits the missing cut’s provider chapters', async () => {
+    available();
+    api.getLocalPlaybackOptions.mockResolvedValue({
+      ...direct, resolved_item_id: 'i-e1-replacement', facts: { ...direct.facts, chapters: [] },
+    });
+    render(watchSurface({
+      selection: { kind: 'library', item: { ...item, chapters: [{ start_time: 10, title: 'Missing cut chapter' }] } },
+    }));
+    await waitFor(() => expect(document.querySelector('video')?.getAttribute('src')).toBe('/api/library/i-e1/media'));
+    await userEvent.click(screen.getByRole('tab', { name: 'Moments' }));
+    expect(screen.queryByRole('button', { name: /Missing cut chapter/ })).toBeNull();
+    await waitFor(() => expect(api.getMediaSegments).toHaveBeenCalledExactlyOnceWith('i-e1-replacement'));
+  });
+
   it('keeps the active tool when title detail changes the library layout', async () => {
     let resolveTitle!: (value: TitleDetail) => void;
     const delayedTitle = new Promise<TitleDetail>((resolve) => { resolveTitle = resolve; });

@@ -50,6 +50,7 @@ class MediaFacts(BaseModel):
 
 class LocalPlaybackResponse(BaseModel):
     mode: Literal["direct", "remux", "transcode", "unavailable"]
+    resolved_item_id: str
     reason: str | None = None
     facts: MediaFacts | None = None
     audio_tracks: list[AudioTrack] = []
@@ -183,7 +184,7 @@ def get_local_playback(item_id: str, request: Request, profiles: str | None = Qu
     except FileNotFoundError as exc:
         raise HTTPException(status_code=404, detail=MEDIA_UNAVAILABLE) from exc
     if facts.get("error"):
-        return LocalPlaybackResponse(mode="unavailable", reason=facts["error"])
+        return LocalPlaybackResponse(mode="unavailable", resolved_item_id=item.id, reason=facts["error"])
     if "loudness" not in facts:
         probe_warming.prioritize(item.id)  # someone is about to watch it: measure it next
     caps = browser_caps(profiles)
@@ -198,7 +199,7 @@ def get_local_playback(item_id: str, request: Request, profiles: str | None = Qu
             logical_id=(f"web:{item.id}", "direct"),
         ).decision
     return LocalPlaybackResponse(
-        mode=decision.mode, reason=",".join(decision.reasons) or None, facts=MediaFacts(**facts),
+        mode=decision.mode, resolved_item_id=item.id, reason=",".join(decision.reasons) or None, facts=MediaFacts(**facts),
         audio_tracks=audio_tracks(facts), quality_heights=quality_heights(facts, limits.max_height, modern=bool({"hevc", "av1"} & set(caps.transcode_video) & set(limits.encode_codecs))),
         loudness_gain_db=loudness_gain_db(facts.get("loudness")),
         free_video_slots=max(0, session_cap(db.get(AppSettings, 1)) - sessions.video_encodes()),

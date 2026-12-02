@@ -14,7 +14,7 @@ from app.config import settings
 from app.media_schemas import MediaSegment
 from app.models import LibraryItem, MediaTitle, User
 from app.schemas import PlaybackProgressUpdateRequest
-from app.services import media_segments
+from app.services import media_probe, media_segments
 from app.services.media_titles import jellyfin_id, synthetic_id
 from app.services.playback import PlaybackProgressService
 from app.services.yt_dlp_service import YtDlpService
@@ -116,6 +116,21 @@ def test_playback_segments_use_named_file_chapters_without_analysis(household: N
         media.write(b"different-cut")
     with _client("alice") as client:
         assert client.get(url).json()["segments"] == []
+
+
+def test_segments_treat_late_file_stat_error_as_unavailable(household: None, monkeypatch: pytest.MonkeyPatch) -> None:
+    item_id = _item()
+
+    def unreadable(path: Path) -> str:
+        raise PermissionError(path)
+
+    # The initial segment fingerprint succeeds, then the file becomes unreadable to the probe.
+    monkeypatch.setattr(media_probe, "_fingerprint", unreadable)
+    with _client("alice") as client:
+        response = client.get(f"/api/library/{item_id}/segments")
+    assert response.status_code == 200
+    assert response.json() == {"item_id": item_id, "segments": []}
+
 
 def test_progress_at_credits_start_counts_as_watched(household: None) -> None:
     item_id = _item(duration=1000)

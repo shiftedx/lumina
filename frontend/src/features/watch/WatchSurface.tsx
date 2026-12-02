@@ -229,9 +229,10 @@ export function WatchSurface({
   const [mediaDuration, setMediaDuration] = useState<number | null>(null);
   const [sessionRequest, setSessionRequest] = useState<PlaybackSessionRequest>(NO_REQUEST);
   const [sourceOptions, setSourceOptions] = useState<{ itemId: string; options: LocalPlaybackOptions | null } | null>(null);
-  // Tracks, chapters, segments and mute ranges belong to the chosen file.
   const playId = sessionRequest.version_id ?? local?.id ?? null;
   const playbackOptions = sourceOptions?.itemId === playId ? sourceOptions.options : null;
+  // Wait for the playback decision to identify the file before showing its chapters or segments.
+  const chapterSourceId = sourceOptions?.itemId === playId ? playbackOptions?.resolved_item_id ?? playId : null;
   // A remote source that failed inspection is honestly unavailable, not "still downloadable".
   const inspectionProblem = remote && !preview ? sourceProblem : null;
   const playUnavailable = Boolean(inspectionProblem) || capabilityActionDisabled(capabilities, 'play');
@@ -362,7 +363,7 @@ export function WatchSurface({
   const [remoteProgress, setRemoteProgress] = useState<RemotePlaybackProgress | null>(null);
   const shareUrl = sourceUrl || window.location.href;
   const embeddedChapters = playbackOptions?.facts?.chapters;
-  const itemChapters = playId === local?.id ? local?.chapters : undefined;
+  const itemChapters = chapterSourceId === local?.id ? local?.chapters : undefined;
   const chapters = preview?.chapters ?? (embeddedChapters?.length ? embeddedChapters : itemChapters) ?? NO_CHAPTERS;
   const [transcriptRevision, setTranscriptRevision] = useState(0);
   const transcripts = useTranscripts(local?.id, transcriptRevision);
@@ -468,7 +469,8 @@ export function WatchSurface({
   const selectedTextTrack = subtitleTracks.some((track) => track.id === subtitle && track.format === 'text') ? subtitle : null;
   // The chosen text track renders as <track default>, so a session restart's new media element keeps it.
   const playerTracks = useMemo(() => subtitleTrackSources(subtitleTracks).map((track) => ({ ...track, default: track.id === selectedTextTrack })), [subtitleTracks, selectedTextTrack]);
-  const segments = useFetched(playId, () => getMediaSegments(playId as string)).data?.segments ?? NO_SEGMENTS;
+  const playbackSegments = useFetched(chapterSourceId, () => getMediaSegments(chapterSourceId as string)).data;
+  const segments = playbackSegments?.item_id === chapterSourceId ? playbackSegments.segments : NO_SEGMENTS;
   const recap = useFetched(episode?.id ?? null, () => getRecap(episode?.id as string)).data ?? null;
   const upNextCancelledRef = useRef(false);
   const upNext = useMemo<UpNext | null>(() => {

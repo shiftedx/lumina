@@ -103,7 +103,7 @@ def segments_for(db: Session, item_id: str, *, probe_missing_chapters: bool = Fa
     ):
         try:
             MediaProbeService(db).facts(item)
-        except FileNotFoundError:
+        except OSError:
             return []
         # Recheck the file identity and marker precedence after probing.
         return segments_for(db, item_id)

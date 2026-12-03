@@ -233,6 +233,7 @@ export function WatchSurface({
   const playId = sessionRequest.version_id ?? local?.id ?? null;
   const activeFile = sourceOptions?.itemId === playId ? sourceOptions : null;
   const activeFileId = activeFile?.resolvedId ?? (activeFile?.options ? activeFile.itemId : null);
+  const deliveryItemId = activeFileId ?? (activeFile?.directFallback ? playId : null);
   const playbackOptions = activeFile?.options ?? null;
   const onLocalOptions = useCallback((options: LocalPlaybackOptions | null, itemId: string, resolvedId?: string, directFallback?: boolean) => {
     setSourceOptions({ itemId, resolvedId, options, directFallback });
@@ -452,11 +453,11 @@ export function WatchSurface({
   const nextTrack = useMemo(() => (album && audio ? stepFrom(audio.id, album.tracks ?? NO_TRACKS, 1) : null), [album, audio]);
   const previousTrack = useMemo(() => (album && audio ? stepFrom(audio.id, album.tracks ?? NO_TRACKS, -1) : null), [album, audio]);
   const [subtitle, setSubtitle] = useState<string | null>(null);
-  const { tracks: subtitleTracks, reload: reloadSubtitleTracks } = useSubtitleTracks(activeFileId, Boolean(activeFile?.resolvedId));
-  const trackChoices = useRef({ id: activeFileId, audio: false, subtitle: false });
+  const { tracks: subtitleTracks, reload: reloadSubtitleTracks } = useSubtitleTracks(deliveryItemId, Boolean(activeFile?.resolvedId));
+  const trackChoices = useRef({ id: deliveryItemId, audio: false, subtitle: false });
   useEffect(() => {
-    if (!activeFileId) return;
-    if (trackChoices.current.id !== activeFileId) trackChoices.current = { id: activeFileId, audio: false, subtitle: false };
+    if (!deliveryItemId) return;
+    if (trackChoices.current.id !== deliveryItemId) trackChoices.current = { id: deliveryItemId, audio: false, subtitle: false };
     const defaults = captions?.tracks;
     if (!defaults) return;
     if (!trackChoices.current.audio && playbackOptions?.audio_tracks?.length) {
@@ -470,7 +471,7 @@ export function WatchSurface({
       setSubtitle(selected?.id ?? null);
       setSessionRequest((current) => ({ ...current, subtitle: selected?.format === 'image' ? selected.id : null }));
     }
-  }, [activeFileId, playbackOptions, subtitleTracks, captions?.tracks]);
+  }, [deliveryItemId, playbackOptions, subtitleTracks, captions?.tracks]);
   const selectedTextTrack = subtitleTracks.some((track) => track.id === subtitle && track.format === 'text') ? subtitle : null;
   // The chosen text track renders as <track default>, so a session restart's new media element keeps it.
   const playerTracks = useMemo(() => subtitleTrackSources(subtitleTracks).map((track) => ({ ...track, default: track.id === selectedTextTrack })), [subtitleTracks, selectedTextTrack]);
@@ -537,9 +538,9 @@ export function WatchSurface({
   }
 
   // Loudness × mute go through the one per-element audio graph, never a re-encode.
-  const muteKey = activeFileId && prefs.profanity.enabled ? `${activeFileId}:${prefs.profanity.words.join('\n')}` : null;
+  const muteKey = deliveryItemId && prefs.profanity.enabled ? `${deliveryItemId}:${prefs.profanity.words.join('\n')}` : null;
   // refetched when the word list changes; the server reads the saved list, so an edit applies after the 650 ms autosave.
-  const muteRanges = useFetched(muteKey, () => getMuteRanges(activeFileId as string)).data ?? NO_MUTE;
+  const muteRanges = useFetched(muteKey, () => getMuteRanges(deliveryItemId as string)).data ?? NO_MUTE;
   const playerAudio = useMemo<PlayerAudio>(
     () => ({ gain: loudnessGain(playbackOptions, prefs.normalizeLoudness), muteRanges }),
     [playbackOptions, prefs.normalizeLoudness, muteRanges],
@@ -561,14 +562,13 @@ export function WatchSurface({
   );
   const timelineDuration = playbackOptions?.facts?.duration ?? duration;
   const descriptionTimestamps = mediaTitle?.overview ? [] : preview?.description_timestamps || local?.description_timestamps || [];
-  const castingItemId = activeFileId ?? (activeFile?.directFallback ? playId : null);
   const playerExtensions = {
-    casting: local && castingItemId && !isAudioItem(local) ? <ChromecastPanel audioIndex={sessionRequest.audio_index ?? null} getMedia={() => playerRef.current} itemId={castingItemId} key={castingItemId} onProgress={(position, duration) => onPlaybackCheckpoint(local, position, duration, duration !== null && position >= duration - 1)} subtitle={subtitle} /> : undefined,
+    casting: local && deliveryItemId && !isAudioItem(local) ? <ChromecastPanel audioIndex={sessionRequest.audio_index ?? null} getMedia={() => playerRef.current} itemId={deliveryItemId} key={deliveryItemId} onProgress={(position, duration) => onPlaybackCheckpoint(local, position, duration, duration !== null && position >= duration - 1)} subtitle={subtitle} /> : undefined,
     ...(remote ? { unavailableAction } : {}),
     chapters: timelineDuration && markers.length ? <ChapterSeekMarkers chapters={markers} currentTime={currentTime} duration={timelineDuration} interactive={false} onSeek={seekPlayback} /> : undefined,
     theater: <TheaterModeControl onTheaterModeChange={onTheaterModeChange} shortcutEnabled={!mini} theaterMode={theaterMode} />,
     ...(local ? {
-      menu: <PlaybackMenu key={`${playId}|${selectionRevision}`} captions={captions} capabilities={enrichment} onCaptionsChange={onCaptionsChange} currentVersionId={activeFileId ?? playId ?? local.id} itemId={activeFileId} onPrefs={onPlaybackPrefsChange ?? (() => undefined)} onRequestChange={changeSessionRequest} onSubtitle={chooseSubtitle} onTracksChanged={reloadSubtitleTracks} onVersionChange={chooseVersion} options={playbackOptions} prefs={prefs} request={sessionRequest} subtitle={subtitle} tracks={subtitleTracks} versions={mediaTitle?.versions ?? []} />,
+      menu: <PlaybackMenu key={`${playId}|${selectionRevision}`} captions={captions} capabilities={enrichment} onCaptionsChange={onCaptionsChange} currentVersionId={activeFileId ?? playId ?? local.id} itemId={deliveryItemId} onPrefs={onPlaybackPrefsChange ?? (() => undefined)} onRequestChange={changeSessionRequest} onSubtitle={chooseSubtitle} onTracksChanged={reloadSubtitleTracks} onVersionChange={chooseVersion} options={playbackOptions} prefs={prefs} request={sessionRequest} subtitle={subtitle} tracks={subtitleTracks} versions={mediaTitle?.versions ?? []} />,
       // Music gets no up-next card: its countdown would cut the last 20 s off every song. The stage names the next track.
       overlay: !mini ? <PlayerOverlays autoSkip={prefs.autoSkip} autoplay={autoAdvance} currentTime={currentTime} duration={duration} onCancelUpNext={() => { upNextCancelledRef.current = true; }} onSeek={seekPlayback} recap={recap} segments={segments} stillWatching={audio ? null : stillWatching} upNext={audio ? null : upNext} /> : undefined,
     } : {}),

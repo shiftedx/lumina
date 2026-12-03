@@ -127,6 +127,27 @@ describe('Watch for a title', () => {
     expect(api.getLocalPlaybackOptions).toHaveBeenLastCalledWith(recovered, undefined, true);
   });
 
+  it('keeps subtitles and profanity mute when the playback decision is unreachable', async () => {
+    available();
+    const muteRanges = [{ start_seconds: 2, end_seconds: 3 }];
+    api.getLocalPlaybackOptions.mockRejectedValue(new Error('Playback options unavailable'));
+    api.getMuteRanges.mockResolvedValue(muteRanges);
+    render(watchSurface({
+      selection: { kind: 'library', item },
+      playbackPrefs: { normalizeLoudness: false, profanity: { enabled: true, words: ['example'] }, autoSkip: { intro: false, credits: false, recap: false } },
+    }));
+    const video = await waitFor(() => {
+      const media = screen.getByLabelText('Episode 1 video') as HTMLVideoElement;
+      expect(media.getAttribute('src')).toBe(`/api/library/${item.id}/media`);
+      return media;
+    });
+    await userEvent.click(screen.getByRole('button', { name: 'Playback settings' }));
+    await userEvent.click(await screen.findByRole('radio', { name: /English/ }));
+    expect(video.querySelector('track[default]')?.getAttribute('src')).toBe(textTrack.url);
+    fireEvent.play(video);
+    await waitFor(() => expect(audioGraph.graph.setMuteRanges).toHaveBeenCalledWith(muteRanges));
+  });
+
   it('keeps the active tool when title detail changes the library layout', async () => {
     let resolveTitle!: (value: TitleDetail) => void;
     const delayedTitle = new Promise<TitleDetail>((resolve) => { resolveTitle = resolve; });

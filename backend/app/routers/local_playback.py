@@ -6,15 +6,17 @@ from typing import Any, Literal, Mapping
 
 from fastapi import Body, Depends, FastAPI, HTTPException, Query, Request
 from fastapi.responses import Response
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from app.db import get_db
 from app.media_schemas import AudioTrack, PlaybackSessionRequest, SubtitleTrack
 from app.models import AppSettings, LibraryItem, Transcript, User
 from app.routers import playback_item_or_404, visible_item_or_404
+from app.schemas import NormalizedChapterResponse
 from app.security import get_current_user
 from app.services import activity, profanity, screen_time, subtitle_tracks
+from app.services.chapters import normalize_chapters
 from app.services.hwaccel import hwaccel
 from app.services.jellyfin_hls import plan_for
 from app.services.library import LibraryService
@@ -44,10 +46,12 @@ class MediaFacts(BaseModel):
     duration: float | None = None
     audio_tracks: int = 0
     subtitles: list[str] = []
+    chapters: list[NormalizedChapterResponse] = Field(default_factory=list)
 
 
 class LocalPlaybackResponse(BaseModel):
     mode: Literal["direct", "remux", "transcode", "unavailable"]
+    resolved_item_id: str
     reason: str | None = None
     facts: MediaFacts | None = None
     audio_tracks: list[AudioTrack] = []
@@ -173,15 +177,15 @@ def _playback_device(db: Session, request: Request) -> str:
     return getattr(request.state, "connected_app_id", None) or "web"
 
 
-def get_local_playback(item_id: str, request: Request, profiles: str | None = Query(None, max_length=2048), bandwidth_bps: int | None = Query(None, ge=100_000, le=1_000_000_000), current_user: User = Depends(get_current_user), db: Session = Depends(get_db, scope="function")) -> LocalPlaybackResponse:
-    item = playback_item_or_404(db, item_id, current_user)
+def get_local_playback(item_id: str, request: Request, profiles: str | None = Query(None, max_length=2048), bandwidth_bps: int | None = Query(None, ge=100_000, le=1_000_000_000), current_user: User = Depends(get_current_user), db: Session = Depends(get_db, scope="function"), *, exact: bool = False) -> LocalPlaybackResponse:
+    item = playback_item_or_404(db, item_id, current_user, exact=exact)
     screen_time.enforce(db, current_user, fresh=True)  # the web player asks this before every start, direct play too
     try:
         facts = MediaProbeService(db).facts(item)
     except FileNotFoundError as exc:
         raise HTTPException(status_code=404, detail=MEDIA_UNAVAILABLE) from exc
     if facts.get("error"):
-        return LocalPlaybackResponse(mode="unavailable", reason=facts["error"])
+        return LocalPlaybackResponse(mode="unavailable", resolved_item_id=item.id, reason=facts["error"])
     if "loudness" not in facts:
         probe_warming.prioritize(item.id)  # someone is about to watch it: measure it next
     caps = browser_caps(profiles)
@@ -195,8 +199,16 @@ def get_local_playback(item_id: str, request: Request, profiles: str | None = Qu
             dv5_reshape=limits.dv5_reshape, encode_codecs=limits.encode_codecs, encode_ranges=limits.encode_ranges,
             logical_id=(f"web:{item.id}", "direct"),
         ).decision
+    chapters = facts.get("chapters")
+    if not chapters:
+        metadata = item.metadata_json if isinstance(item.metadata_json, dict) else {}
+        chapters = normalize_chapters(
+            provider_chapters=metadata.get("chapters"), description=metadata.get("description"),
+            duration=facts.get("duration") or item.duration,
+        )["chapters"]
     return LocalPlaybackResponse(
-        mode=decision.mode, reason=",".join(decision.reasons) or None, facts=MediaFacts(**facts),
+        mode=decision.mode, resolved_item_id=item.id, reason=",".join(decision.reasons) or None,
+        facts=MediaFacts(**{**facts, "chapters": chapters}),
         audio_tracks=audio_tracks(facts), quality_heights=quality_heights(facts, limits.max_height, modern=bool({"hevc", "av1"} & set(caps.transcode_video) & set(limits.encode_codecs))),
         loudness_gain_db=loudness_gain_db(facts.get("loudness")),
         free_video_slots=max(0, session_cap(db.get(AppSettings, 1)) - sessions.video_encodes()),
@@ -207,7 +219,7 @@ def get_local_playback(item_id: str, request: Request, profiles: str | None = Qu
 def open_session(
     db: Session, user: User, item: LibraryItem, *, caps: ClientCaps, request: PlaybackSessionRequest | None = None, start: float = 0,
     device: str = "web", play_session_id: str | None = None, max_bitrate: int | None = None, bandwidth_bps: int | None = None, audio_gain_db: float | None = None,
-    seekable: bool = False, http_request: Request | None = None, encode_codecs: tuple[str, ...] | None = None,
+    seekable: bool = False, exact: bool = False, http_request: Request | None = None, encode_codecs: tuple[str, ...] | None = None,
     encode_ranges: Mapping[str, frozenset[str]] | None = None,
 ) -> PlaybackSession:
     """Start or reuse the conversion of one visible item (web route and Jellyfin master.m3u8). Closes ``db`` before waiting.
@@ -217,7 +229,7 @@ def open_session(
     request = request or PlaybackSessionRequest()
     item = _version(db, user, item, request.version_id)
     try:
-        item = LibraryService(db).playback_item(item, user)
+        item = LibraryService(db).playback_item(item, user, exact=exact)
     except (FileNotFoundError, OSError) as exc:
         raise HTTPException(status_code=404, detail=MEDIA_UNAVAILABLE) from exc
     activity.guard(user.id, item.id, device)  # the owner stopped this: no new conversion for 120 s
@@ -294,11 +306,11 @@ def open_session(
 
 def start_playback_session(
     item_id: str, request: Request, payload: PlaybackSessionRequest | None = Body(None), start: float = Query(0, ge=0, le=86400 * 7), bandwidth_bps: int | None = Query(None, ge=100_000, le=1_000_000_000),
-    profiles: str | None = Query(None, max_length=2048), current_user: User = Depends(get_current_user), db: Session = Depends(get_db, scope="function"),
+    profiles: str | None = Query(None, max_length=2048), exact: bool = False, current_user: User = Depends(get_current_user), db: Session = Depends(get_db, scope="function"),
 ) -> PlaybackSessionResponse:
     item = visible_item_or_404(db, item_id, current_user)
     device = _playback_device(db, request)
-    session = open_session(db, current_user, item, caps=browser_caps(profiles), request=payload, start=start, device=device, bandwidth_bps=bandwidth_bps, http_request=request)
+    session = open_session(db, current_user, item, caps=browser_caps(profiles), request=payload, start=start, device=device, bandwidth_bps=bandwidth_bps, exact=exact, http_request=request)
     video = session.info.get("video") or {}
     return PlaybackSessionResponse(session_id=session.id, mode=session.mode, playback_url=f"/api/playback-sessions/{session.id}/index.m3u8", start=session.media_start, kind=session.kind, video_codec=video.get("to"), video_range=video.get("range"))
 
@@ -337,13 +349,18 @@ def stop_playback_session(session_id: str, current_user: User = Depends(get_curr
         log_playback("local_playback.stop", "stopped", playback=session_id[:8])
 
 
-def list_subtitle_tracks(item_id: str, current_user: User = Depends(get_current_user), db: Session = Depends(get_db, scope="function")) -> list[SubtitleTrack]:
-    item = playback_item_or_404(db, item_id, current_user)
+def list_subtitle_tracks(item_id: str, current_user: User = Depends(get_current_user), db: Session = Depends(get_db, scope="function"), *, exact: bool = False) -> list[SubtitleTrack]:
+    item = playback_item_or_404(db, item_id, current_user, exact=exact)
     try:
         facts = MediaProbeService(db).facts(item)
     except FileNotFoundError as exc:
         raise HTTPException(status_code=404, detail=MEDIA_UNAVAILABLE) from exc
-    return _subtitle_tracks(db, item, facts)
+    tracks = _subtitle_tracks(db, item, facts)
+    if exact:
+        for track in tracks:
+            if track.url:
+                track.url += "?exact=true"
+    return tracks
 
 
 def _subtitle_tracks(db: Session, item: LibraryItem, facts: dict[str, Any]) -> list[SubtitleTrack]:
@@ -367,8 +384,8 @@ def get_playback_tracks(item_id: str, current_user: User = Depends(get_current_u
     )
 
 
-def get_subtitle_vtt(item_id: str, track_id: str, current_user: User = Depends(get_current_user), db: Session = Depends(get_db, scope="function")) -> Response:
-    item = playback_item_or_404(db, item_id, current_user)
+def get_subtitle_vtt(item_id: str, track_id: str, current_user: User = Depends(get_current_user), db: Session = Depends(get_db, scope="function"), *, exact: bool = False) -> Response:
+    item = playback_item_or_404(db, item_id, current_user, exact=exact)
     word_filter = profanity.member_filter(db, current_user)  # read before db.close(); driven by the pref, never the URL
     if track_id.startswith("t:"):
         transcript = db.get(Transcript, track_id[2:])

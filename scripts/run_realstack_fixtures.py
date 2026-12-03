@@ -41,6 +41,46 @@ def movie(root: Path, title: str, year: int, ext: str, codec: list[str], lavfi: 
     ffmpeg("-f", "lavfi", "-i", "color=c=0x356258:size=120x180", "-frames:v", "1", folder / "poster.jpg")
 
 
+def chaptered_episode(media: Path) -> None:
+    show = media / "Series" / "Realstack Chapters"
+    season = show / "Season 01"
+    season.mkdir(parents=True)
+    (show / "tvshow.nfo").write_text("<tvshow><title>Realstack Chapters</title></tvshow>")
+    metadata = show / "chapters.ffmetadata"
+    metadata.write_text(""";FFMETADATA1
+[CHAPTER]
+TIMEBASE=1/1000
+START=0
+END=4000
+title=Cold Open
+[CHAPTER]
+TIMEBASE=1/1000
+START=4000
+END=18000
+title=Opening
+[CHAPTER]
+TIMEBASE=1/1000
+START=18000
+END=70000
+title=Act One
+[CHAPTER]
+TIMEBASE=1/1000
+START=70000
+END=90000
+title=Act Two
+""")
+    direct = season / "Realstack Chapters S01E01 - Original.mp4"
+    ffmpeg(*SEEK_LAVFI, "-i", metadata, "-map_chapters", "2", "-vf", "scale=960:540", *H264, "-shortest", direct)
+    ffmpeg("-i", direct, "-map", "0:v:0", "-map", "0:a:0", "-map_chapters", "0", *MPEG4,
+           season / "Realstack Chapters S01E01 - Compatible.mkv")
+    ffmpeg("-i", direct, "-map", "0:v:0", "-map", "0:a:0", "-map_chapters", "-1", "-c", "copy",
+           season / "Realstack Chapters S01E01 - Alternate.mp4")
+    for version, language, cue in (("Alternate", "eng", "Original choice only"), ("Compatible", "fra", "Recovered cut only")):
+        (season / f"Realstack Chapters S01E01 - {version}.{language}.srt").write_text(
+            f"1\n00:00:05,000 --> 00:01:25,000\n{cue}\n"
+        )
+
+
 def build_media(media: Path) -> None:
     from e2e.subtitle_fixture import add_subtitles
 
@@ -63,6 +103,7 @@ def build_media(media: Path) -> None:
     for number in (1, 2):
         # WebM (bundled Chromium decodes it) at 90 s: series.spec.ts seeks, resumes and plays to the end.
         ffmpeg(*SEEK_LAVFI, *WEBM, "-shortest", show / "Season 01" / f"Realstack Show S01E0{number}.webm")
+    chaptered_episode(media)
     anime(media)
     photos = media / "Photos"
     photos.mkdir(parents=True)

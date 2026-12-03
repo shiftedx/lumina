@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('hls.js', () => import('./test/fakeHls'));
@@ -104,7 +104,7 @@ describe('LocalLibraryPlayer tracks and probe', () => {
     const onOptions = vi.fn();
     const props = { itemId: 'i1', kind: 'video' as const, poster: null, title: 'Film', onOptions, tracks };
     const { rerender } = render(<LocalLibraryPlayer {...props} request={{}} />);
-    await waitFor(() => expect(onOptions).toHaveBeenCalledWith(direct));
+    await waitFor(() => expect(onOptions).toHaveBeenCalledWith(direct, 'i1', undefined));
     expect(screen.getByLabelText('Film video').querySelector('track')?.id).toBe('s:0');
     rerender(<LocalLibraryPlayer {...props} request={{ max_height: 720 }} />);
     await waitFor(() => expect(hlsCalls.sources).toHaveLength(1));
@@ -218,7 +218,7 @@ describe('LocalLibraryPlayer tracks and probe', () => {
     api.getLocalPlaybackOptions.mockRejectedValue(new Error('offline'));
     const onOptions = vi.fn();
     render(<LocalLibraryPlayer itemId="i2" kind="video" onOptions={onOptions} poster={null} title="Clip" />);
-    await waitFor(() => expect(onOptions).toHaveBeenCalledWith(null));
+    await waitFor(() => expect(onOptions).toHaveBeenCalledWith(null, 'i2', undefined, true));
     expect((screen.getByLabelText('Clip video') as HTMLVideoElement).getAttribute('src')).toBe('/api/library/i2/media');
   });
 
@@ -238,9 +238,11 @@ describe('LocalLibraryPlayer tracks and probe', () => {
     api.startLocalPlaybackSession.mockResolvedValue({ session_id: 'recovered', mode: 'transcode', playback_url: '/api/playback-sessions/recovered/index.m3u8', start: 42 });
     api.stopLocalPlaybackSession.mockResolvedValue(undefined);
 
-    render(<LocalLibraryPlayer itemId="missing" kind="video" poster={null} request={{ max_height: 720 }} startAt={42} title="Clip" />);
+    const onOptions = vi.fn();
+    render(<LocalLibraryPlayer itemId="missing" kind="video" onOptions={onOptions} poster={null} request={{ max_height: 720 }} startAt={42} title="Clip" />);
 
     expect(await screen.findByText('This file is no longer available. Refresh the stream to check the current library item.')).toBeTruthy();
+    expect(onOptions).toHaveBeenCalledWith(null, 'missing', undefined, false);
     expect(screen.queryByText('Media file is not available.')).toBeNull();
     expect(screen.queryByLabelText('Clip video')).toBeNull();
     expect(document.body.innerHTML).not.toContain('/api/library/missing/media');
@@ -253,7 +255,7 @@ describe('LocalLibraryPlayer tracks and probe', () => {
   });
 
   it('recovers a disappeared converted source at the retained seek and choice without resuming paused playback', async () => {
-    api.getLocalPlaybackOptions.mockResolvedValue({ ...direct, mode: 'transcode' });
+    api.getLocalPlaybackOptions.mockResolvedValue({ ...direct, mode: 'transcode', resolved_item_id: 'replacement' });
     api.startLocalPlaybackSession
       .mockResolvedValueOnce({ session_id: 'first', mode: 'transcode', playback_url: '/api/playback-sessions/first/index.m3u8', start: 0 })
       .mockRejectedValueOnce(new ApiRequestError('private server detail', 404))
@@ -273,14 +275,29 @@ describe('LocalLibraryPlayer tracks and probe', () => {
     fireEvent.seeking(media);
     expect(await screen.findByText('This file is no longer available. Refresh the stream to check the current library item.')).toBeTruthy();
     expect(screen.queryByText('private server detail')).toBeNull();
-    expect(api.startLocalPlaybackSession).toHaveBeenNthCalledWith(2, 'changed', 90, { max_height: 720 });
+    expect(api.startLocalPlaybackSession).toHaveBeenNthCalledWith(2, 'replacement', 90, { max_height: 720 }, undefined, true);
 
     fireEvent.click(screen.getByRole('button', { name: 'Refresh stream' }));
 
     await waitFor(() => expect(api.getLocalPlaybackOptions).toHaveBeenCalledTimes(2));
-    await waitFor(() => expect(api.startLocalPlaybackSession).toHaveBeenNthCalledWith(3, 'changed', 90, { max_height: 720 }));
+    expect(api.getLocalPlaybackOptions).toHaveBeenLastCalledWith('replacement', undefined, true);
+    await waitFor(() => expect(api.startLocalPlaybackSession).toHaveBeenNthCalledWith(3, 'replacement', 90, { max_height: 720 }, undefined, true));
     await waitFor(() => expect(hlsCalls.sources.at(-1)).toContain('/recovered/index.m3u8'));
     expect((screen.getByLabelText('Film video') as HTMLVideoElement).autoplay).toBe(false);
+  });
+
+  it('ignores a recovery decision that arrives after a version switch', async () => {
+    let finishPrevious!: (options: typeof direct & { resolved_item_id: string }) => void;
+    api.getLocalPlaybackOptions.mockReturnValueOnce(new Promise((resolve) => { finishPrevious = resolve; }))
+      .mockResolvedValue({ ...direct, resolved_item_id: 'selected' });
+    const onOptions = vi.fn();
+    const props = { itemId: 'requested', kind: 'video' as const, onOptions, poster: null, title: 'Film' };
+    const view = render(<LocalLibraryPlayer {...props} />);
+    view.rerender(<LocalLibraryPlayer {...props} request={{ version_id: 'selected' }} />);
+    await waitFor(() => expect(onOptions).toHaveBeenCalledWith(expect.anything(), 'selected', 'selected'));
+    await act(async () => finishPrevious({ ...direct, resolved_item_id: 'previous-replacement' }));
+    expect(onOptions).toHaveBeenCalledTimes(1);
+    expect(screen.getByLabelText('Film video').getAttribute('src')).toBe('/api/library/selected/media?exact=true');
   });
 
   it('takes the prefetched decision, adopts the early session, and holds the conversion while it plays', async () => {

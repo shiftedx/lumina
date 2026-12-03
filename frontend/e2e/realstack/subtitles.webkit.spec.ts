@@ -25,6 +25,18 @@ function subtitleState(video: Locator) {
   })));
 }
 
+async function seekPaused(video: Locator, seconds: number) {
+  await video.evaluate((media: HTMLVideoElement, target) => {
+    media.pause();
+    media.currentTime = target;
+  }, seconds);
+  await expect.poll(() => video.evaluate((media: HTMLVideoElement) => ({
+    time: media.currentTime, paused: media.paused, seeking: media.seeking,
+  }))).toEqual({ time: seconds, paused: true, seeking: false });
+  // Give the newly decoded paused frame a paint before another seek can replace it.
+  await video.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+}
+
 test('a remux keeps simultaneous signs apart during playback and after seeking', async ({ page }, testInfo) => {
   const id = await libraryItemId(page, 'Realstack Remux');
   await page.goto(`/watch/library/${id}?t=0`);
@@ -49,12 +61,10 @@ test('a remux keeps simultaneous signs apart during playback and after seeking',
     await media.play();
   });
   await expect.poll(() => subtitleState(video)).toEqual(selected);
-  await video.evaluate((media: HTMLVideoElement) => {
-    media.pause();
-    media.currentTime = 2;
-  });
+  // WebKit can clear activeCues while a seek is in progress. Verify both positions have landed.
+  await seekPaused(video, 2);
   await expect.poll(async () => (await subtitleState(video)).flatMap((track) => track.cues)).toEqual([]);
-  await video.evaluate((media: HTMLVideoElement) => { media.currentTime = 1; });
+  await seekPaused(video, 1);
   await expect.poll(() => subtitleState(video)).toEqual(selected);
   const frame = testInfo.outputPath('styled-ass-at-1s.png');
   await video.screenshot({ path: frame });
@@ -71,7 +81,7 @@ test('a remux keeps simultaneous signs apart during playback and after seeking',
     await chooseSubtitle(page, name);
     await expect.poll(() => video.locator(`track[id="${trackId}"]`).evaluate((track: HTMLTrackElement) => track.readyState)).toBe(2);
     // Changing tracks can restore the last player checkpoint. Compare at the same cue time.
-    await video.evaluate((media: HTMLVideoElement) => { media.pause(); media.currentTime = 1; });
+    await seekPaused(video, 1);
     await expect.poll(async () => (await subtitleState(video)).filter((track) => track.mode === 'showing')).toEqual([
       { id: trackId, mode: 'showing', cues: [{ text, line: 'auto', position: 'auto', align: 'center' }] },
     ]);

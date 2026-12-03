@@ -124,7 +124,11 @@ def get_segments(
     db: Session = Depends(get_db, scope="function"),
 ) -> MediaSegmentList:
     item = visible_item_or_404(db, item_id, current_user)
-    return MediaSegmentList(item_id=item.id, segments=media_segments.segments_for(db, item.id))
+    try:
+        LibraryService(db).playback_item(item, current_user, exact=True)
+    except OSError:
+        return MediaSegmentList(item_id=item.id, segments=[])
+    return MediaSegmentList(item_id=item.id, segments=media_segments.segments_for(db, item.id, probe_missing_chapters=True))
 
 
 def put_segments(

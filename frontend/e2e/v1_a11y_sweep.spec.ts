@@ -675,6 +675,7 @@ async function mockRangeMedia(page: Page) {
 
 areaTest('player', async ({ page, uiPrefs, visit }) => {
   await mockRangeMedia(page);
+  await page.route(`**/api/library/${item.id}/playback-options*`, (route) => route.fulfill({ json: { mode: 'direct', reason: null, facts: null } }));
   await page.route(`**/api/library/${item.id}/segments`, (route) => route.fulfill({ json: { item_id: item.id, segments: [{ type: 'intro', start_seconds: 0.1, end_seconds: 0.9, source: 'fingerprint', confidence: 0.9 }] } }));
   await openSigned(page, `/watch/library/${item.id}`);
   await pausedVideo(page);

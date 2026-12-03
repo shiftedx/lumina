@@ -3463,11 +3463,12 @@ def stream_library_item(
     item_id: str,
     request: Request,
     credentials: Annotated[HTTPBasicCredentials | None, Depends(basic_auth)] = None,
+    exact: bool = False,
 ) -> MediaFileResponse:
     current_user = resolve_request_user_snapshot(request, credentials=credentials)
     with SessionLocal() as db:
         service = LibraryService(db)
-        item = playback_item_or_404(db, item_id, current_user)
+        item = playback_item_or_404(db, item_id, current_user, exact=exact)
         try:
             path = service.resolve_media_path(item)
         except ValueError as exc:

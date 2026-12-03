@@ -46,7 +46,7 @@ test('first owner connects and imports media during onboarding, then signs in ag
     await page.getByRole('link', { name: 'Imports', exact: true }).click();
     const run = page.getByRole('region', { name: 'Fixture media Complete' });
     await expect(run).toBeVisible({ timeout: 30_000 });
-    await expect(run.getByRole('definition').first()).toHaveText('11');
+    await expect(run.getByRole('definition').first()).toHaveText('14');
     await expect(run).toContainText('Nothing needs attention.');
   });
 

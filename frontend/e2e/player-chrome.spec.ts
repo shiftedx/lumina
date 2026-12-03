@@ -10,6 +10,8 @@ import { SYNTHETIC_MEDIA_BASE64, SYNTHETIC_MEDIA_TYPE } from './synthetic-media'
 async function openWatch(page: Page, uiPrefs: Record<string, unknown> = { sidebar_collapsed: false }) {
   await page.setViewportSize({ width: 1440, height: 900 });
   await mockApi(page, uiPrefs);
+  // Exercise player controls on a direct file even when its playback decision is unreachable.
+  await page.route(`**/api/library/${item.id}/playback-options*`, (route) => route.fulfill({ status: 503, json: { detail: 'Playback options unavailable' } }));
   const media = Buffer.from(SYNTHETIC_MEDIA_BASE64, 'base64');
   await page.route(`**/api/library/${item.id}/media`, async (route) => {
     const [, start = '0', end] = /bytes=(\d*)-(\d*)/.exec(route.request().headers().range || '') || [];

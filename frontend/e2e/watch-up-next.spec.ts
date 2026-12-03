@@ -2,7 +2,7 @@ import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { expect, test, type Page } from '@playwright/test';
 
-import { mockApi, mockTitles, movieTitle, signIn, titleUserData } from './lumina-mock';
+import { fulfillRangeMedia, item, mockApi, mockTitles, movieTitle, signIn, titleEpisodes, titleUserData } from './lumina-mock';
 
 const OUT = process.env.WATCH_QUALITY_OUT;
 
@@ -135,6 +135,17 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 
       await mockApi(page, {});
       await mockTitles(page);
       const itemId = kind === 'movie' ? 'item-movie-4k' : 'item-ep-2-3';
+      const episodeSynopsis = '0:01 The keepers argue about the lamp.';
+      if (kind === 'episode') {
+        const episode = titleEpisodes[2][2];
+        await page.route(`**/api/library/${itemId}/media`, fulfillRangeMedia);
+        await page.route(`**/api/titles/${episode.id}`, route => route.fulfill({ json: { ...episode, overview: episodeSynopsis, versions: [] } }));
+        await page.route(`**/api/library/${itemId}`, route => route.fulfill({ json: {
+          ...item, id: itemId, title_id: episode.id, kind: 'episode', extractor: 'external_library',
+          metadata_json: { description: `  ${episodeSynopsis}` },
+          description_timestamps: [{ start: 2, end: 6, seconds: 1, label: '0:01' }],
+        } }));
+      }
       await page.route(`**/api/library/${itemId}/provenance`, (route) => route.fulfill({ json: {
         origin: 'imported', provider: null, original_url: null, channel: 'Library series', channel_url: null,
         uploaded_on: null, saved_at: '2026-10-01T00:00:00Z', storage_label: 'Media', storage_mode: 'external', media_state: 'available',
@@ -152,13 +163,35 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 
       await expect(page.getByText(/No next episode in your library/)).toHaveCount(0);
       await expect(page.getByRole('link', { name: 'Duplicate episode from source' })).toHaveCount(0);
       await expect(page.getByRole('button', { name: 'Share', exact: true })).toBeVisible();
-      if (kind === 'episode') await expect(page.getByRole('button', { name: 'See all episodes' })).toBeVisible();
-      else {
-        await expect(details.getByText(movieTitle.overview as string)).toBeHidden();
-        await details.getByText('Synopsis', { exact: true }).click();
-        await expect(details.getByText(movieTitle.overview as string)).toBeVisible();
-        await details.getByText('Synopsis', { exact: true }).click();
+      const synopsis = details.getByText('Synopsis', { exact: true });
+      const copy = details.getByText((kind === 'episode' ? episodeSynopsis : movieTitle.overview) as string, { exact: true });
+      await expect(copy).toHaveCount(1);
+      const source = details.getByText('Source description', { exact: true });
+      if (kind === 'episode') {
+        await expect(page.getByRole('button', { name: 'See all episodes' })).toBeVisible();
+        await expect(source).toHaveCount(0);
+      } else {
+        await source.press('Enter');
+        await expect(details.getByText('theme fixture', { exact: true })).toBeVisible();
+        await source.press('Enter');
       }
+      const wide = viewport.width > 960;
+      await expect(copy).toBeVisible({ visible: wide });
+      if (wide && kind === 'episode') {
+        const video = page.locator('.lumina-player video').first();
+        await expect.poll(() => video.evaluate((media: HTMLVideoElement) => media.readyState)).toBeGreaterThan(0);
+        await video.evaluate((media: HTMLVideoElement) => { media.pause(); media.currentTime = 0; });
+        await details.getByRole('button', { name: 'Seek to 0:01' }).press('Enter');
+        await expect.poll(() => video.evaluate((media: HTMLVideoElement) => media.currentTime)).toBeCloseTo(1, 1);
+      }
+      await page.setViewportSize({ width: wide ? 390 : 1440, height: viewport.height });
+      await expect(copy).toBeVisible({ visible: !wide });
+      await synopsis.press('Enter');
+      await expect(copy).toBeVisible({ visible: wide });
+      await page.setViewportSize(viewport);
+      await page.setViewportSize({ width: wide ? 390 : 1440, height: viewport.height });
+      await expect(copy).toBeVisible({ visible: wide });
+      await page.setViewportSize(viewport);
       await expect(details.getByText('Imported from Media')).toBeHidden();
       await details.getByText('Source history', { exact: true }).click();
       await expect(details.getByText('Imported from Media')).toBeVisible();

@@ -41,8 +41,10 @@ struct TVDetailView: View {
                     .focusSection()
 
                     if let overview = currentItem.overview, !overview.isEmpty {
-                        TVDetailStory(overview: overview)
+                        NativeVideoSynopsis(overview: MediaOverview(overview))
+                            .id(currentItem.id)
                             .padding(.horizontal, 82)
+                            .focusSection()
                     }
 
                     if !castMembers.isEmpty {
@@ -296,17 +298,11 @@ struct TVVideoCollectionView: View {
                         .lineLimit(2)
                         .accessibilityIdentifier("collectionEpisodeTitle")
                     episodeFacts(episode)
-                    Text(episode.overview ?? currentItem.overview ?? "")
-                        .font(TVTypography.body)
-                        .lineSpacing(3)
-                        .lineLimit(3)
-                        .frame(height: episodeSynopsisHeight, alignment: .topLeading)
-                        .accessibilityIdentifier("collectionEpisodeSynopsis")
-                } else {
-                    Text(currentItem.overview ?? "")
-                        .font(TVTypography.body)
-                        .lineLimit(3)
-                        .frame(height: episodeSynopsisHeight, alignment: .topLeading)
+                    if let overview = episode.overview {
+                        TVEpisodeSynopsis(title: episodeHeading(episode), overview: MediaOverview(overview),
+                                          previewHeight: episodeSynopsisHeight)
+                            .id(episode.id)
+                    }
                 }
                 collectionActionRow
                 if let errorMessage, !isLoading {
@@ -640,20 +636,59 @@ private extension MediaPerson {
     var detailRole: String { role ?? type ?? "Cast" }
 }
 
-private struct TVDetailStory: View {
-    let overview: String
+private struct TVEpisodeSynopsis: View {
+    let title: String
+    let overview: MediaOverview
+    let previewHeight: CGFloat
+    @State private var showsSynopsis = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Text("The story")
-                .font(TVTypography.sectionTitle)
-                .foregroundStyle(.white)
-            Text(overview)
-                .font(TVTypography.body)
-                .lineSpacing(4)
-                .foregroundStyle(.white.opacity(0.9))
+        if !overview.isEmpty {
+            VStack(alignment: .leading, spacing: 4) {
+                Button {
+                    showsSynopsis = true
+                } label: {
+                    Label(overview.synopsis.isEmpty ? "Source details" : "Synopsis",
+                          systemImage: "chevron.right")
+                        .font(TVTypography.metadata.weight(.semibold))
+                }
+                .buttonStyle(.borderless)
+                .accessibilityIdentifier("collectionEpisodeSynopsisButton")
+                .accessibilityHint("Opens the selected episode’s full details")
+
+                if !overview.synopsis.isEmpty {
+                    ZStack(alignment: .topLeading) {
+                        if !showsSynopsis {
+                            Text(overview.synopsis.map(\.text).joined(separator: "\n\n"))
+                                .font(TVTypography.body)
+                                .lineSpacing(3)
+                                .lineLimit(3)
+                                .accessibilityIdentifier("collectionEpisodeSynopsis")
+                        }
+                    }
+                    .frame(height: previewHeight, alignment: .topLeading)
+                }
+            }
+            .sheet(isPresented: $showsSynopsis) {
+                VStack(alignment: .leading, spacing: 24) {
+                    HStack {
+                        Text(title)
+                            .font(TVTypography.sectionTitle)
+                            .accessibilityAddTraits(.isHeader)
+                        Spacer()
+                        Button("Done") { showsSynopsis = false }
+                    }
+                    ScrollView {
+                        NativeVideoSynopsis(overview: overview, alwaysExpanded: true)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .focusSection()
+                }
+                .padding(60)
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier("collectionEpisodeSynopsisSheet")
+            }
         }
-        .frame(maxWidth: 1_060, alignment: .leading)
     }
 }
 

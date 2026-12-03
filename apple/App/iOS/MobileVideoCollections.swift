@@ -360,12 +360,10 @@ struct VideoCollectionView: View {
         VStack(alignment: .leading, spacing: 12) {
             if isSeriesCollection,
                let episode = selectedSeasonEpisodes.first(where: { $0.id == selectedEpisodeID }) {
-                Text("About this episode")
-                    .font(.title3.bold()).accessibilityAddTraits(.isHeader)
-                    .accessibilityIdentifier("episodeAboutHeading")
                 if let overview = episode.overview, !overview.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    NativeMediaAbout(overview: MediaOverview(overview))
+                    NativeVideoSynopsis(overview: MediaOverview(overview))
                         .id(episode.id)
+                        .accessibilityElement(children: .contain)
                         .accessibilityIdentifier("episodeAbout")
                 } else {
                     Text("An episode synopsis is not available yet.")

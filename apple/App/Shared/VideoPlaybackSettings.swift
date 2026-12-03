@@ -201,6 +201,11 @@ struct VideoPlaybackSettings: View {
                 Text(methodLabel)
                     .accessibilityIdentifier("videoPlaybackMethod")
             }
+            if let overview = item.overview {
+                NativeVideoSynopsis(overview: MediaOverview(overview))
+                    .id(item.id)
+                    .tint(.white)
+            }
             if let conversion = playback.videoDolbyVisionConversion, conversion.hasFailure || conversion.convertedRPUs > 0 {
                 LabeledContent("Dolby Vision conversion", value: conversion.hasFailure
                     ? "Conversion failed"

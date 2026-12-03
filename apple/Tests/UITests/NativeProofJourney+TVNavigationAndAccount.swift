@@ -1297,12 +1297,32 @@ extension NativeProofJourney {
         XCTAssertGreaterThan(firstArtwork.frame.height, 0, "Episode posters must have a measurable height.")
         try attachFrame(named: "TV episode collection initial hero")
 
+        try activate(element("collectionEpisodeSynopsisButton"))
+        let synopsisSheet = element("collectionEpisodeSynopsisSheet")
+        try waitForExistence(synopsisSheet, timeout: 10, named: "selected episode Synopsis sheet")
+        let fullSynopsis = synopsisSheet.staticTexts.matching(NSPredicate(format: "label == %@", expectedSynopsis))
+        XCTAssertEqual(fullSynopsis.count, 1, "The reader displays the selected episode's story once.")
+        let source = element("mediaAboutSource")
+        XCTAssertFalse(hasVisibleFrame(source), "Source details begin collapsed.")
+        try activate(element("videoSynopsisSourceToggle"))
+        let expectedSource = try XCTUnwrap(fixture.episodeAboutSource)
+        try waitForExistence(source, timeout: 10, named: "selected episode source")
+        XCTAssertEqual(source.label, "Source: \(expectedSource)")
+        XCTAssertEqual(fullSynopsis.count, 1, "Opening source details must keep a single synopsis in the reader.")
+        try attachFrame(named: "TV Synopsis reader and source details")
+        XCUIRemote.shared.press(.menu)
+        XCTAssertTrue(disappears(synopsisSheet, timeout: 10))
+
         XCTAssertTrue(focus(secondEpisode, timeout: 20), "The second episode card must be remote-focusable.")
         XCTAssertTrue(waitUntil(timeout: 10) {
             self.accessibilityText(self.element("collectionEpisodeTitle")).contains(fixture.secondEpisodeTitle)
         }, "Remote focus must update the selected-episode hero without opening the card.")
         XCTAssertTrue(accessibilityText(heroTitle).contains("S1") && accessibilityText(heroTitle).contains("E2"),
                       "Focused episode title must update its season and episode numbers.")
+        let secondSynopsis = try XCTUnwrap(fixture.secondEpisodeAbout)
+        XCTAssertTrue(waitUntil(timeout: 10) {
+            self.accessibilityText(heroSynopsis).contains(secondSynopsis)
+        }, "Remote focus must also update the Synopsis.")
         try attachFrame(named: "TV episode collection focused second episode")
 
         try waitForHittable(secondSeason, timeout: 20, named: "second inline season selector")
@@ -1319,6 +1339,16 @@ extension NativeProofJourney {
         try activate(secondSeasonEpisode)
         try waitForExistence(element("playbackScreen"), timeout: 30, named: "selected episode playback")
         _ = try waitForPlaybackValue(element("playbackTime"), timeout: 20) { _ in true }
+        XCUIRemote.shared.press(.playPause)
+        try waitForExistence(element("Media Controls"), timeout: 8, named: "paused episode transport")
+        try openTVPlaybackSettings()
+        let playbackInfo = element("videoSettingsPanel")
+        let playingSynopsis = playbackInfo.staticTexts["Synthetic second-season episode."]
+        try waitForExistence(playingSynopsis, timeout: 10, named: "playing episode Synopsis")
+        XCTAssertFalse(playbackInfo.staticTexts[secondSynopsis].exists)
+        try attachFrame(named: "TV selected episode in Playback Info")
+        XCUIRemote.shared.press(.menu)
+        XCTAssertTrue(disappears(playbackInfo, timeout: 10))
         try closePlayer()
 
         // A fresh app process must prefer the server's saved resume episode over

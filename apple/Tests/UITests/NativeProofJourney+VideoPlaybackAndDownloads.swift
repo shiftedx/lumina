@@ -235,11 +235,31 @@ extension NativeProofJourney {
         try waitForExistence(play, timeout: 20, named: "Home hero Play")
         XCTAssertTrue(hasVisibleFrame(play))
         play.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
-        try waitForExistence(element("playbackScreen"), timeout: 35, named: "video player")
+        let player = element("playbackScreen")
+        let resumeChoice = element("resumePlaybackChoice")
+        guard waitUntil(timeout: 30, condition: { player.exists || resumeChoice.exists }) else {
+            throw ProofFailure.timeout("The Home hero did not open playback or its resume choice.")
+        }
+        if resumeChoice.exists { try activate(resumeChoice.buttons["Resume"]) }
+        try waitForExistence(player, timeout: 35, named: "video player")
         try tapVideoTransportAfterChromeHides(named: "pause before inspecting playback info")
         try waitForVideoPlaybackDiagnostics(requested: false, playing: false, timeout: 5)
         try activate(element("videoInfoButton"))
         let panel = element("videoSettingsPanel")
+        let episodeSynopsis = try XCTUnwrap(fixture.episodeAbout)
+        let synopsis = panel.staticTexts.matching(NSPredicate(format: "label == %@", episodeSynopsis))
+        let synopsisToggle = element("videoSynopsisToggle")
+        try waitForHittable(synopsisToggle, timeout: 10, named: "episode Synopsis disclosure in Playback Info")
+        if UIDevice.current.userInterfaceIdiom != .pad {
+            XCTAssertFalse(hasVisibleFrame(synopsis.firstMatch), "Phone Playback Info starts with Synopsis collapsed.")
+            try activate(synopsisToggle)
+        }
+        try waitForExistence(synopsis.firstMatch, timeout: 10, named: "playing episode Synopsis in Playback Info")
+        XCTAssertEqual(synopsis.count, 1)
+        XCTAssertTrue(panel.buttons["videoSynopsisSourceToggle"].exists)
+        XCTAssertFalse(hasVisibleFrame(element("mediaAboutSource")), "Playback Info keeps the source credit on demand.")
+        try attachFrame(named: "Selected episode Synopsis in Playback Info")
+        try activate(synopsisToggle)
         let stats = element("videoPlaybackStats")
         try waitForExistence(stats, timeout: 10, named: "stats for nerds")
         func samples() -> Int {

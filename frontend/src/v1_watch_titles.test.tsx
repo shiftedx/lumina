@@ -8,7 +8,7 @@ import { albumDetail, albumSummary, albumTrack } from './test/galleryFixtures';
 
 vi.mock('hls.js', () => import('./test/fakeHls'));
 const api = vi.hoisted(() => ({
-  getTitle: vi.fn(), getLibraryUpNext: vi.fn(), getPlaybackPresencePolicy: vi.fn(), getWatchQueue: vi.fn(), listSubtitleTracks: vi.fn(), getMediaSegments: vi.fn(), getRecap: vi.fn(), getMuteRanges: vi.fn(),
+  getTitle: vi.fn(), getLibraryItem: vi.fn(), getLibraryUpNext: vi.fn(), getPlaybackPresencePolicy: vi.fn(), getWatchQueue: vi.fn(), listSubtitleTracks: vi.fn(), getMediaSegments: vi.fn(), getRecap: vi.fn(), getMuteRanges: vi.fn(),
   getLocalPlaybackOptions: vi.fn(), startLocalPlaybackSession: vi.fn(), stopLocalPlaybackSession: vi.fn(),
 }));
 vi.mock('./api', async (importOriginal) => ({ ...(await importOriginal<typeof import('./api')>()), ...api }));
@@ -33,6 +33,7 @@ const textTrack: SubtitleTrack = { id: 's:0', label: 'English', origin: 'sidecar
 
 function available(overrides: Partial<typeof api> = {}) {
   api.getTitle.mockResolvedValue(detail);
+  api.getLibraryItem.mockRejectedValue(new Error('404'));
   api.getLibraryUpNext.mockResolvedValue(followingEpisodes);
   api.getPlaybackPresencePolicy.mockRejectedValue(new Error('404'));
   api.getWatchQueue.mockResolvedValue({ entries: [], revision: 0 });
@@ -81,6 +82,12 @@ describe('Watch for a title', () => {
   it('keeps the recovered cut across quality changes and file-specific lookups', async () => {
     available();
     const recovered = 'i-e1-replacement';
+    const synopsis = '0:07 The keeper returns.';
+    api.getTitle.mockResolvedValue({ ...detail, overview: synopsis });
+    api.getLibraryItem.mockResolvedValue({
+      ...item, id: recovered, metadata_json: { description: `  ${synopsis}` },
+      description_timestamps: [{ start: 2, end: 6, seconds: 7, label: '0:07' }],
+    });
     const options = {
       ...direct, resolved_item_id: recovered, quality_heights: [480],
       facts: { ...direct.facts, chapters: [{ start_time: 20, end_time: 40, title: 'Replacement chapter' }] },
@@ -98,7 +105,11 @@ describe('Watch for a title', () => {
     api.stopLocalPlaybackSession.mockResolvedValue(undefined);
     const onPlaybackCheckpoint = vi.fn();
     render(watchSurface({
-      selection: { kind: 'library', item: { ...item, chapters: [{ start_time: 10, title: 'Missing cut chapter' }] } },
+      selection: { kind: 'library', item: {
+        ...item, chapters: [{ start_time: 10, title: 'Missing cut chapter' }],
+        metadata_json: { description: '0:13 The missing cut starts.' },
+        description_timestamps: [{ start: 0, end: 4, seconds: 13, label: '0:13' }],
+      } },
       captions: { size: 'medium', background: 'shadow', tracks: { audioLanguages: ['es'], subtitleLanguages: [], subtitlesEnabled: false, forcedOnly: false, preferSdh: false } },
       onPlaybackCheckpoint,
       playbackPrefs: { normalizeLoudness: false, profanity: { enabled: true, words: ['example'] }, autoSkip: { intro: false, credits: false, recap: false } },
@@ -108,6 +119,11 @@ describe('Watch for a title', () => {
       expect(media.getAttribute('src')).toBe(`/api/library/${recovered}/media?exact=true`);
       return media;
     });
+    await userEvent.click(screen.getByText('Synopsis', { exact: true }));
+    await userEvent.click(await screen.findByRole('button', { name: 'Seek to 0:07' }));
+    expect(video.currentTime).toBe(7);
+    expect(screen.queryByText('Source description', { exact: true })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Seek to 0:13' })).toBeNull();
     await userEvent.click(screen.getByRole('tab', { name: 'Moments' }));
     expect(await screen.findByRole('button', { name: /Replacement chapter/ })).toBeTruthy();
     expect(screen.queryByRole('button', { name: /Missing cut chapter/ })).toBeNull();

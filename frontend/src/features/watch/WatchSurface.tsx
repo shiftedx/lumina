@@ -1,7 +1,7 @@
 import { type ComponentProps, type KeyboardEvent, type ReactNode, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useAccess, useCanDownload, watchGate } from '../access/access';
 import { ArrowDownToLine, Check, ChevronDown, ChevronLeft, Download, ExternalLink, LoaderCircle, Plus, RotateCcw, Share2 } from '../../luminaIcons';
-import { clearRemotePlaybackProgress, getLibraryUpNext, getMediaSegments, getMuteRanges, getPlaybackPresencePolicy, getRecap, getRemotePlaybackProgress, getTitle, getUpNext, type Summary, updateRemotePlaybackProgress } from '../../api';
+import { clearRemotePlaybackProgress, getLibraryItem, getLibraryUpNext, getMediaSegments, getMuteRanges, getPlaybackPresencePolicy, getRecap, getRemotePlaybackProgress, getTitle, getUpNext, type Summary, updateRemotePlaybackProgress } from '../../api';
 import { type AlbumTrack, type AutoplayPresencePolicy, type DownloadJob, type LibraryItem, type LibraryNote, type LocalPlaybackOptions, type MediaSegment, type MuteRange, type PlaybackProgress, type PlaybackSessionRequest, type SubtitleTrack, type TitleSummary, type PreviewResponse, type RemotePlaybackProgress, type SourceAutomation, type WatchQueueEntry, type YouTubeSearchResult } from '../../types';
 import { EXTERNAL_LIBRARY, isAudioItem, jobProgress, libraryThumbnail, readNumber, readString, remoteItemIsSaved, youtubeVideoId } from '../../luminaModel';
 import { Avatar, ErrorState, Skeleton, TextButton } from '../../ui';
@@ -96,6 +96,11 @@ function WatchSynopsis({ children }: { children: ReactNode }) {
       {children}
     </details>
   );
+}
+
+function sourceDescriptionText(value: unknown) {
+  // Timestamp offsets refer to the original string, including any leading whitespace.
+  return typeof value === 'string' && value.trim() ? value : null;
 }
 
 export function WatchSurface({
@@ -265,8 +270,7 @@ export function WatchSurface({
   const thumbnail = preview?.artwork_url || remote?.artwork_url || (local ? libraryThumbnail(local) : null);
   const duration = readNumber(raw, 'duration') || remote?.duration || local?.duration || mediaDuration;
   const views = readNumber(raw, 'view_count') || remote?.view_count || null;
-  // Timestamp offsets refer to the original string, including any leading whitespace.
-  const sourceDescription = typeof raw.description === 'string' && raw.description.trim() ? raw.description : null;
+  const sourceDescription = sourceDescriptionText(raw.description);
   const published = readString(raw, 'upload_date') || remote?.published_at;
   const sourceHeight = readNumber(raw, 'height');
   const knownResolution = readString(raw, 'resolution') || (sourceHeight ? `${sourceHeight}p` : null);
@@ -446,9 +450,13 @@ export function WatchSurface({
   }, [onAutomaticEpisodeAdvance, onOpenLibraryItem]);
   const mediaTitle = !local?.extra_type && (watchTitle.data?.type === 'episode' || watchTitle.data?.type === 'movie') ? watchTitle.data : null;
   const title = mediaTitle?.name || sourceTitle;
-  const description = mediaTitle?.overview || sourceDescription;
-  const showSourceDescription = Boolean(sourceDescription && mediaTitle?.overview
-    && sourceDescription.trim() !== mediaTitle.overview.trim());
+  const alternateSourceId = mediaTitle && activeFileId !== local?.id ? activeFileId : null;
+  const alternateSource = useFetched(alternateSourceId, () => getLibraryItem(alternateSourceId as string)).data;
+  const detailSource = alternateSourceId ? alternateSource : local;
+  const detailSourceDescription = alternateSourceId ? sourceDescriptionText(alternateSource?.metadata_json?.description) : sourceDescription;
+  const description = mediaTitle?.overview || detailSourceDescription;
+  const showSourceDescription = Boolean(detailSourceDescription && mediaTitle?.overview
+    && detailSourceDescription.trim() !== mediaTitle.overview.trim());
   // Up next for a titled item (an episode's following episodes, a movie's collection); untitled items keep related videos.
   const [upNextRevision, setUpNextRevision] = useState(0);
   const libraryNext = useFetched(local?.title_id && !isAudioItem(local) ? local.id : null, () => getLibraryUpNext(local?.id as string), upNextRevision);
@@ -932,11 +940,11 @@ export function WatchSurface({
           <ProvenancePanel compact itemId={local.id} key={local.id} onOpenItem={onOpenLibraryItem} />
           <div className="watch-description-disclosures">
           {description ? <WatchSynopsis key={local.id}>
-            {sourceDescription && !showSourceDescription
-              ? <DescriptionWithTimestamps description={sourceDescription} onSeek={seekPlayback} timestamps={local.description_timestamps ?? []} />
+            {detailSourceDescription && !showSourceDescription
+              ? <DescriptionWithTimestamps description={detailSourceDescription} onSeek={seekPlayback} timestamps={detailSource?.description_timestamps ?? []} />
               : <p>{description}</p>}
           </WatchSynopsis> : null}
-          {showSourceDescription && sourceDescription ? <details className="watch-source-description"><summary>Source description</summary><DescriptionWithTimestamps description={sourceDescription} onSeek={seekPlayback} timestamps={local.description_timestamps || []} /></details> : null}
+          {showSourceDescription && detailSourceDescription ? <details className="watch-source-description"><summary>Source description</summary><DescriptionWithTimestamps description={detailSourceDescription} onSeek={seekPlayback} timestamps={detailSource?.description_timestamps ?? []} /></details> : null}
           </div>
         </div> : <>
         <div className="description-card">

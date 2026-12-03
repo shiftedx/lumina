@@ -1,0 +1,177 @@
+{
+  "fixture": "#343 disposable loopback server; fresh fixture and clean app installation per run",
+  "configuration": "locally signed Debug XCTest with simulator entitlements, Xcode 27.1",
+  "simulators": {
+    "ios": "iPhone 17 / iOS 26.5",
+    "tv": "Apple TV 4K (3rd generation) / tvOS 27.0"
+  },
+  "method": "one paired simulator sample planned per platform; measurements are UI and player-clock proxies",
+  "ios_candidate_test_harness": "Uses the verified Music Home Browse transition. Matched retry checks album viewport visibility and uses the same activation fallback at both revisions.",
+  "samples": {
+    "baseline-ios": {
+      "product_source": "a45332351a27d795f2f7e63ba0a9b4331086d0de",
+      "selector": "testMusicBrowsePlayAndNextTiming",
+      "controls": {
+        "status": 65,
+        "wall_seconds": 79.919,
+        "foreign_xcode_max": 1,
+        "host_idle_percent_before": 61.88,
+        "host_idle_percent_after": 72.2,
+        "process_observations": 24
+      },
+      "result": "failed",
+      "observation": "XCTest timed out waiting for a hittable control."
+    },
+    "candidate-ios": {
+      "product_source": "fded9ddaa73303743da5dc80ed9297dc80b26509",
+      "selector": "testMusicBrowsePlayAndNextTiming",
+      "controls": {
+        "status": 65,
+        "wall_seconds": 80.397,
+        "foreign_xcode_max": 1,
+        "host_idle_percent_before": 72.98,
+        "host_idle_percent_after": 74.69,
+        "process_observations": 77
+      },
+      "result": "failed",
+      "observation": "XCTest timed out waiting for a hittable control."
+    },
+    "home-ios": {
+      "product_source": "fded9ddaa73303743da5dc80ed9297dc80b26509",
+      "selector": "testMusicHomeReadyTiming",
+      "controls": {
+        "status": 0,
+        "wall_seconds": 58.357,
+        "foreign_xcode_max": 1,
+        "host_idle_percent_before": 76.48,
+        "host_idle_percent_after": 78.17,
+        "process_observations": 56
+      },
+      "result": "passed",
+      "test_seconds": 56.04,
+      "ready_ms": {
+        "home_ready": 12862
+      },
+      "timed_interval_controls": {
+        "home_ready": {
+          "foreign_xcode_max": 1,
+          "process_observations": 13
+        }
+      }
+    },
+    "candidate-tv": {
+      "product_source": "993f217db1bea7ac80d9ed3551998a34825f44c8",
+      "selector": "testMusicBrowsePlayAndNextTiming",
+      "controls": {
+        "status": 0,
+        "wall_seconds": 89.668,
+        "foreign_xcode_max": 1,
+        "host_idle_percent_before": 61.85,
+        "host_idle_percent_after": 82.67,
+        "process_observations": 86
+      },
+      "result": "passed",
+      "test_seconds": 84.83,
+      "ready_ms": {
+        "browse": 22242,
+        "first_audio": 12245,
+        "manual_next": 8480
+      },
+      "timed_interval_controls": {
+        "browse": {
+          "foreign_xcode_max": 0,
+          "process_observations": 22
+        },
+        "first_audio": {
+          "foreign_xcode_max": 0,
+          "process_observations": 12
+        },
+        "manual_next": {
+          "foreign_xcode_max": 0,
+          "process_observations": 9
+        }
+      },
+      "playlist_focus_product_blob": "e3a09470179b063c327d45135ce768f5eb6f8c7e"
+    },
+    "baseline-tv": {
+      "product_source": "a45332351a27d795f2f7e63ba0a9b4331086d0de",
+      "selector": "testMusicBrowsePlayAndNextTiming",
+      "controls": {
+        "status": 0,
+        "wall_seconds": 83.122,
+        "foreign_xcode_max": 0,
+        "host_idle_percent_before": 84.16,
+        "host_idle_percent_after": 73.89,
+        "process_observations": 80
+      },
+      "result": "passed",
+      "test_seconds": 81.167,
+      "ready_ms": {
+        "browse": 21137,
+        "first_audio": 11943,
+        "manual_next": 8266
+      },
+      "timed_interval_controls": {
+        "browse": {
+          "foreign_xcode_max": 0,
+          "process_observations": 21
+        },
+        "first_audio": {
+          "foreign_xcode_max": 0,
+          "process_observations": 12
+        },
+        "manual_next": {
+          "foreign_xcode_max": 0,
+          "process_observations": 8
+        }
+      }
+    },
+    "baseline-ios-retry": {
+      "product_source": "a45332351a27d795f2f7e63ba0a9b4331086d0de",
+      "selector": "testMusicBrowsePlayAndNextTiming",
+      "result": "no completed result"
+    },
+    "candidate-ios-retry": {
+      "product_source": "fded9ddaa73303743da5dc80ed9297dc80b26509",
+      "selector": "testMusicBrowsePlayAndNextTiming",
+      "result": "no completed result"
+    },
+    "home-ios-retry": {
+      "product_source": "fded9ddaa73303743da5dc80ed9297dc80b26509",
+      "selector": "testMusicHomeReadyTiming",
+      "result": "no completed result"
+    }
+  },
+  "comparisons": [
+    {
+      "platform": "tv",
+      "baseline_metric": "browse",
+      "candidate_metric": "browse",
+      "baseline_ms": 21137,
+      "candidate_ms": 22242,
+      "candidate_minus_baseline_ms": 1105,
+      "maximum_increase_ms": 3170.55,
+      "within_budget": true
+    },
+    {
+      "platform": "tv",
+      "baseline_metric": "first_audio",
+      "candidate_metric": "first_audio",
+      "baseline_ms": 11943,
+      "candidate_ms": 12245,
+      "candidate_minus_baseline_ms": 302,
+      "maximum_increase_ms": 1791.45,
+      "within_budget": true
+    },
+    {
+      "platform": "tv",
+      "baseline_metric": "manual_next",
+      "candidate_metric": "manual_next",
+      "baseline_ms": 8266,
+      "candidate_ms": 8480,
+      "candidate_minus_baseline_ms": 214,
+      "maximum_increase_ms": 1239.9,
+      "within_budget": true
+    }
+  ]
+}

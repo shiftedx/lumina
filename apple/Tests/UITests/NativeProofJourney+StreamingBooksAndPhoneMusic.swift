@@ -883,12 +883,14 @@ extension NativeProofJourney {
         try launchAndResetSession()
         try signIn(using: fixture)
         try selectDestination("Audio", screen: "audioScreen")
-        try activate(revealMusicAlbum(fixture, named: "album for Instant Mix"))
+        let album = try revealMusicAlbum(fixture, named: "album for Instant Mix")
+        try revealInLibraryViewport([album], in: element("audioScreen"))
+        try activateVisibleCenterWhenNeeded(album, named: "album for Instant Mix")
         let instant = element("nativeInstantMixButton")
         try waitForExistence(instant, timeout: 20, named: "Instant Mix")
         element("musicCollectionScreen").swipeUp()
         try revealInLibraryViewport([instant], in: element("musicCollectionScreen"))
-        try activate(instant)
+        try activateVisibleCenterWhenNeeded(instant, named: "album Instant Mix")
         try waitForExistence(element("nativeMixPreview"), timeout: 20, named: "mix preview")
         try waitForExistence(element("nativeMixSave"), timeout: 20, named: "mix actions")
         let beforeSave = try await api.musicJSON(identity: identity, path: "session") as? [String: Any]
@@ -909,7 +911,8 @@ extension NativeProofJourney {
         let track = element("musicItem-\(fixture.audioTrackID)")
         try waitForExistence(track, timeout: 20, named: "track radio seed")
         try revealInLibraryViewport([track], in: collection)
-        track.press(forDuration: 1)
+        // XCTest can expose the visible track row without a long-press activation point.
+        track.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).press(forDuration: 1)
         try activate(application!.buttons["Track Radio"])
         try waitForExistence(element("nativeMixPreview"), timeout: 20, named: "track radio preview")
         try activate(application!.buttons["Close"])
@@ -1083,7 +1086,6 @@ extension NativeProofJourney {
         XCTAssertTrue(waitUntil(timeout: 20) { downloads.value as? String == "1" }, "Reset must show Downloads again.")
         try activate(application!.buttons["Done"])
         try waitForExistence(element("musicHomeShelf-downloads"), timeout: 20, named: "reset Downloads shelf")
-        try activate(element("musicHomeBrowseButton"))
         _ = try revealMusicAlbum(fixture, named: "album after Music Home")
     }
 

@@ -259,6 +259,7 @@ private struct TVMusicHome: View {
     @Environment(NativeAudioSession.self) private var audioSession
     @State private var editing = false
     @State private var editLayout: MusicHomeLayout?
+    @State private var presentedPlaylist: MusicPlaylist?
     @State private var playback: PlaybackModel?
     @State private var errorMessage: String?
     @FocusState private var focusedAction: String?
@@ -309,6 +310,16 @@ private struct TVMusicHome: View {
                 .defaultFocus($focusedAction, lastAction ?? "browse")
                 .sheet(isPresented: $editing, onDismiss: { focusedAction = "edit" }) {
                     if let editLayout { TVMusicHomeEditor(store: store, layout: editLayout) }
+                }
+                // Keep the presenting playlist row mounted so Back can restore its focus.
+                .fullScreenCover(item: $presentedPlaylist) { playlist in
+                    NavigationStack {
+                        NativePlaylistDetail(store: store, playlist: playlist)
+                    }
+                    .safeAreaInset(edge: .bottom, spacing: 0) {
+                        NativeNowPlayingBar(store: store)
+                    }
+                    .onExitCommand { presentedPlaylist = nil }
                 }
                 .onChange(of: focusedAction) { _, action in
                     if let action { lastAction = action }
@@ -380,7 +391,7 @@ private struct TVMusicHome: View {
                     ScrollView(.horizontal) {
                         HStack(spacing: 24) {
                             ForEach(home.playlists) { playlist in
-                                NavigationLink(playlist.name) { NativePlaylistDetail(store: store, playlist: playlist) }
+                                Button(playlist.name) { presentedPlaylist = playlist }
                                     .focused($focusedAction, equals: "playlist-\(playlist.id)")
                                     .accessibilityIdentifier("tvMusicHomePlaylist-\(playlist.id)")
                             }

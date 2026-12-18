@@ -14,9 +14,9 @@ function routeFetch(session: { status: number; body: unknown }, options: unknown
   vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
     const method = init?.method || 'GET';
     calls.push({ url, method, body: typeof init?.body === 'string' ? init.body : undefined });
-    const restart = /\/playback-sessions\?start=(\d+)$/.exec(url);
+    const restart = /\/playback-sessions\?start=(\d+)(&prune_history=true)?$/.exec(url);
     const [status, body] = url.includes('/playback-options') ? [200, options]
-      : url.endsWith('/playback-sessions') ? [session.status, session.body]
+      : /\/playback-sessions(\?prune_history=true)?$/.test(url) ? [session.status, session.body]
         : restart ? [201, { session_id: 'sess-2', mode: 'transcode', playback_url: '/api/playback-sessions/sess-2/index.m3u8', start: Number(restart[1]) }]
           : [204, null];
     return new Response(body === null ? null : JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
@@ -42,6 +42,33 @@ describe('converted local playback', () => {
     render(<LocalLibraryPlayer itemId="item-2" kind="video" poster={null} title="Clip" />);
     expect(await screen.findAllByText('Every playback conversion slot is busy. Try again shortly.')).not.toHaveLength(0);
     expect(hlsCalls.sources).toEqual([]);
+  });
+
+  it('an hls.js player lets the server prune watched segments and restarts where one was pruned', async () => {
+    vi.stubGlobal('MediaSource', { isTypeSupported: () => true });
+    const calls = routeFetch({ status: 201, body: { session_id: 'sess-1', mode: 'remux', playback_url: '/api/playback-sessions/sess-1/index.m3u8', start: 0 } });
+    const { container } = render(<LocalLibraryPlayer itemId="item-3" kind="video" poster={null} title="Clip" />);
+    await waitFor(() => expect(hlsCalls.sources).toHaveLength(1));
+    const media = container.querySelector('video') as HTMLVideoElement;
+    Object.defineProperty(media, 'currentTime', { configurable: true, get: () => 5.4, set: () => undefined });
+    Object.defineProperty(media, 'paused', { configurable: true, value: false });
+    // A seek back past the retained minute asks for a segment the server already deleted.
+    hlsCalls.handlers[0]('error', { fatal: true, type: 'networkError', response: { code: 404, data: '{"detail":"Playback segment not found"}' } } as never);
+
+    await waitFor(() => expect(hlsCalls.sources[1]).toMatch(/\/api\/playback-sessions\/sess-2\/index\.m3u8$/));
+    expect(calls.filter((call) => call.method === 'POST').map((call) => call.url.split('/api')[1])).toEqual([
+      '/library/item-3/playback-sessions?prune_history=true', '/library/item-3/playback-sessions?start=5&prune_history=true',
+    ]);
+    expect(screen.queryByText('Playback of the converted file failed.')).toBeNull();
+  });
+
+  it('a lost session is still a playback failure, not a restart', async () => {
+    routeFetch({ status: 201, body: { session_id: 'sess-1', mode: 'remux', playback_url: '/api/playback-sessions/sess-1/index.m3u8', start: 0 } });
+    render(<LocalLibraryPlayer itemId="item-3" kind="video" poster={null} title="Clip" />);
+    await waitFor(() => expect(hlsCalls.handlers).toHaveLength(1));
+    hlsCalls.handlers[0]('error', { fatal: true, type: 'networkError', response: { code: 404, data: '{"detail":"Playback session not found"}' } } as never);
+    expect((await screen.findAllByText('Playback of the converted file failed.')).length).toBeGreaterThan(0);
+    expect(hlsCalls.sources).toHaveLength(1);
   });
 
   it('restarts the conversion at a seek beyond the converted part, on an absolute timeline (#137)', async () => {

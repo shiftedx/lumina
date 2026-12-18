@@ -74,12 +74,27 @@ def test_restart_invalidates_split_derivatives_with_their_source(registry):
         assert not (session.directory / f"{prefix}seg2.m4s").exists()
 
 
-def test_growing_web_playlist_keeps_its_advertised_history(registry):
-    session = start(registry, REMUX)
-    (session.directory / "seg0.m4s").write_bytes(b"old")
-    session.max_requested = 100
+def test_growing_web_playlist_keeps_its_advertised_history_unless_the_player_restarts_behind_it(registry):
+    """Native HLS and Chromecast cannot recover a pruned segment; the hls.js player opts in and restarts there."""
+    kept = start(registry, REMUX)
+    pruned = start(registry, REMUX, device="browser-2", prune_history=True)
+    for session in (kept, pruned):
+        for i in range(101):
+            (session.directory / f"seg{i}.m4s").write_bytes(b"segment")
+        (session.directory / "init.mp4").write_bytes(b"init")
+        session.max_requested = 100
     registry.maintain_buffers()
-    assert (session.directory / "seg0.m4s").exists()
+    assert all((kept.directory / f"seg{i}.m4s").exists() for i in range(101))
+    assert not (pruned.directory / "seg0.m4s").exists()
+    assert not (pruned.directory / "seg84.m4s").exists()
+    assert all((pruned.directory / f"seg{i}.m4s").exists() for i in range(85, 101))  # a minute of 4 s segments
+    assert (pruned.directory / "init.mp4").exists()
+
+
+def test_a_reused_web_session_follows_the_latest_players_history_choice(registry):
+    session = start(registry, REMUX)
+    assert start(registry, REMUX, prune_history=True) is session and session.prune_history
+    assert start(registry, REMUX) is session and not session.prune_history
 
 
 def test_buffer_tick_runs_without_a_client_request_and_survives_failure(monkeypatch):

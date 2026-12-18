@@ -93,6 +93,7 @@ class PlaybackSession:
     key: tuple = ()  # the choices a reused session must match
     bandwidth: int = 8_000_000  # advertised in a Jellyfin master playlist
     max_requested: int = -1  # highest segment index the player asked for
+    prune_history: bool = False  # a growing web playlist whose player restarts at a pruned segment (hls.js)
     throttled: bool = False
     hw: str = "none"  # none | qsv | vaapi: what encoded the video, for the admin Activity page
     info: dict = field(default_factory=dict)  # {"video": {...}, "audio": {...}} playback decision summary
@@ -606,7 +607,7 @@ class LocalPlaybackSessions:
         self, *, user_id: str, item_id: str, ffmpeg: str, source: Path, facts: dict[str, Any], decision: Decision, cap: int,
         start: float = 0, device: str = "web", play_session_id: str | None = None, hwaccel_mode: str = "auto",
         min_free_bytes: int = 0, cache_cap_bytes: int | None = None, audio_gain_db: float | None = None, ffprobe: str | None = None,
-        plan: Plan | None = None, resume: float = 0, resource_admission: Any = None,
+        plan: Plan | None = None, resume: float = 0, resource_admission: Any = None, prune_history: bool = False,
     ) -> PlaybackSession:
         """``plan`` makes the session seekable (Jellyfin clients): ffmpeg starts at the segment holding ``resume`` seconds."""
         if decision.mode == "unavailable":  # nothing to map: ffmpeg would fail anyway
@@ -646,12 +647,14 @@ class LocalPlaybackSessions:
             self._spawn, user_id=user_id, item_id=item_id, device=device, play_session_id=play_session_id, ffmpeg=ffmpeg,
             source=source, facts=facts, decision=decision, start=start, audio_gain_db=audio_gain_db, key=key,
             plan=plan, run=plan.run_for(plan.index_at(resume)) if plan else None, resource_admission=resource_admission,
+            prune_history=prune_history,
         )
         with self._lock:
             for session in self._sessions.values():
                 if (session.user_id, session.device, session.item_id, session.start, session.key) == (user_id, device, item_id, start, key) and session.process.poll() in (None, 0):
                     session.last_access = time.monotonic()
                     session.play_session_id = play_session_id or session.play_session_id
+                    session.prune_history = prune_history
                     return session
             # One conversion per member device: its previous one (another item, start or choice) yields the slot.
             stale = [s for s in self._sessions.values() if s.user_id == user_id and s.device == device]
@@ -729,7 +732,7 @@ class LocalPlaybackSessions:
     def _spawn(
         self, *, user_id: str, item_id: str, device: str, play_session_id: str | None, ffmpeg: str, source: Path,
         facts: dict[str, Any], decision: Decision, start: float, audio_gain_db: float | None, key: tuple, hw: str, tonemap: str, hw_decode: bool, hdr_hw_decode: bool, zero_copy: bool,
-        plan: Plan | None = None, run: HlsRun | None = None, resource_admission: Any = None,
+        plan: Plan | None = None, run: HlsRun | None = None, resource_admission: Any = None, prune_history: bool = False,
     ) -> PlaybackSession:
         """Launch one ffmpeg child in a fresh directory. The caller holds the lock."""
         session_id = secrets.token_urlsafe(24)
@@ -756,7 +759,7 @@ class LocalPlaybackSessions:
             session_id, user_id, item_id, decision.mode, directory, process, start, start,
             device=device, play_session_id=play_session_id, kind=kind, key=key, bandwidth=bandwidth,
             hw=hw, info=info, plan=plan, run=run, respawn=launch if plan else None,
-            resource_admission=resource_admission,
+            resource_admission=resource_admission, prune_history=prune_history,
         )
         self._sessions[session_id] = session
         return session
@@ -924,8 +927,12 @@ class LocalPlaybackSessions:
             try:
                 self._throttle(session)
                 plan = session.plan
-                if plan is None or not 0 <= session.max_requested < len(plan.starts):
-                    continue  # growing web playlists still advertise their entire history
+                if plan is None:
+                    if session.prune_history:  # its player restarts the conversion at a segment pruned from the playlist
+                        self._prune_web_history(session)
+                    continue  # other growing web playlists still advertise their entire history
+                if not 0 <= session.max_requested < len(plan.starts):
+                    continue
                 cutoff = plan.starts[session.max_requested] - RETAIN_BEHIND_SECONDS
                 for path in session.directory.glob("*seg*.m4s"):
                     match = BUFFER_SEGMENT.fullmatch(path.name)
@@ -937,6 +944,15 @@ class LocalPlaybackSessions:
                             path.unlink()
             finally:
                 session.seek_lock.release()
+
+    @staticmethod
+    def _prune_web_history(session: PlaybackSession) -> None:
+        """Keep RETAIN_BEHIND_SECONDS of a growing playlist behind the player; its segments last at least SEGMENT_SECONDS."""
+        cutoff = session.max_requested - RETAIN_BEHIND_SECONDS // SEGMENT_SECONDS
+        for path in session.directory.glob("*seg*.m4s"):
+            if (match := BUFFER_SEGMENT.fullmatch(path.name)) and int(match[1]) < cutoff:
+                with contextlib.suppress(OSError):
+                    path.unlink()
 
     def stop(self, session_id: str, user_id: str | None = None) -> bool:
         with self._lock:

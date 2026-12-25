@@ -133,6 +133,29 @@ final class LuminaMusicLibraryTests: XCTestCase {
         XCTAssertNil(cold.homeState.content)
     }
 
+    func testMusicHomeKeepsItsShelvesDuringARefreshAndAfterCancellingIt() async {
+        let requests = MusicRequests()
+        let library = library()
+        library.configure(session: session())
+        let started = expectation(description: "Second Music Home refresh is in flight")
+        MusicURLProtocol.handler = { transport in
+            requests.append(transport.request)
+            switch requests.getCount {
+            case 1: transport.respond(["enabled": true])
+            case 2: transport.respond(["layout": ["order": ["playlists"], "hidden": []],
+                                       "recent": [], "playlists": [playlistJSON()], "mixes": []])
+            default: started.fulfill()
+            }
+        }
+        await library.refreshHome()
+        let refresh = Task { await library.refreshHome() }
+        await fulfillment(of: [started], timeout: 2)
+        XCTAssertEqual(library.homeState.content?.playlists.count, 1, "A refresh must not take loaded shelves off the screen")
+        refresh.cancel()
+        await refresh.value
+        XCTAssertEqual(library.homeState.content?.playlists.count, 1, "A cancelled refresh must keep the loaded shelves")
+    }
+
     func testCollectionFileQualityUsesOneNativeReadAndSeparatesMixedAndUnknownFacts() async throws {
         let requests = MusicRequests()
         let library = library()

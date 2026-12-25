@@ -243,8 +243,8 @@ struct TVVideoView: View {
     private var restorableItemID: String? {
         guard let itemID = pendingRestoredItemID else { return nil }
         guard isSelectionGone else { return displayedItems.isEmpty ? nil : itemID }
-        // The title may be on a page that has not loaded yet, unless its position has.
-        guard browse.focusedIndex < displayedItems.count || !store.hasMore else { return nil }
+        // The title may be on a page that has not loaded yet.
+        guard !store.hasMore else { return nil }
         return displayedItems[min(browse.focusedIndex, displayedItems.count - 1)].id
     }
 

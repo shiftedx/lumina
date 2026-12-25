@@ -145,7 +145,11 @@ public struct PlaybackRefresh: Equatable, Sendable {
 
     private var loadedLibraryQuery: LibraryQuery? {
         didSet {
-            if var query = loadedLibraryQuery { query.preloadCatalog = false; wallQuery = query }
+            if var query = loadedLibraryQuery {
+                query.preloadCatalog = false
+                wallQuery = query
+                wallIsOutOfDate = false
+            }
         }
     }
     /// The query the wall's titles came from. It outlives `loadedLibraryQuery`, which an outage clears.
@@ -170,6 +174,9 @@ public struct PlaybackRefresh: Equatable, Sendable {
     private var libraryAlphabetTask: Task<Void, Never>?
     private var catalogTask: Task<Void, Never>?
     private var catalogBackgrounded = false
+    @ObservationIgnored private var backgroundedAt: Date?
+    /// Set after a long absence. The wall stays on screen, but its next load asks the server.
+    @ObservationIgnored private var wallIsOutOfDate = false
     private var catalogEnabled = false
     private var isConnectivityRefreshInFlight = false
     @ObservationIgnored private var serverCheck: Task<Void, Never>?
@@ -551,12 +558,12 @@ public struct PlaybackRefresh: Equatable, Sendable {
             await loading.value
             return
         }
-        if !forceRefresh, !isOffline, loadedLibraryQuery == query {
+        if !forceRefresh, !isOffline, !wallIsOutOfDate, loadedLibraryQuery == query {
             errorMessage = nil
             startCatalogPreload()
             return
         }
-        if !isOffline { retainLibrarySnapshot() }
+        if !isOffline, !wallIsOutOfDate { retainLibrarySnapshot() }
         // If this refresh fails, the next visit must ask the server again rather than restore the old copy.
         if forceRefresh { librarySnapshots.removeAll { $0.query == query } }
         if !forceRefresh, !isOffline,
@@ -825,14 +832,22 @@ public struct PlaybackRefresh: Equatable, Sendable {
                 }
                 return
             }
-            let page = try await client.items(origin: active.serverURL, token: active.accessToken, deviceID: active.deviceID, search: search, start: 0, types: kind.itemTypes, sort: sort, parentID: videoParentID, sourceProvider: videoSourceProvider, luminaCategory: videoLuminaCategory, filters: filters, catalog: catalogEnabled)
+            // An out-of-date wall is replaced as far as it had loaded, so the title the viewer left is still on it.
+            let shown = wallIsOutOfDate && wallQuery == LibraryQuery(search: search, kind: kind, sort: sort, filters: filters) ? nextIndex : 0
+            var titles = [MediaItem]()
+            var page: ItemPage
+            repeat {
+                page = try await client.items(origin: active.serverURL, token: active.accessToken, deviceID: active.deviceID, search: search, start: titles.count, types: kind.itemTypes, sort: sort, parentID: videoParentID, sourceProvider: videoSourceProvider, luminaCategory: videoLuminaCategory, filters: filters, catalog: catalogEnabled, limit: shown - titles.count + 50)
+                guard !Task.isCancelled, generation == libraryGeneration, isCurrent(active) else { return }
+                titles += page.items
+            } while !page.items.isEmpty && titles.count < min(shown, page.total)
             let household = await householdTask
             guard !Task.isCancelled, generation == libraryGeneration, isCurrent(active) else { return }
-            items = page.items.filter { ($0.isPlayable || $0.isCollection) && !$0.isAudio }
+            items = titles.filter { ($0.isPlayable || $0.isCollection) && !$0.isAudio }
             householdCollections = household.items
             householdCollectionsError = household.errorMessage
             loadedLibraryQuery = LibraryQuery(search: search, kind: kind, sort: sort, filters: filters, preloadCatalog: catalogEnabled)
-            nextIndex = (page.startIndex ?? 0) + page.items.count
+            nextIndex = titles.count
             hasMore = !page.items.isEmpty && nextIndex < page.total
             if supportsLibraryAlphabet {
                 let types = kind.itemTypes
@@ -935,10 +950,20 @@ public struct PlaybackRefresh: Equatable, Sendable {
     }
 
     /// Catalog work belongs to the query, survives pushing a detail, and stops at suspension.
-    public func setCatalogBackgrounded(_ backgrounded: Bool) {
+    /// Ten minutes away puts every wall out of date, so titles added meanwhile appear without a manual refresh.
+    public func setCatalogBackgrounded(_ backgrounded: Bool, now: Date = .now) {
         catalogBackgrounded = backgrounded
-        if backgrounded { cancelCatalogPreload() }
-        else { startCatalogPreload() }
+        if backgrounded {
+            backgroundedAt = backgroundedAt ?? now
+            cancelCatalogPreload()
+        } else {
+            if let backgroundedAt, now.timeIntervalSince(backgroundedAt) >= 10 * 60 {
+                wallIsOutOfDate = true
+                forgetOtherWalls()
+            }
+            backgroundedAt = nil
+            startCatalogPreload()
+        }
     }
 
     private func startCatalogPreload() {

@@ -1005,6 +1005,38 @@ extension LuminaCoreTests {
         XCTAssertNil(store.errorMessage, "The error must leave once the page arrives.")
     }
 
+    func testWallsLoadAgainAfterALongAbsenceWithoutLosingThePlace() async throws {
+        let wall = PlayedWall(titles: (0..<8).map { ("movie-\($0)", "Movie") })
+        let store = try await storeShowing(wall)
+        await store.loadLibrary(kind: .movies)
+        await store.loadLibrary()
+        await store.loadMore()
+        let titles = ["movie-0", "movie-1", "movie-2", "movie-3"]
+        let left = Date()
+
+        store.setCatalogBackgrounded(true, now: left)
+        store.setCatalogBackgrounded(false, now: left.addingTimeInterval(60))
+        var wallRequests = wall.starts.count
+        await store.loadLibrary()
+        XCTAssertEqual(wall.starts.count, wallRequests, "A short absence changes nothing.")
+
+        store.setCatalogBackgrounded(true, now: left)
+        store.setCatalogBackgrounded(false, now: left.addingTimeInterval(11 * 60))
+        XCTAssertEqual(store.items.map(\.id), titles)
+        XCTAssertEqual(wall.starts.count, wallRequests, "The wall on screen is left alone.")
+
+        await store.loadLibrary()
+        XCTAssertGreaterThan(wall.starts.count, wallRequests)
+        XCTAssertEqual(store.items.map(\.id), titles, "Titles from later pages stay, so focus can return to them.")
+        XCTAssertTrue(store.hasMore)
+
+        wallRequests = wall.starts.count
+        await store.loadLibrary(kind: .movies)
+        XCTAssertEqual(wall.starts.count, wallRequests + 1, "Another wall's old copy must not come back.")
+        await store.loadLibrary()
+        XCTAssertEqual(wall.starts.count, wallRequests + 1, "A wall loaded since the return is kept again.")
+    }
+
     func testAWallThatFailedToLoadIsAskedForAgain() async throws {
         let wall = PlayedWall(titles: [("movie-0", "Movie")])
         let store = try await storeShowing(wall)

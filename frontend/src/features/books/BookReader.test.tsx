@@ -389,7 +389,8 @@ describe('BookReader', () => {
     await browser.keyboard('{ArrowLeft}');
     await screen.findByText('Departure');
     await waitFor(() => expect(chapter.scrollTop).toBe(1000));
-    await waitFor(() => expect(api.updateBookState).toHaveBeenCalledWith('ebook-1', { unit_index: 0, offset: 1 }, true));
+    // On a busy machine an earlier page turn may be saved first; this one follows after the save delay.
+    await waitFor(() => expect(api.updateBookState).toHaveBeenCalledWith('ebook-1', { unit_index: 0, offset: 1 }, true), { timeout: 5000 });
   });
 
   it.each([

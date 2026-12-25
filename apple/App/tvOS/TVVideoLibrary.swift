@@ -15,6 +15,7 @@ struct TVVideoView: View {
     @State private var pendingRestoredItemID: String?
     @State private var submittedSearch: String?
     @State private var hasLoadedCategory = false
+    @State private var openedFromWall = false
     @FocusState private var focusedItemID: String?
 
     @State private var alphabetLetter: String?
@@ -179,9 +180,17 @@ struct TVVideoView: View {
             if gone, focusedItemID != nil { focusVisibleGridItem() }
         }
         .onChange(of: isAtNavigationRoot) { _, isRoot in
-            if isRoot, isSelectionGone { focusVisibleGridItem() }
+            if !isRoot { openedFromWall = focusedItemID != nil }
         }
         .onChange(of: requestKey) { _, _ in browse.focusedIndex = 0 }
+        // Once a page has closed, tvOS gives focus back to the card it remembers, even one that has left the wall.
+        // Nothing is highlighted then, and focus set before that moment is lost, so wait for that one update.
+        .onReceive(NotificationCenter.default.publisher(for: UIFocusSystem.didUpdateNotification)) { note in
+            let context = note.userInfo?[UIFocusSystem.focusUpdateContextUserInfoKey] as? UIFocusUpdateContext
+            guard openedFromWall, isAtNavigationRoot, context?.nextFocusedItem != nil else { return }
+            openedFromWall = false
+            if isSelectionGone { focusVisibleGridItem() }
+        }
         .task(id: "\(displayedItems.first?.id ?? "")-\(artworkWindow)-\(displayedItems.count)-\(movingForward)", priority: .utility) {
             // Advance lookahead in small batches instead of rebuilding the queue for every focused or visible card.
             let items = displayedItems

@@ -176,10 +176,9 @@ struct TVDetailView: View {
                 return
             } catch {
                 guard !Task.isCancelled, playbackPreparationID == preparationID else { return }
-                playbackError = store.isOffline ? tvUnreachablePlaybackMessage
-                    : forceTranscode
-                        ? "Compatibility conversion could not start. Check the server and try again."
-                        : "Playback could not start. Try Convert for compatibility."
+                playbackError = tvPlaybackFailureMessage(error, store: store, otherwise: forceTranscode
+                    ? "Compatibility conversion could not start. Check the server and try again."
+                    : "Playback could not start. Try Convert for compatibility.")
             }
         }
     }
@@ -610,7 +609,7 @@ struct TVVideoCollectionView: View {
             } catch is CancellationError { return }
             catch {
                 guard !Task.isCancelled, playbackPreparationID == preparationID else { return }
-                errorMessage = store.isOffline ? tvUnreachablePlaybackMessage : "Playback could not start. Try Convert for compatibility."
+                errorMessage = tvPlaybackFailureMessage(error, store: store, otherwise: "Playback could not start. Try Convert for compatibility.")
             }
         }
     }

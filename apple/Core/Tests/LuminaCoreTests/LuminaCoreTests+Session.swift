@@ -277,6 +277,47 @@ extension LuminaCoreTests {
         XCTAssertEqual(store.items.map(\.id), ["movie-1"])
     }
 
+    func testFailedPlaybackPreparationAsksTheServerWhetherItIsStillThere() async throws {
+        let paths = PathCounter()
+        let serverIsDown = Flag()
+        MockURLProtocol.handler = { request in
+            let path = request.url!.path
+            _ = paths.next(path)
+            if path == "/Users/user-1/Items/movie-1" { throw URLError(.timedOut) }
+            if serverIsDown.isSet { throw URLError(.cannotConnectToHost) }
+            switch path {
+            case "/Users/Me": return coreResponse(request, json: ["Id": "user-1", "Name": "member"])
+            case "/Items": return coreResponse(request, json: page(items: [movie()]))
+            case "/UserItems/Resume", "/Shows/NextUp": return coreResponse(request, json: page(items: []))
+            default: return coreResponse(request, status: 404)
+            }
+        }
+        let store = LuminaStore(client: LuminaClient(configuration: mockConfiguration()),
+                                credentials: TestCredentials(session: syntheticKeychainSession()),
+                                connectivity: LuminaConnectivity(status: .online, monitoringEnabled: false))
+        await store.restore()
+        let item = try XCTUnwrap(store.items.first)
+        func prepare() async {
+            do {
+                _ = try await store.preparePlayback(for: item)
+                XCTFail("Preparation must fail.")
+            } catch {
+                XCTAssertTrue(error is URLError, "The page needs the original error, not \(error).")
+            }
+        }
+
+        // One slow request: the server answers the check, so nothing changes.
+        await prepare()
+        try await waitUntil { paths.count(for: "/Users/Me") == 2 }
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertFalse(store.isOffline)
+        XCTAssertNil(store.errorMessage)
+
+        serverIsDown.isSet = true
+        await prepare()
+        try await waitUntil { store.isOffline }
+    }
+
     func testUnreachableServerIsRetriedUntilItAnswersOrTheSessionEnds() async throws {
         let paths = PathCounter()
         let serverIsDown = Flag(true)

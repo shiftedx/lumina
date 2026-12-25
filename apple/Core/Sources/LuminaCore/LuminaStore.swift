@@ -360,7 +360,7 @@ public enum NavigationLoadState: Equatable, Sendable {
     }
 
     /// Asks the server once whether a failed request was an outage. The library stays put if it answers.
-    private func checkServer(for active: LuminaSession) {
+    func checkServer(for active: LuminaSession) {
         guard serverCheck == nil else { return }
         serverCheck = Task { [weak self, client] in
             var failure: Error?
@@ -1433,7 +1433,7 @@ public enum NavigationLoadState: Equatable, Sendable {
         return failure == .http(401) || failure == .http(403)
     }
 
-    static func isConnectionFailure(_ error: Error) -> Bool {
+    public static func isConnectionFailure(_ error: Error) -> Bool {
         let nsError = error as NSError
         guard nsError.domain == NSURLErrorDomain else { return false }
         switch URLError.Code(rawValue: nsError.code) {

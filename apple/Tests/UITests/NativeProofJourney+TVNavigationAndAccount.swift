@@ -1347,6 +1347,40 @@ extension NativeProofJourney {
         XCUIRemote.shared.press(.menu)
         XCTAssertTrue(disappears(synopsisSheet, timeout: 10))
 
+        // The menu names what a mark changes, the cards follow, and the focus stays on the menu.
+        let actions = element("titleActionsMenu")
+        func choose(_ identifier: String, _ label: String) throws {
+            try activate(actions)
+            let action = element(identifier)
+            XCTAssertTrue(waitUntil(timeout: 10) { action.exists && action.label == label }, "The menu must offer \(label).")
+            try activate(action)
+        }
+        func answer(_ question: String, _ button: String) throws {
+            let alert = application!.alerts[question]
+            try waitForExistence(alert, timeout: 10, named: question)
+            XCTAssertTrue(alert.staticTexts["This clears your place in any episode you've started."].exists)
+            try activate(alert.buttons[button].firstMatch)
+            XCTAssertTrue(disappears(alert, timeout: 10))
+        }
+        func expectCards(_ first: String, _ second: String, after step: String) {
+            XCTAssertTrue(waitUntil(timeout: 15) {
+                self.accessibilityText(firstEpisode).contains(", \(first)") && self.accessibilityText(secondEpisode).contains(", \(second)")
+            }, "After \(step) the cards must read \(first) and \(second).")
+            XCTAssertTrue(waitUntil(timeout: 5) { self.focusedElement()?.label == actions.label }, "\(step) must leave the focus on the menu.")
+            XCTAssertTrue(accessibilityText(heroTitle).contains(fixture.episodeTitle), "\(step) must keep the selected episode.")
+        }
+        try choose("videoWatchedButton", "Mark episode watched")
+        expectCards("Watched", "Unwatched", after: "marking the episode")
+        try choose("collectionWatchedButton", "Mark show watched")
+        try answer("Mark every episode watched?", "Cancel")
+        expectCards("Watched", "Unwatched", after: "Cancel")
+        try choose("collectionWatchedButton", "Mark show watched")
+        try answer("Mark every episode watched?", "Mark watched")
+        expectCards("Watched", "Watched", after: "marking the show")
+        try choose("collectionWatchedButton", "Mark show unwatched")
+        try answer("Mark every episode unwatched?", "Mark unwatched")
+        expectCards("Unwatched", "Unwatched", after: "marking the show unwatched")
+
         XCTAssertTrue(focus(secondEpisode, timeout: 20), "The second episode card must be remote-focusable.")
         XCTAssertTrue(waitUntil(timeout: 10) {
             self.accessibilityText(self.element("collectionEpisodeTitle")).contains(fixture.secondEpisodeTitle)

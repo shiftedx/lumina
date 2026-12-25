@@ -388,9 +388,10 @@ struct TVVideoCollectionView: View {
             TVWatchlistButton(item: currentItem, store: store)
                 .focused($focusedAction, equals: .watchlist)
             TVDetailOverflowActions(
-                item: currentItem, store: store,
+                item: currentItem, episode: selectedEpisode, store: store,
                 isLoading: isLoading || isPreparingPlayback,
                 onUpdated: { refreshedItem = $0 },
+                onMarked: { await showMarked() },
                 onCompatibilityPlayback: { preparePlayback(forceTranscode: true) }
             )
             .focused($focusedAction, equals: .more)
@@ -525,7 +526,6 @@ struct TVVideoCollectionView: View {
     private func load() async {
         isLoading = episodes.isEmpty
         errorMessage = nil
-        episodeDetails.removeAll()
         seasonEpisodes.removeAll()
         defer { isLoading = false }
         do {
@@ -540,9 +540,15 @@ struct TVVideoCollectionView: View {
             let initialSeason = seasons.first { $0.id == selectedSeasonID }
                 ?? seasons.first { $0.id == preferred?.seasonID } ?? seasons.first
             if let initialSeason {
-                (selectedSeasonID, episodes) = (initialSeason.id, try await store.loadChildren(of: initialSeason, useCache: true))
-                seasonEpisodes[initialSeason.id] = episodes
+                let shownSeasonID = selectedSeasonID
+                let shown = try await store.loadChildren(of: initialSeason, useCache: true)
                 guard !Task.isCancelled else { return }
+                episodeDetails.removeAll()
+                detailRevision += 1
+                // After a mark the page stays in use while it reloads. A season picked meanwhile is already fresh.
+                guard selectedSeasonID == shownSeasonID else { return }
+                (selectedSeasonID, episodes) = (initialSeason.id, shown)
+                seasonEpisodes[initialSeason.id] = shown
                 // When no Home continuation is cached, walk only as far as the first
                 // season with an unwatched episode rather than loading every season.
                 if preferred == nil && selectedEpisodeID == nil && episodes.allSatisfy({ $0.userData?.played == true }) {
@@ -560,13 +566,21 @@ struct TVVideoCollectionView: View {
                 selectedEpisodeID = episodes.first { $0.id == selectedEpisodeID }?.id
                     ?? episodes.first { $0.id == preferred?.id }?.id ?? preferredEpisode(in: episodes)?.id
             }
-            detailRevision += 1
             isLoading = false
             let related = try? await store.relatedItems(for: loaded, useCache: true)
             guard !Task.isCancelled else { return }
             relatedItems = related?.filter { $0.id != loaded.id } ?? []
         } catch is CancellationError { return }
         catch { errorMessage = "Episodes could not load. Check your connection and try again." }
+    }
+
+    /// Shows a saved mark on the cards, the Play button and the menu. The selection and the focus stay where they are.
+    private func showMarked() async {
+        // A season still on its way may carry the state from before the mark.
+        await seasonTask?.value
+        seasonEpisodes.removeAll()
+        // Without episodes there is nothing more to show, and loading them would disable the menu that has the focus.
+        if !episodes.isEmpty { await load() }
     }
 
     private func selectSeason(_ season: MediaItem) {
@@ -893,27 +907,40 @@ private struct TVWatchlistButton: View {
 @MainActor
 private struct TVDetailOverflowActions: View {
     let item: MediaItem
+    /// The episode selected on a show or season page.
+    var episode: MediaItem?
     let store: LuminaStore
     let isLoading: Bool
     let onUpdated: (MediaItem) -> Void
+    var onMarked: () async -> Void = {}
     let onCompatibilityPlayback: () -> Void
 
-    @State private var isSaving = false
+    @State private var lastUpdate: Task<Void, Never>?
+    @State private var confirmsCollection = false
+    /// Fixed when the question opens, so its text cannot change while it is on screen.
+    @State private var marksCollectionWatched = true
     @FocusState private var isFocused: Bool
     @State private var errorMessage: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             Menu {
-                Button {
-                    update(played: item.userData?.played != true)
-                } label: {
-                    Label(item.userData?.played == true ? "Mark unwatched" : "Mark watched", glyph: .check)
+                if let title = item.isCollection ? episode : item {
+                    watchedButton(title, scope: item.isCollection ? "episode " : "") {
+                        update(title, played: title.userData?.played != true)
+                    }
+                    .accessibilityIdentifier("videoWatchedButton")
                 }
-                .accessibilityIdentifier("videoWatchedButton")
+                if item.isCollection {
+                    watchedButton(item, scope: item.type == "Season" ? "season " : "show ") {
+                        marksCollectionWatched = item.userData?.played != true
+                        confirmsCollection = true
+                    }
+                    .accessibilityIdentifier("collectionWatchedButton")
+                }
 
                 Button {
-                    update(favorite: item.userData?.isFavorite != true)
+                    update(item, favorite: item.userData?.isFavorite != true)
                 } label: {
                     Label(item.userData?.isFavorite == true ? "Remove favorite" : "Add favorite",
                           glyph: .favorite,
@@ -938,7 +965,8 @@ private struct TVDetailOverflowActions: View {
             .tint(.white)
             .focused($isFocused)
             .controlSize(.large)
-            .disabled(isLoading || isSaving)
+            // Not disabled while saving: that drops the focus, and Back with nothing focused leaves the app.
+            .disabled(isLoading)
             .accessibilityIdentifier("titleActionsMenu")
             .accessibilityHint("Mark watched, change favorite, or convert for compatibility")
 
@@ -949,16 +977,40 @@ private struct TVDetailOverflowActions: View {
                     .accessibilityIdentifier("videoStateError")
             }
         }
+        .alert(marksCollectionWatched ? "Mark every episode watched?" : "Mark every episode unwatched?",
+               isPresented: $confirmsCollection) {
+            Button(marksCollectionWatched ? "Mark watched" : "Mark unwatched") {
+                update(item, played: marksCollectionWatched)
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("This clears your place in any episode you've started.")
+        }
+        // The library's white tint makes the focused button unreadable.
+        .tint(nil)
+        .onChange(of: confirmsCollection) { _, asking in
+            // The question opens while the menu is still closing, so tvOS would return the focus to Play.
+            if !asking { isFocused = true }
+        }
     }
 
-    private func update(played: Bool? = nil, favorite: Bool? = nil) {
-        guard !isSaving, !isLoading else { return }
-        isSaving = true
+    private func watchedButton(_ title: MediaItem, scope: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Label("Mark \(scope)\(title.userData?.played == true ? "unwatched" : "watched")", glyph: .check)
+        }
+    }
+
+    private func update(_ title: MediaItem, played: Bool? = nil, favorite: Bool? = nil) {
+        guard !isLoading else { return }
         errorMessage = nil
-        Task {
-            defer { isSaving = false }
+        // The menu stays in use while a change is saved, so the next change waits for it.
+        let previous = lastUpdate
+        lastUpdate = Task {
+            await previous?.value
             do {
-                onUpdated(try await store.updateItemState(item: item, played: played, favorite: favorite))
+                let updated = try await store.updateItemState(item: title, played: played, favorite: favorite)
+                if title.id == item.id { onUpdated(updated) }
+                if played != nil { await onMarked() }
             } catch {
                 errorMessage = (error as? LocalizedError)?.errorDescription ?? "Your activity could not be saved. Check your connection and try again."
             }

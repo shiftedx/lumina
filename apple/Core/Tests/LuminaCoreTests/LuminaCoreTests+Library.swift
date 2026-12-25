@@ -1056,7 +1056,11 @@ extension LuminaCoreTests {
         let beforeSaving = PlayedWall(titles: titles)
         let reloadStarted = expectation(description: "The wall is requested")
         reloadStarted.assertForOverFulfill = false
-        HomeDelayedURLProtocol.handler = { ($0.url?.path == "/Items" ? beforeSaving : wall).respond(to: $0) }
+        HomeDelayedURLProtocol.handler = {
+            guard $0.url?.path == "/Items" else { return wall.respond(to: $0) }
+            wall.watched = ["movie-1"] // Marked watched while the wall was still loading.
+            return beforeSaving.respond(to: $0)
+        }
         HomeDelayedURLProtocol.delay = { $0.url?.path == "/Items" ? 0.3 : 0 }
         HomeDelayedURLProtocol.onStart = { if $0.url?.path == "/Items" { reloadStarted.fulfill() } }
         wall.positions = ["movie-1": 50_000_000]
@@ -1067,6 +1071,7 @@ extension LuminaCoreTests {
         await reload.value
 
         XCTAssertEqual(store.items.map(\.resumeSeconds), [0, 5])
+        XCTAssertEqual(store.items.last?.userData?.played, true, "The title is read after the wall, so a later toggle is kept.")
     }
 
     func testAPageDiscardedForAWatchedTitleIsAskedForAgain() async throws {

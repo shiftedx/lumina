@@ -1090,9 +1090,6 @@ public struct PlaybackRefresh: Equatable, Sendable {
         guard let active = session else { return }
         metadataCache?.clear()
         let seriesID = item.type == "Episode" ? item.seriesID : nil
-        async let played = refetch(item.id, for: active)
-        async let playedSeries = refetch(seriesID, for: active)
-        let (fresh, freshSeries) = await (played, playedSeries)
         // A wall load that began before the progress was saved would bring the old progress back.
         // Waiting for the same load twice would never end: its caller clears `libraryTask` a moment later.
         var wallLoad: Task<Void, Never>?
@@ -1100,6 +1097,9 @@ public struct PlaybackRefresh: Equatable, Sendable {
             wallLoad = libraryTask
             await wallLoad?.value
         }
+        async let played = refetch(item.id, for: active)
+        async let playedSeries = refetch(seriesID, for: active)
+        let (fresh, freshSeries) = await (played, playedSeries)
         guard let fresh, isCurrent(active) else { return }
         replaceCachedItem(fresh)
         if let freshSeries { replaceCachedItem(freshSeries) }

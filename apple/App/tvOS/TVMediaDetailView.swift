@@ -231,8 +231,13 @@ struct TVVideoCollectionView: View {
     @State private var seasonGeneration = UUID()
     @FocusState private var focusedAction: Action?
     @State private var returnEpisodeID: String?
+    /// The selection when the player was opened, moved along by `follow`.
+    @State private var playerEpisodeID: String?
+    /// tvOS gives focus back a moment after the player has gone and drops a move made before that.
+    @State private var movesFocusToSelection = false
+    @State private var railPosition = ScrollPosition()
 
-    private enum Action: Hashable { case play, watchlist, more, episode(String) }
+    private enum Action: Hashable { case play, watchlist, more, season(String), episode(String) }
 
     init(item: MediaItem, store: LuminaStore, onOpen: @escaping (MediaItem) -> Void,
          onPlayback: @escaping (PlaybackRequest) -> Void, initialSeasonID: String? = nil,
@@ -277,8 +282,20 @@ struct TVVideoCollectionView: View {
         .defaultFocus($focusedAction, returnEpisodeID.map(Action.episode) ?? .play)
         .task(id: item.id) { await load() }
         .task(id: "\(selectedEpisodeID ?? "")-\(detailRevision)") { await loadEpisodeDetail() }
+        .onChange(of: store.lastPlayback) { _, playback in
+            if let playback { follow(playback) }
+        }
         .onChange(of: focusedAction) { _, action in
-            if case let .episode(id)? = action { selectedEpisodeID = id }
+            guard let action else { return }
+            if movesFocusToSelection {
+                // Focus came back to the card the player was opened from.
+                movesFocusToSelection = false
+                focusedAction = selectedEpisodeID.map(Action.episode)
+                return
+            }
+            if case let .episode(id) = action { selectedEpisodeID = id }
+            // Once the viewer leaves the card the player was opened from, a late answer must not pull focus back.
+            if playerEpisodeID != nil, action != returnEpisodeID.map(Action.episode) { returnEpisodeID = nil }
         }
         .onDisappear {
             cancelPlaybackPreparation()
@@ -405,6 +422,7 @@ struct TVVideoCollectionView: View {
                                 }
                             }
                             .buttonStyle(TVDetailTextActionStyle(selected: season.id == selectedSeasonID))
+                            .focused($focusedAction, equals: .season(season.id))
                             .accessibilityIdentifier("videoCollectionItem-\(season.id)")
                             .accessibilityAddTraits(season.id == selectedSeasonID ? .isSelected : [])
                         }
@@ -438,6 +456,7 @@ struct TVVideoCollectionView: View {
                         }
                         .padding(.horizontal, 82).padding(.vertical, 16)
                     }
+                    .scrollPosition($railPosition)
                     .frame(height: episodeCardHeight + 32)
                     .scrollClipDisabled()
                     .accessibilityIdentifier("collectionEpisodeRail")
@@ -579,8 +598,40 @@ struct TVVideoCollectionView: View {
         }
     }
 
+    /// Shows the progress the player just saved and selects the episode to watch next.
+    /// A viewer who has picked something else since opening the player keeps their choice.
+    private func follow(_ playback: PlaybackRefresh) {
+        guard playback.seriesID == item.id || episodes.contains(where: { $0.id == playback.itemID }) else { return }
+        seasonEpisodes.removeAll()
+        guard !isLoadingSeason else { return }
+        seasonTask?.cancel()
+        seasonTask = Task {
+            guard var target = try? await store.libraryItem(id: playback.itemID, useCache: true) else { return }
+            if target.userData?.played == true, let next = try? await store.nextEpisode(after: target),
+               seasons.contains(where: { $0.id == next.seasonID }) {
+                target = (try? await store.loadItem(next, useCache: true)) ?? next
+            }
+            guard let season = seasons.first(where: { $0.id == target.seasonID }),
+                  let loaded = try? await store.loadChildren(of: season, useCache: true), !Task.isCancelled else { return }
+            let keepsChoice = selectedEpisodeID != playerEpisodeID
+            guard !keepsChoice || selectedSeasonID == season.id else { return }
+            seasonEpisodes[season.id] = loaded
+            episodes = loaded
+            episodeDetails = [target.id: target]
+            detailRevision += 1
+            guard !keepsChoice else { return }
+            selectedSeasonID = season.id
+            selectedEpisodeID = target.id
+            playerEpisodeID = target.id
+            // A card outside the rail's visible part cannot take focus until the rail has scrolled to it.
+            railPosition.scrollTo(id: target.id)
+            guard returnEpisodeID != nil else { return }
+            returnEpisodeID = target.id
+            if focusedAction == nil { movesFocusToSelection = true } else { focusedAction = .episode(target.id) }
+        }
+    }
+
     private func selectEpisode(_ episode: MediaItem) {
-        returnEpisodeID = episode.id
         selectedEpisodeID = episode.id
         detailRevision += 1
     }
@@ -605,6 +656,8 @@ struct TVVideoCollectionView: View {
             do {
                 let request = try await store.preparePlayback(for: episode, forceTranscode: forceTranscode)
                 guard !Task.isCancelled, playbackPreparationID == preparationID else { return }
+                playerEpisodeID = selectedEpisodeID
+                returnEpisodeID = if case let .episode(id)? = focusedAction { id } else { nil }
                 onPlayback(request)
             } catch is CancellationError { return }
             catch {

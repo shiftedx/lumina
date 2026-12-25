@@ -1029,6 +1029,8 @@ extension NativeProofJourney {
         #endif
         #if os(tvOS)
         XCUIRemote.shared.press(.select)
+        // Letters typed while the keyboard is still opening are lost.
+        try waitForExistence(application!.keyboards.firstMatch, timeout: 10, named: "tvOS keyboard")
         application!.typeText(text)
         XCUIRemote.shared.press(.menu)
         #else

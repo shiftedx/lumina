@@ -290,9 +290,10 @@ extension LuminaStore {
         return episode
     }
 
-    public func reportPlayback(event: PlaybackEvent, request: PlaybackRequest, positionSeconds: Double, isPaused: Bool) async throws {
+    /// Without a position the server ends the session and keeps the saved place.
+    public func reportPlayback(event: PlaybackEvent, request: PlaybackRequest, positionSeconds: Double?, isPaused: Bool) async throws {
         if offline.localURL(for: request.item.id) != nil {
-            offline.recordPlaybackPosition(id: request.item.id, seconds: positionSeconds)
+            if let positionSeconds { offline.recordPlaybackPosition(id: request.item.id, seconds: positionSeconds) }
             // Keep the on-device resume durable first, but still reconcile it
             // with the server whenever the member's server is reachable.
             if isOffline { return }

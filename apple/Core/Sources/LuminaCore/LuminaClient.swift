@@ -647,20 +647,20 @@ final class LuminaClient: @unchecked Sendable {
         try source.mediaStreams.map { try PlaybackStream($0, origin: origin) }
     }
 
-    func report(origin: URL, token: String, deviceID: String, event: PlaybackEvent, request: PlaybackRequest, positionSeconds: Double, isPaused: Bool) async throws {
+    func report(origin: URL, token: String, deviceID: String, event: PlaybackEvent, request: PlaybackRequest, positionSeconds: Double?, isPaused: Bool) async throws {
         let path: String
         switch event {
         case .start: path = "/Sessions/Playing"
         case .progress: path = "/Sessions/Playing/Progress"
         case .stop: path = "/Sessions/Playing/Stopped"
         }
-        let body: [String: Any] = [
+        var body: [String: Any] = [
             "ItemId": request.item.id,
             "MediaSourceId": request.mediaSourceID,
             "PlaySessionId": request.id,
-            "PositionTicks": Int64(max(0, positionSeconds) * tickScale),
             "IsPaused": isPaused,
         ]
+        if let positionSeconds { body["PositionTicks"] = Int64(max(0, positionSeconds) * tickScale) }
         var httpRequest = self.request(origin: origin, path: path, method: "POST", token: token, deviceID: deviceID, body: body)
         httpRequest.timeoutInterval = 5
         _ = try await send(httpRequest)

@@ -213,7 +213,7 @@ extension LuminaCoreTests {
                     "Id": "source-1", "Container": "mkv", "SupportsDirectPlay": false, "SupportsTranscoding": true,
                     "TranscodingUrl": "/Videos/source-1/master.m3u8?ApiKey=test-token",
                 ]]])
-            case "/Sessions/Playing/Progress":
+            case "/Sessions/Playing/Progress", "/Sessions/Playing/Stopped":
                 return coreResponse(request, status: 204)
             default:
                 return coreResponse(request, status: 404)
@@ -223,6 +223,7 @@ extension LuminaCoreTests {
         let info = try await client.playbackInfo(origin: URL(string: "http://127.0.0.1:8765")!, token: "test-token", deviceID: "test-device", item: item, forceTranscode: true)
         let request = try client.playbackRequest(origin: URL(string: "http://127.0.0.1:8765")!, token: "test-token", item: item, result: info)
         try await client.report(origin: URL(string: "http://127.0.0.1:8765")!, token: "test-token", deviceID: "test-device", event: .progress, request: request, positionSeconds: 12.5, isPaused: true)
+        try await client.report(origin: URL(string: "http://127.0.0.1:8765")!, token: "test-token", deviceID: "test-device", event: .stop, request: request, positionSeconds: nil, isPaused: true)
 
         XCTAssertEqual(request.url.host, "127.0.0.1")
         XCTAssertTrue(request.isTranscoding)
@@ -251,6 +252,10 @@ extension LuminaCoreTests {
         ])
         XCTAssertEqual(try body(requests.all[1])["PositionTicks"] as? Int64, 125_000_000)
         XCTAssertEqual(try body(requests.all[1])["IsPaused"] as? Bool, true)
+        XCTAssertEqual(requests.all[2].url?.path, "/Sessions/Playing/Stopped")
+        let stop = try body(requests.all[2])
+        XCTAssertEqual(stop["PlaySessionId"] as? String, request.id)
+        XCTAssertNil(stop["PositionTicks"], "A video that never started has no position to save.")
     }
 
     func testTimedOutProgressReportThrowsWithoutTakingTheAppOffline() async throws {

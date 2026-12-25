@@ -607,6 +607,9 @@ final class NativeConnectionFormCenteringTests: NativeProofJourney {
 final class NativePlaybackResumeChoiceTests: NativeProofJourney {
     func testMovieResumeStartOverAndCancel() async throws { try await journeyPlaybackResumeChoice(episode: false) }
     func testEpisodeResumeStartOverAndCancel() async throws { try await journeyPlaybackResumeChoice(episode: true) }
+    #if os(tvOS)
+    func testClosingBeforeTheVideoIsReadyKeepsTheSavedPlace() async throws { try await journeyCloseBeforeVideoIsReady() }
+    #endif
 }
 @MainActor
 final class NativeVideoSettingsTests: NativeProofJourney { func testNativeVideoDoesNotKeepDuplicateControlsOverPlayback() async throws { try await journeyNativeVideoDoesNotKeepDuplicateControlsOverPlayback() } }

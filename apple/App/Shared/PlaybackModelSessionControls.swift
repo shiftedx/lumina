@@ -572,10 +572,11 @@ extension PlaybackModel {
     func enqueue(_ event: PlaybackEvent, paused: Bool,
                          for requestOverride: PlaybackRequest? = nil, position: Double? = nil) {
         traceContinuity("report-enqueue=\(event)")
-        recordPlaybackDiagnostic(.reportQueued, requestedPosition: position ?? elapsedSeconds,
-                                 nativeReason: diagnosticReportCode(event), includeNegotiation: event == .start)
         let reportedRequest = requestOverride ?? request
-        let reportedPosition = position ?? elapsedSeconds
+        // A video that never became ready has no position of its own. Sending one would overwrite the saved place.
+        let reportedPosition = position ?? (didSeek || reportedRequest.item.isAudio ? elapsedSeconds : nil)
+        recordPlaybackDiagnostic(.reportQueued, requestedPosition: reportedPosition,
+                                 nativeReason: diagnosticReportCode(event), includeNegotiation: event == .start)
         if requestOverride == nil { lastReport = elapsedSeconds }
         // Keep one pending progress snapshot. Stop follows the in-flight request,
         // so an old progress response cannot overwrite the final saved position.

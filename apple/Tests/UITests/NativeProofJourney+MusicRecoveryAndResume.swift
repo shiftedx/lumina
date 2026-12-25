@@ -606,6 +606,38 @@ extension NativeProofJourney {
     }
     #endif
 
+    #if os(tvOS)
+    /// The slow playback-info service keeps the player from becoming ready while it recovers from the format failure.
+    func journeyCloseBeforeVideoIsReady() async throws {
+        var completed = false
+        defer { captureScreenshot(succeeded: completed) }
+        let fixture = try loadFixture()
+        let origin = try localOrigin(from: fixture.serverURL)
+        let session = makeTestAPISession(origin: origin)
+        defer { session.invalidateAndCancel() }
+        let api = ProofAPI(origin: origin, session: session)
+        let identity = try await api.authenticate(username: fixture.username, password: fixture.password)
+        try await api.seedProgress(identity: identity, itemID: fixture.convertedItemID, seconds: 24)
+        try launchAndResetSession(extraLaunchArguments: ["--ui-testing-client-demux-format-failure"])
+        try signIn(using: fixture, waitsForAccount: false)
+        try openLibraryItem(id: fixture.convertedItemID)
+        try activate(element("playButton"))
+        let choice = element("resumePlaybackChoice")
+        try waitForExistence(choice, timeout: 35, named: "Resume / Start Over choice")
+        try activate(choice.buttons["Start Over"])
+        try waitForExistence(element("playbackScreen"), timeout: 35, named: "player that is not ready yet")
+        // AVKit takes the first presses to hide the skip button and its controls.
+        for _ in 0..<4 where element("playbackScreen").exists { XCUIRemote.shared.press(.menu) }
+        guard disappears(element("playbackScreen"), timeout: 8) else { throw ProofFailure.ui("Back must close a player that is not ready.") }
+        for _ in 0..<12 {
+            let saved = try await api.playbackSeconds(identity: identity, itemID: fixture.convertedItemID)
+            guard saved == 24 else { throw ProofFailure.ui("Closing a video that never started must keep the saved place, not save \(saved).") }
+            try await Task.sleep(for: .milliseconds(500))
+        }
+        completed = true
+    }
+    #endif
+
     func journeyPlaybackResumeChoice(episode: Bool) async throws {
         var completed = false
         defer { captureScreenshot(succeeded: completed) }

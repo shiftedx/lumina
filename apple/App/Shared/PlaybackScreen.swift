@@ -778,7 +778,7 @@ final class PlaybackModel {
     var subtitlesExplicitlyOff = false
     var isCommittingVideoStream = false
     var reportQueue: Task<Void, Never>?
-    var pendingReports: [(event: PlaybackEvent, request: PlaybackRequest, seconds: Double, paused: Bool)] = []
+    var pendingReports: [(event: PlaybackEvent, request: PlaybackRequest, seconds: Double?, paused: Bool)] = []
     var didSeek = false
     var compatibilityRetryRequestID: String?
     var videoAdvancedRequestID: String?
@@ -1046,7 +1046,7 @@ final class PlaybackModel {
         var adoptedSessionID: String?
         defer {
             for candidate in pendingSessions.values where candidate.id != failed.id && candidate.id != adoptedSessionID {
-                enqueue(.stop, paused: true, for: candidate, position: failed.startPositionSeconds)
+                enqueue(.stop, paused: true, for: candidate)
             }
         }
         while true {
@@ -1066,7 +1066,7 @@ final class PlaybackModel {
                     // but release a failed candidate before opening another encode.
                     if let superseded = pendingSessions.removeValue(forKey: recoveryRequest.id),
                        superseded.id != failed.id {
-                        enqueue(.stop, paused: true, for: superseded, position: failed.startPositionSeconds)
+                        enqueue(.stop, paused: true, for: superseded)
                     }
                     next = try await store.prepareCompatiblePlayback(after: recoveryRequest, error: recoveryError)
                 }

@@ -116,7 +116,6 @@ public struct TVRootView: View {
         .nativeVideoResumeChoice(request: $playbackRequest, store: store, onReady: { presentedPlaybackRequest = $0 })
         .fullScreenCover(item: $presentedPlaybackRequest, onDismiss: {
             playbackRequest = nil
-            Task { await store.refresh() }
         }) { request in
             PlaybackScreen(request: request, store: store, onReturnHome: {
                 path.removeAll()

@@ -865,4 +865,154 @@ extension LuminaCoreTests {
         HomeDelayedURLProtocol.onStart = nil
     }
 
+    func testPlaybackRefreshKeepsEveryPageOfTheWallAndTheOtherWalls() async throws {
+        let wall = PlayedWall(titles: [("movie-0", "Movie"), ("movie-1", "Movie"), ("series-1", "Series"), ("episode-1", "Episode"), ("movie-2", "Movie")])
+        let store = try await storeShowing(wall)
+        await store.loadLibrary(kind: .movies)
+        await store.loadMore()
+        await store.loadLibrary()
+        await store.loadMore()
+        let titles = ["movie-0", "movie-1", "series-1", "episode-1"]
+        XCTAssertEqual(store.items.map(\.id), titles)
+        let wallRequests = wall.starts.count
+
+        wall.positions = ["episode-1": 50_000_000, "series-1": 10_000_000]
+        await store.refreshAfterPlayback(of: store.items[3])
+
+        XCTAssertEqual(store.items.map(\.id), titles)
+        XCTAssertEqual(store.items.map(\.resumeSeconds), [0, 0, 1, 5], "The episode and its series show the new progress in place.")
+        XCTAssertEqual(store.resumeItems.map(\.id), ["episode-1"])
+        XCTAssertEqual(store.lastPlayback, PlaybackRefresh(itemID: "episode-1", seriesID: "series-1", revision: 1))
+        await store.loadLibrary(kind: .movies)
+        XCTAssertEqual(store.items.map(\.resumeSeconds), [0, 0, 1, 5], "The other wall keeps its pages and shows the same progress.")
+        await store.loadLibrary()
+        XCTAssertEqual(wall.starts.count, wallRequests, "Playing something must not request a wall again.")
+        await store.loadMore()
+        XCTAssertEqual(store.items.map(\.id), titles + ["movie-2"])
+        XCTAssertEqual(wall.starts.last, 4)
+    }
+
+    func testWatchedTitleLeavesUnwatchedWallsWithoutSkippingTheNextPage() async throws {
+        let wall = PlayedWall(titles: (0..<6).map { ("movie-\($0)", "Movie") })
+        let store = try await storeShowing(wall)
+        let unwatched = VideoFilters(unwatchedOnly: true)
+        await store.loadLibrary(kind: .movies, filters: unwatched)
+        await store.loadLibrary(kind: .movies)
+        await store.loadLibrary(filters: unwatched)
+        await store.loadMore()
+        try await waitUntil { !store.libraryAlphabet.isEmpty }
+
+        wall.watched = ["movie-1"]
+        await store.refreshAfterPlayback(of: store.items[1])
+
+        XCTAssertEqual(store.items.map(\.id), ["movie-0", "movie-2", "movie-3"])
+        XCTAssertEqual(store.libraryAlphabet.map(\.index), [0, 3], "Later letters start one title earlier.")
+        await store.loadMore()
+        XCTAssertEqual(store.items.map(\.id), ["movie-0", "movie-2", "movie-3", "movie-4", "movie-5"])
+        await store.loadLibrary(kind: .movies)
+        XCTAssertEqual(store.items.map(\.id), ["movie-0", "movie-1"], "Each wall follows its own filters.")
+        XCTAssertEqual(store.items.last?.userData?.played, true)
+        await store.loadLibrary(kind: .movies, filters: unwatched)
+        XCTAssertEqual(store.items.map(\.id), ["movie-0"])
+        await store.loadMore()
+        XCTAssertEqual(store.items.map(\.id), ["movie-0", "movie-2", "movie-3"])
+    }
+
+    func testTitleWatchedWhileACatalogPageLoadsIsNeitherSkippedNorRepeated() async throws {
+        let wall = PlayedWall(titles: (0..<6).map { ("movie-\($0)", "Movie") })
+        let store = try await storeShowing(wall, configuration: homeConfiguration())
+        let pageStarted = expectation(description: "The second page is requested")
+        pageStarted.assertForOverFulfill = false
+        HomeDelayedURLProtocol.delay = { $0.url?.query?.contains("StartIndex=2") == true ? 0.3 : 0 }
+        HomeDelayedURLProtocol.onStart = { if $0.url?.query?.contains("StartIndex=2") == true { pageStarted.fulfill() } }
+        await store.loadLibrary(filters: VideoFilters(unwatchedOnly: true), preloadCatalog: true)
+        await fulfillment(of: [pageStarted], timeout: 2)
+
+        wall.watched = ["movie-1"]
+        await store.refreshAfterPlayback(of: store.items[1])
+        XCTAssertEqual(store.items.map(\.id), ["movie-0"])
+        await store.loadMore()
+
+        XCTAssertEqual(store.items.map(\.id), ["movie-0", "movie-2", "movie-3", "movie-4", "movie-5"])
+        XCTAssertFalse(store.hasMore)
+    }
+
+    func testPlaybackRefreshOfATrackReloadsNoVideoListAndAFailureChangesNothing() async throws {
+        let wall = PlayedWall(titles: [("movie-0", "Movie"), ("track-1", "Audio")])
+        let store = try await storeShowing(wall)
+        await store.loadAudio(kind: .tracks)
+        let track = try XCTUnwrap(store.audioItems.first)
+        let movie = try XCTUnwrap(store.items.first)
+        let listRequests = wall.listRequests
+
+        wall.positions = ["track-1": 20_000_000, "movie-0": 30_000_000]
+        await store.refreshAfterPlayback(of: track)
+        XCTAssertEqual(store.audioItems.map(\.resumeSeconds), [2])
+        XCTAssertEqual(wall.listRequests, listRequests)
+        XCTAssertEqual(store.lastPlayback?.itemID, "track-1")
+
+        wall.itemStatus = 500
+        await store.refreshAfterPlayback(of: movie)
+        XCTAssertEqual(store.items, [movie])
+        XCTAssertEqual(wall.listRequests, listRequests)
+        XCTAssertNil(store.errorMessage)
+        XCTAssertFalse(store.isOffline)
+        XCTAssertEqual(store.lastPlayback?.revision, 1)
+    }
+
+    /// A server whose wall comes in pages of two and whose Unwatched list shortens as titles are watched.
+    private final class PlayedWall: @unchecked Sendable {
+        let titles: [(id: String, type: String)]
+        var positions = [String: Int]()
+        var watched = Set<String>()
+        var itemStatus = 200
+        private(set) var starts = [Int]()
+        private(set) var listRequests = 0
+        private let lock = NSLock()
+
+        init(titles: [(id: String, type: String)]) { self.titles = titles }
+
+        func respond(to request: URLRequest) -> (HTTPURLResponse, Data) {
+            lock.withLock {
+                let path = request.url!.path
+                let query = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?.queryItems ?? []
+                func value(_ name: String) -> String? { query.first { $0.name == name }?.value }
+                if path.hasPrefix("/Users/user-1/Items/") {
+                    return coreResponse(request, status: itemStatus, json: title(titles.first { path.hasSuffix($0.id) }!))
+                }
+                if ["/Items", "/UserItems/Resume", "/Shows/NextUp"].contains(path) { listRequests += 1 }
+                switch path {
+                case "/Users/Me": return coreResponse(request, json: ["Id": "user-1", "Name": "member"])
+                case "/UserItems/Resume":
+                    return coreResponse(request, json: page(items: titles.filter { $0.type != "Series" && positions[$0.id] != nil }.map(title)))
+                case "/Lumina/Library/alphabet":
+                    return coreResponse(request, json: ["anchors": [["letter": "A", "index": 0], ["letter": "W", "index": 4]], "total": 6])
+                case "/Items":
+                    let audio = value("IncludeItemTypes") == "Audio"
+                    let listed = titles.filter { ($0.type == "Audio") == audio && !(value("IsPlayed") == "false" && watched.contains($0.id)) }
+                    let start = Int(value("StartIndex") ?? "") ?? 0
+                    if value("SortBy") == "SortName", !audio { starts.append(start) }
+                    return coreResponse(request, json: ["Items": listed.dropFirst(start).prefix(2).map(title), "TotalRecordCount": listed.count, "StartIndex": start])
+                default: return coreResponse(request, json: page(items: []))
+                }
+            }
+        }
+
+        private func title(_ title: (id: String, type: String)) -> [String: Any] {
+            var item: [String: Any] = ["Id": title.id, "Name": title.id, "Type": title.type, "RunTimeTicks": 120_000_000,
+                                       "UserData": ["PlaybackPositionTicks": positions[title.id] ?? 0, "Played": watched.contains(title.id)]]
+            if title.type == "Episode" { item["SeriesId"] = "series-1" }
+            return item
+        }
+    }
+
+    private func storeShowing(_ wall: PlayedWall, configuration: URLSessionConfiguration = mockConfiguration()) async throws -> LuminaStore {
+        MockURLProtocol.handler = { wall.respond(to: $0) }
+        HomeDelayedURLProtocol.handler = { wall.respond(to: $0) }
+        let store = LuminaStore(client: LuminaClient(configuration: configuration),
+                                credentials: TestCredentials(session: syntheticKeychainSession()),
+                                connectivity: LuminaConnectivity(status: .online, monitoringEnabled: false))
+        await store.restore()
+        return store
+    }
 }

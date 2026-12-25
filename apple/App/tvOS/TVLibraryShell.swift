@@ -389,6 +389,7 @@ struct TVLibraryView: View {
             case .movies, .tv, .anime:
                 TVVideoView(store: store, onOpen: onOpen, browse: browseState(for: libraryCategory),
                             focusRequest: contentFocusRequest, restoreFocusRequest: libraryFocusRequest,
+                            isAtNavigationRoot: isAtNavigationRoot,
                             onRequestHeaderFocus: restoreLastLibraryHeaderFocus)
                     .id(libraryCategory)
             }

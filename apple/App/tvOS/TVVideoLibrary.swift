@@ -10,6 +10,7 @@ struct TVVideoView: View {
     @Binding var browse: TVVideoBrowseState
     let focusRequest: Int
     let restoreFocusRequest: Int?
+    let isAtNavigationRoot: Bool
     let onRequestHeaderFocus: () -> Void
     @State private var pendingRestoredItemID: String?
     @State private var submittedSearch: String?
@@ -22,7 +23,6 @@ struct TVVideoView: View {
     @State private var lastScrollSample: (offset: Int, time: TimeInterval)?
     @State private var alphabetTask: Task<Void, Never>?
     @State private var artworkWindow = 0
-    @State private var lastFocusedIndex = 0
     @State private var movingForward = true
     @FocusState private var alphabetFocused: Bool
 
@@ -124,7 +124,7 @@ struct TVVideoView: View {
                             isFocused: alphabetFocused,
                             onReturn: {
                                 alphabetFocused = false
-                                focusedItemID = displayedItems.first { $0.id == browse.focusedItemID }?.id ?? displayedItems.first?.id
+                                focusVisibleGridItem()
                             },
                             onSelect: { letter in
                                 guard canBrowseAlphabet,
@@ -145,7 +145,7 @@ struct TVVideoView: View {
                         .focused($alphabetFocused)
                         .onExitCommand {
                             alphabetFocused = false
-                            focusedItemID = displayedItems.first { $0.id == browse.focusedItemID }?.id ?? displayedItems.first?.id
+                            focusVisibleGridItem()
                         }
                         .padding(.trailing, 32)
                     }
@@ -156,10 +156,12 @@ struct TVVideoView: View {
         .onChange(of: focusedItemID) { _, itemID in
             if let itemID {
                 browse.focusedItemID = itemID
+                // The viewer is already on a title, so a restore still waiting for its page must not pull them away.
+                pendingRestoredItemID = nil
                 if let index = displayedItems.firstIndex(where: { $0.id == itemID }) {
-                    let forward = index >= lastFocusedIndex
+                    let forward = index >= browse.focusedIndex
                     if movingForward != forward { movingForward = forward }
-                    lastFocusedIndex = index
+                    browse.focusedIndex = index
                     let window = index / 6
                     if window != artworkWindow { artworkWindow = window }
                 }
@@ -172,6 +174,14 @@ struct TVVideoView: View {
         }
         .onChange(of: restorableItemID) { _, itemID in restoreSelection(itemID) }
         .onChange(of: focusRequest) { _, _ in focusVisibleGridItem() }
+        // A film watched in an Unwatched wall leaves it, either under the viewer or while they are on its page.
+        .onChange(of: isSelectionGone) { _, gone in
+            if gone, focusedItemID != nil { focusVisibleGridItem() }
+        }
+        .onChange(of: isAtNavigationRoot) { _, isRoot in
+            if isRoot, isSelectionGone { focusVisibleGridItem() }
+        }
+        .onChange(of: requestKey) { _, _ in browse.focusedIndex = 0 }
         .task(id: "\(displayedItems.first?.id ?? "")-\(artworkWindow)-\(displayedItems.count)-\(movingForward)", priority: .utility) {
             // Advance lookahead in small batches instead of rebuilding the queue for every focused or visible card.
             let items = displayedItems
@@ -186,7 +196,6 @@ struct TVVideoView: View {
             let requestedKey = requestKey
             alphabetTask?.cancel()
             artworkWindow = 0
-            lastFocusedIndex = 0
             movingForward = true
             alphabetLetter = nil
             alphabetRequestKey = nil
@@ -214,8 +223,15 @@ struct TVVideoView: View {
         hasLoadedCategory ? store.items : []
     }
 
+    private var isSelectionGone: Bool {
+        guard let itemID = browse.focusedItemID, !displayedItems.isEmpty else { return false }
+        return !displayedItems.contains { $0.id == itemID }
+    }
+
+    /// The title the viewer left or, when it is gone, the one that took its position.
     private func focusVisibleGridItem() {
-        focusedItemID = displayedItems.first { $0.id == browse.focusedItemID }?.id ?? displayedItems.first?.id
+        focusedItemID = isSelectionGone ? displayedItems[min(browse.focusedIndex, displayedItems.count - 1)].id
+            : browse.focusedItemID ?? displayedItems.first?.id
     }
 
     private func itemDidAppear(_ item: MediaItem) {
@@ -226,7 +242,10 @@ struct TVVideoView: View {
 
     private var restorableItemID: String? {
         guard let itemID = pendingRestoredItemID else { return nil }
-        return displayedItems.contains { $0.id == itemID } ? itemID : nil
+        guard isSelectionGone else { return displayedItems.isEmpty ? nil : itemID }
+        // The title may be on a page that has not loaded yet, unless its position has.
+        guard browse.focusedIndex < displayedItems.count || !store.hasMore else { return nil }
+        return displayedItems[min(browse.focusedIndex, displayedItems.count - 1)].id
     }
 
     private func restoreSelection(_ itemID: String?) {

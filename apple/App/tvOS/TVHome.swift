@@ -27,6 +27,7 @@ struct TVVideoBrowseState {
     var sort: VideoSort = .name
     var filters = VideoFilters()
     var focusedItemID: String?
+    var focusedIndex = 0
 }
 
 /// Audio uses the same root-owned browsing state as Video.

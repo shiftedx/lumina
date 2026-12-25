@@ -9,6 +9,13 @@ public enum NavigationLoadState: Equatable, Sendable {
     case failed
 }
 
+/// The last title whose lists were brought up to date after it was played. `revision` tells two plays of it apart.
+public struct PlaybackRefresh: Equatable, Sendable {
+    public let itemID: String
+    public let seriesID: String?
+    public let revision: Int
+}
+
 @MainActor @Observable public final class LuminaStore {
     public private(set) var session: LuminaSession? {
         didSet {
@@ -77,6 +84,7 @@ public enum NavigationLoadState: Equatable, Sendable {
     public private(set) var isHomeBusy = false
     public private(set) var nextUpItems = [MediaItem]()
     public private(set) var resumeItems = [MediaItem]()
+    public private(set) var lastPlayback: PlaybackRefresh?
     public private(set) var isBusy = false
     public private(set) var errorMessage: String?
     public private(set) var hasMore = false
@@ -124,15 +132,15 @@ public enum NavigationLoadState: Equatable, Sendable {
 
     private struct LibrarySnapshot {
         let query: LibraryQuery
-        let items: [MediaItem]
+        var items: [MediaItem]
         let householdCollections: [MediaItem]
         let householdCollectionsError: String?
-        let nextIndex: Int
+        var nextIndex: Int
         let hasMore: Bool
         let parentID: String?
         let sourceProvider: String?
         let category: String?
-        let alphabet: [LibraryAlphabetAnchor]
+        var alphabet: [LibraryAlphabetAnchor]
     }
 
     private var loadedLibraryQuery: LibraryQuery? {
@@ -754,16 +762,14 @@ public enum NavigationLoadState: Equatable, Sendable {
 
     private func performLibraryLoad(search: String, kind: VideoBrowseKind, sort: VideoSort, filters: VideoFilters, generation: Int) async {
         guard !Task.isCancelled, generation == libraryGeneration, let active = session else { return }
-        guard !isOffline else {
-            presentOfflineItems(requesting: LibraryQuery(search: search, kind: kind, sort: sort, filters: filters))
-            return
-        }
+        // Kept while offline too, so reconnecting loads what the viewer last asked for.
+        currentSearch = search
+        videoKind = kind
+        videoSort = sort
+        videoFilters = filters
+        guard !isOffline else { presentOfflineItems(); return }
         loadedLibraryQuery = nil
         do {
-            currentSearch = search
-            videoKind = kind
-            videoSort = sort
-            videoFilters = filters
             videoParentID = nil
             videoSourceProvider = nil
             videoLuminaCategory = kind.luminaCategory
@@ -948,7 +954,7 @@ public enum NavigationLoadState: Equatable, Sendable {
             while !Task.isCancelled, generation == self.libraryGeneration, self.hasMore {
                 let start = self.nextIndex
                 await self.loadMoreLibraryPage()
-                guard self.nextIndex > start else { return }
+                guard self.nextIndex != start else { return }
             }
         }
     }
@@ -966,7 +972,8 @@ public enum NavigationLoadState: Equatable, Sendable {
         }
         do {
             let page = try await client.items(origin: active.serverURL, token: active.accessToken, deviceID: active.deviceID, search: currentSearch, start: start, types: videoKind.itemTypes, sort: videoSort, parentID: videoParentID, sourceProvider: videoSourceProvider, luminaCategory: videoLuminaCategory, filters: videoFilters, catalog: catalogEnabled, limit: 500)
-            guard !Task.isCancelled, generation == libraryGeneration, isCurrent(active) else { return }
+            // A title that left meanwhile moved the offset, so this page may skip or repeat one. Ask again from there.
+            guard !Task.isCancelled, generation == libraryGeneration, isCurrent(active), nextIndex == start else { return }
             let playable = page.items.filter { ($0.isPlayable || $0.isCollection) && !$0.isAudio }
             items.append(contentsOf: playable)
             nextIndex = (page.startIndex ?? start) + page.items.count
@@ -1037,6 +1044,31 @@ public enum NavigationLoadState: Equatable, Sendable {
         async let home: Void = loadHome(clearsError: false)
         await loadLibrary(search: currentSearch, kind: videoKind, sort: videoSort, filters: videoFilters, clearsError: false, preloadCatalog: catalogEnabled)
         await home
+    }
+
+    /// Shows what was just played without moving the viewer: no wall is cleared, reloaded or paged.
+    /// Silent when the title cannot be refetched. Audio has no shelf on the video Home, so it reloads none.
+    public func refreshAfterPlayback(of item: MediaItem) async {
+        guard !isOffline else { presentOfflineItems(); return }
+        guard let active = session else { return }
+        metadataCache?.clear()
+        let seriesID = item.type == "Episode" ? item.seriesID : nil
+        async let played = refetch(item.id, for: active)
+        async let playedSeries = refetch(seriesID, for: active)
+        let (fresh, freshSeries) = await (played, playedSeries)
+        guard let fresh, isCurrent(active) else { return }
+        replaceInPlace(fresh)
+        if let freshSeries { replaceInPlace(freshSeries) }
+        if !item.isAudio {
+            await loadHome(clearsError: false, includesNavigation: false)
+            guard isCurrent(active) else { return }
+        }
+        lastPlayback = PlaybackRefresh(itemID: item.id, seriesID: seriesID, revision: (lastPlayback?.revision ?? 0) + 1)
+    }
+
+    private func refetch(_ id: String?, for active: LuminaSession) async -> MediaItem? {
+        guard let id else { return nil }
+        return try? await client.item(origin: active.serverURL, token: active.accessToken, deviceID: active.deviceID, id: id, userID: active.userID)
     }
 
     public func loadHome() async {
@@ -1114,12 +1146,13 @@ public enum NavigationLoadState: Equatable, Sendable {
 
     /// Swaps the lists for the downloads. With none there is nothing to swap in, so what is on screen
     /// stays, unless the wall came from a different query than the one now asked for.
-    private func presentOfflineItems(requesting query: LibraryQuery? = nil) {
+    private func presentOfflineItems() {
         librarySnapshots.removeAll()
         loadedLibraryQuery = nil
         let downloads = offlineVideoItems
-        let query = query ?? LibraryQuery(search: currentSearch, kind: videoKind, sort: videoSort, filters: videoFilters)
+        let query = LibraryQuery(search: currentSearch, kind: videoKind, sort: videoSort, filters: videoFilters)
         if !downloads.isEmpty || query != wallQuery {
+            wallQuery = nil
             items = downloads
             hasMore = false
             nextIndex = downloads.count
@@ -1299,17 +1332,37 @@ public enum NavigationLoadState: Equatable, Sendable {
     }
 
     func replaceCachedItem(_ fresh: MediaItem) {
+        // A toggle can also add a title to a filtered wall, so the other walls load again.
         librarySnapshots.removeAll()
-        items = items.compactMap { cached in
-            guard cached.id == fresh.id else { return cached }
-            if videoFilters.favoritesOnly && fresh.userData?.isFavorite != true { return nil }
-            if videoFilters.unwatchedOnly && !fresh.isCollection && fresh.userData?.played == true { return nil }
-            return fresh
+        replaceInPlace(fresh)
+    }
+
+    private func replaceInPlace(_ fresh: MediaItem) {
+        Self.replace(fresh, in: &items, filters: videoFilters, nextIndex: &nextIndex, alphabet: &libraryAlphabet)
+        librarySnapshots = librarySnapshots.map { snapshot in
+            var wall = snapshot
+            Self.replace(fresh, in: &wall.items, filters: wall.query.filters, nextIndex: &wall.nextIndex, alphabet: &wall.alphabet)
+            return wall
         }
         recentItems = recentItems.map { $0.id == fresh.id ? fresh : $0 }
         audioItems = audioItems.map { $0.id == fresh.id ? fresh : $0 }
         resumeItems = resumeItems.map { $0.id == fresh.id ? fresh : $0 }.filter { $0.resumeSeconds > 0 && $0.userData?.played != true }
         nextUpItems = nextUpItems.map { $0.id == fresh.id ? fresh : $0 }.filter { $0.userData?.played != true }
+    }
+
+    /// A title the wall's filters no longer allow leaves it. The server's list got shorter too, so every later offset steps back.
+    private static func replace(_ fresh: MediaItem, in items: inout [MediaItem], filters: VideoFilters,
+                                nextIndex: inout Int, alphabet: inout [LibraryAlphabetAnchor]) {
+        guard let index = items.firstIndex(where: { $0.id == fresh.id }) else { return }
+        guard filters.favoritesOnly && fresh.userData?.isFavorite != true
+                || filters.unwatchedOnly && !fresh.isCollection && fresh.userData?.played == true else {
+            items[index] = fresh
+            return
+        }
+        let offset = nextIndex - items.count + index
+        items.remove(at: index)
+        nextIndex -= 1
+        alphabet = alphabet.map { $0.index > offset ? LibraryAlphabetAnchor(letter: $0.letter, index: $0.index - 1) : $0 }
     }
 
     public func loadAudio(kind: MusicBrowseKind = .albums, search: String = "") async {

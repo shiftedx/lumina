@@ -603,7 +603,7 @@ extension PlaybackModel {
                     recordPlaybackDiagnostic(.reportAcknowledged, requestedPosition: report.seconds, nativeReason: diagnosticReportCode(report.event))
                     syncError = nil
                     isRetryingStop = false
-                    if case .stop = report.event { await store.refresh() }
+                    if case .stop = report.event { await store.refreshAfterPlayback(of: report.request.item) }
                 } catch {
                     recordPlaybackDiagnostic(.reportFailed, requestedPosition: report.seconds, nativeReason: diagnosticReportCode(report.event))
                     syncError = report.request.item.isAudio ? "Listening progress could not sync. Check the server connection." : "Watch progress could not sync. Check the server connection."

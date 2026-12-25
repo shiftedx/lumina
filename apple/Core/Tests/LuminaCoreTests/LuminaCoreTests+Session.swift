@@ -351,6 +351,51 @@ extension LuminaCoreTests {
         assertHomeLists(store)
     }
 
+    func testQueryChosenWhileOfflineIsTheOneThatLoadsOnReconnect() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("lumina-store-offline-\(UUID())", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let connectivity = LuminaConnectivity(status: .online, monitoringEnabled: false)
+        let store = try await storeShowingHomeAndWall(root: root, connectivity: connectivity)
+        connectivity.setStatus(.offline)
+        await store.loadLibrary(search: "alien", kind: .movies)
+
+        let searches = RequestRecorder()
+        let answer = try XCTUnwrap(MockURLProtocol.handler)
+        MockURLProtocol.handler = { request in
+            if request.url?.query?.contains("SearchTerm=alien") == true { searches.append(request) }
+            return try answer(request)
+        }
+        connectivity.setStatus(.online)
+        try await waitUntil { !store.isOffline && !store.items.isEmpty }
+
+        XCTAssertEqual(searches.all.count, 1, "The heading names the new query, so the wall must load it.")
+    }
+
+    func testWatchingADownloadOfflineUpdatesItsResumePositionAndRemovingItEmptiesTheWall() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("lumina-store-offline-\(UUID())", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let connectivity = LuminaConnectivity(status: .online, monitoringEnabled: false)
+        let store = try await storeShowingHomeAndWall(root: root, connectivity: connectivity)
+        let answer = try XCTUnwrap(MockURLProtocol.handler)
+        MockURLProtocol.handler = { request in
+            guard request.url!.path == "/Items/movie-1/Download" else { return try answer(request) }
+            return (HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil,
+                                    headerFields: ["Content-Type": "video/mp4"])!, Data(repeating: 0, count: 64))
+        }
+        let item = try XCTUnwrap(store.items.first)
+        await store.downloadVideo(item: item)
+        connectivity.setStatus(.offline)
+        XCTAssertTrue(store.resumeItems.isEmpty)
+
+        store.offline.recordPlaybackPosition(id: item.id, seconds: 5)
+        await store.refreshAfterPlayback(of: item)
+        XCTAssertEqual(store.resumeItems.map(\.id), ["movie-1"])
+
+        store.offline.remove(id: item.id)
+        await store.loadLibrary()
+        XCTAssertTrue(store.items.isEmpty, "The wall showed downloads, not the server's titles for this query.")
+    }
+
     func testQueryThatFailedBeforeTheOutageDoesNotKeepThePreviousWall() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("lumina-store-offline-\(UUID())", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: root) }

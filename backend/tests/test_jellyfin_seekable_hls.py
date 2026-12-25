@@ -7,6 +7,7 @@ import re
 import subprocess
 import threading
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -115,6 +116,42 @@ def test_copy_runs_write_exactly_the_planned_segments(tmp_path: Path, monkeypatc
     assert written == list(range(len(plan.starts)))
     for index, start in enumerate(plan.starts):
         assert segment_start(out, f"seg{index}.m4s") == pytest.approx(start, abs=0.15), index  # <= the B-frame delay, never a whole keyframe
+
+
+def audio_span(directory: Path, name: str) -> tuple[float, float]:
+    """Start and end of one fMP4 segment's audio, as timed behind the init segment a client keeps for the whole film."""
+    out = subprocess.run(
+        ["ffprobe", "-v", "error", "-select_streams", "a:0", "-show_entries", "packet=pts_time,duration_time", "-of", "csv=p=0",
+         f"concat:{directory / 'init.mp4'}|{directory / name}"],
+        capture_output=True, text=True, check=True,
+    ).stdout.split()
+    first, last = out[0].split(","), out[-1].split(",")
+    return float(first[0]), float(last[0]) + float(last[1])
+
+
+@needs_ffmpeg
+@pytest.mark.parametrize("indexed", [True, False])
+@pytest.mark.parametrize("audio", ["copy", "encode"])
+def test_audio_of_separate_runs_joins_without_overlap_or_gap(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, audio: str, indexed: bool) -> None:
+    """AVPlayer plays every audio frame it is given: a frame too many per run put a film's sound seconds behind its picture."""
+    monkeypatch.setattr(jh, "CHUNK_SEGMENTS", 1)
+    source = make_clip(tmp_path / "clip.mkv", 40, "5.2,10.4,15.5,20.7,25.9,31.1,36.2")
+    if not indexed:
+        monkeypatch.setattr(jh, "read_video_cues", lambda *args: None)
+    plan = jh.plan_for("copy", "ffprobe", source, {"duration": 40.0}, 0)
+    assert plan.indexed is indexed and len(plan.starts) == 8
+    decision = Decision(mode="transcode", video="copy", audio=audio, video_index=0, audio_index=1, audio_channels=2)
+    out = tmp_path / "out"
+    out.mkdir()
+    for index in range(len(plan.starts)):
+        run = replace(plan.run_for(index), init="init-restart.mp4" if index else "init.mp4")
+        subprocess.run(ffmpeg_command("ffmpeg", source, {}, out, decision, run=run), check=True, timeout=60)
+    spans = [audio_span(out, f"seg{index}.m4s") for index in range(len(plan.starts))]
+    joins = [round(after[0] - before[1], 3) for before, after in zip(spans, spans[1:])]
+    # Copied AC-3 loses its own 256 samples of padding once, at the first join, and keeps Matroska's rounded timestamps.
+    assert joins == pytest.approx([0] * 7, abs=0.0005 if audio == "encode" else 0.006)
+    assert sum(joins) == pytest.approx(0, abs=0.01)  # nothing builds up
+    assert spans[0][0] == pytest.approx(0, abs=0.002) and spans[-1][1] == pytest.approx(40, abs=0.1)
 
 
 @needs_ffmpeg

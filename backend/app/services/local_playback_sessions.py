@@ -9,6 +9,7 @@ import contextlib
 import functools
 import json
 import logging
+import math
 import os
 import re
 import secrets
@@ -40,6 +41,9 @@ SEGMENT_SECONDS = 4
 FIRST_SEGMENT_SECONDS = 1  # An encode cuts 1 s segments for its first SHORT_SEGMENTS, then 4 s ones
 SHORT_SEGMENTS = 4
 MANIFEST_POLL_SECONDS = 0.025
+AAC_FRAME = 1024  # samples
+AUDIO_RATE = 48_000  # runs that must join share this rate, whatever the source has
+AUDIO_LEAD_FRAMES = 4
 MASTER_PROBE_TIMEOUT_SECONDS = 2
 # hls.js first re-polls a growing playlist ~2 target durations after loading it, and plays only what that first one
 # listed until then. So a session answers once this many segments are listed (or the playlist ended): an encode's three
@@ -267,6 +271,36 @@ def _video_graph(
     )
 
 
+def _own_packets(start: float, end: float | None) -> str:
+    """Keep the packets timed from ``start`` up to ``end``, which is where the next run's begin."""
+    # Half a millisecond early on both sides: Matroska rounds its timestamps to one.
+    after = f"+gte(pts*tb,{end - 0.0005:.6f})" if end is not None else ""
+    return f"noise=amount=0:drop='lt(pts*tb,{start - 0.0005:.6f}){after}'"
+
+
+def _joined_audio(run: HlsRun, origin: float) -> tuple[list[str], str, str]:
+    """Input options, filter and packet range for one run's encoded audio, so that it continues the run before it exactly.
+
+    An AAC encoder adds a frame of padding and only ends on whole frames, so runs encoded on their own overlap by about
+    24 ms. AVPlayer plays that surplus instead of dropping it, and the sound falls further behind at every join. All runs
+    therefore share one grid of AAC frames from 0 s, and each keeps only its own. The audio is read through its own input
+    because the video's seek lands wherever the container has a keyframe, and starts a few frames early so the encoder has
+    settled by the first frame kept. ``origin`` is the source time ffmpeg calls 0 in this run.
+    """
+    frame = AAC_FRAME / AUDIO_RATE
+    first = math.ceil(run.seek / frame - 1e-6)
+    end = math.ceil((run.seek + run.length) / frame - 1e-6) if run.length else None
+    read = max(0, first - AUDIO_LEAD_FRAMES)
+    # The frame that starts at ``end`` also shapes the last one kept.
+    options = [*(["-seek_timestamp", "1", "-ss", f"{read * frame:.6f}"] if read else []), *(["-t", f"{(end + 1 - read) * frame:.6f}"] if end else [])]
+    shift = read * AAC_FRAME - round(origin * AUDIO_RATE)
+    # async=1 counts samples instead of trusting Matroska's millisecond timestamps, and fills real gaps with silence.
+    return (
+        options, f"aresample={AUDIO_RATE}:async=1,asetpts=PTS+({shift})/({AUDIO_RATE}*TB)",
+        _own_packets((first - 0.5) * frame - origin, (end - 0.5) * frame - origin if end else None),
+    )
+
+
 def ffmpeg_command(ffmpeg: str, source: Path, facts: dict[str, Any], directory: Path, decision: Decision, *, hw: str = "none", tonemap: str = "none", start: float = 0, audio_gain_db: float | None = None, run: HlsRun | None = None, hw_decode: bool = True, hdr_hw_decode: bool = False, zero_copy: bool = False) -> list[str]:
     """One command for any decision: copy what the client plays, encode H.264/HEVC/AV1 plus AAC.
 
@@ -287,6 +321,8 @@ def ffmpeg_command(ffmpeg: str, source: Path, facts: dict[str, Any], directory: 
     seek = [*copy_seek, "-ss", f"{seek_at:{places}}"] if start else []
     offset = ["-output_ts_offset", f"{seek_at if run else start:{places}}"] if start else []
     length = ["-t", f"{run.length:.6f}"] if run and run.length else []
+    audio_input: list[str] = []
+    audio_filters: list[str] = []
     video = next((s for s in facts.get("streams") or [] if s.get("index") == decision.video_index), {})
     codec = video.get("codec")
     output = output_codec(decision)
@@ -308,13 +344,31 @@ def ffmpeg_command(ffmpeg: str, source: Path, facts: dict[str, Any], directory: 
         ]
     elif decision.video == "copy":
         out += ["-map", f"0:{decision.video_index}", "-c:v", "copy", *(["-tag:v", "hvc1"] if codec == "hevc" else ["-tag:v", "av01"] if codec == "av1" else [])]
+        if run:
+            # Runs meet exactly: neither the next run's first keyframe nor its audio belongs to this one, and a run from 0
+            # is not moved later by its B-frame delay.
+            origin = seek_at if start else 0
+            end = start + run.length - origin if run.length else None
+            offset += ["-avoid_negative_ts", "disabled"]
+            if end is not None:
+                out += ["-bsf:v", f"noise=amount=0:drop='if(ld(0),1,st(0,key*gte(pts*tb,{end - 0.0005:.6f})))'"]
+            own_audio = _own_packets(start - origin, end)
+            if decision.audio == "encode":
+                options, audio_filter, own_audio = _joined_audio(run, origin)
+                audio_input = [*LOCAL_INPUT_ARGS, *options, "-i", str(source)]
+                audio_filters.append(audio_filter)
+                seek, length = [*seek, *length], []  # the audio input has its own length
+            if decision.audio:
+                out += ["-bsf:a", own_audio]
     if decision.audio == "copy":
         out += ["-map", f"0:{decision.audio_index}", "-c:a", "copy"]
     elif decision.audio == "encode":
         channels = decision.audio_channels or 2
-        out += ["-map", f"0:{decision.audio_index}", "-c:a", "aac", "-b:a", "160k" if channels <= 2 else "384k", "-ac", str(channels)]
+        out += ["-map", f"{1 if audio_input else 0}:{decision.audio_index}", "-c:a", "aac", "-b:a", "160k" if channels <= 2 else "384k", "-ac", str(channels)]
         if audio_gain_db:  # only Jellyfin clients get server-side gain, and only when audio is encoded anyway
-            out += ["-af", f"volume={audio_gain_db:.1f}dB"]
+            audio_filters.append(f"volume={audio_gain_db:.1f}dB")
+        if audio_filters:
+            out += ["-af", ",".join(audio_filters)]
     # An EVENT playlist applies hls_init_time to every segment when video is copied, so only an encode (whose forced
     # keyframes already cut 1, 1, 1, 1, 4, 4 …, or 1, 4, 4 … for a seekable run) asks for the short first segments.
     first_segment = ["-hls_init_time", str(FIRST_SEGMENT_SECONDS)] if decision.video == "encode" and not (run and run.index) else []
@@ -325,7 +379,7 @@ def ffmpeg_command(ffmpeg: str, source: Path, facts: dict[str, Any], directory: 
     playlist = ["-hls_segment_options", "movflags=+frag_discont", *(["-start_number", str(run.index)] if run else ["-hls_playlist_type", "event"])]
     return [
         ffmpeg, "-nostdin", "-v", "error", "-progress", str(directory / "progress"), *pre,
-        *LOCAL_INPUT_ARGS, *seek, "-i", str(source), *offset, *length, "-sn", "-dn", *out,
+        *LOCAL_INPUT_ARGS, *seek, "-i", str(source), *audio_input, *offset, *length, "-sn", "-dn", *out,
         "-f", "hls", "-hls_time", str(run.length + 1 if run and run.single_segment else SEGMENT_SECONDS), *first_segment, *playlist,
         "-hls_segment_type", "fmp4", "-hls_fmp4_init_filename", run.init if run else "init.mp4",
         "-hls_segment_filename", str(directory / "seg%d.m4s"),

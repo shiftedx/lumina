@@ -78,7 +78,7 @@ function EnableDialog({ feature, ask, onCancel, onDownloaded, onGoToAddress }: {
     if (event.key === 'GoBack' || event.key === 'BrowserBack') { event.preventDefault(); if (busy) return; onCancel(); }
   };
   return (
-    // The wrapper only carries the TV Back key (events bubble from the top-layer dialog through the React tree).
+    // The wrapper only carries the Back key (events bubble from the top-layer dialog through the React tree).
     <div onKeyDown={onKeyDown} style={{ display: 'contents' }}>
       <Dialog
         busy={busy}

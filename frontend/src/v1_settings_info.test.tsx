@@ -22,7 +22,7 @@ describe('ⓘ explanation', () => {
     expect(document.activeElement).toBe(button);
   });
 
-  it('closes on a TV Back key and on a tap outside, leaving focus on what was tapped', async () => {
+  it('closes on GoBack and on a tap outside, leaving focus on what was tapped', async () => {
     const browser = userEvent.setup();
     render(<><InfoButton label="Theme" text="Light or dark colours. Affects only you." /><input aria-label="Elsewhere" /></>);
     const button = screen.getByRole('button', { name: 'About Theme' });

@@ -123,7 +123,7 @@ export function HeroSkeleton() {
   return <div aria-hidden="true" className="rq-hero rq-hero-skeleton"><span className="rq-bar is-kicker" /><span className="rq-bar is-title" /><span className="rq-bar" /></div>;
 }
 
-/** A poster grid that asks for the next page as its end comes into view, with a Load more button for keyboards and TVs. */
+/** A poster grid that asks for the next page as its end comes into view, with a Load more button for keyboards. */
 export function InfiniteGrid({ queryKey, load, emptyTitle }: { queryKey: string; load: (page: number, signal: AbortSignal) => Promise<CatalogPage>; emptyTitle: string }) {
   const [state, setState] = useState<{ key: string; items: CatalogItem[]; page: number; total: number; error: unknown; loading: boolean }>({ key: '', items: [], page: 0, total: 1, error: null, loading: false });
   const sentinel = useRef<HTMLDivElement>(null);

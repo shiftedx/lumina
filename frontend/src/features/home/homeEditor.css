@@ -13,7 +13,7 @@
 .gallery .h-handle[aria-pressed='true'] { outline: var(--g-hairline); background: var(--g-paper-2); }
 .gallery .h-move[aria-disabled='true'] { color: var(--g-ink-3); cursor: default; }
 .gallery .h-handle svg, .gallery .h-move svg { width: 20px; height: 20px; }
-/* Keep the button semantics, with the shared square, gold switch appearance. */
+/* Keep the button semantics for Home's arrow-key editor, with the shared square, gold switch appearance. */
 .gallery .h-switch { position: relative; width: var(--h-control); height: var(--h-control); padding: 0; border: 0; background: none; cursor: pointer; }
 .gallery .h-switch::before { content: ''; position: absolute; top: 50%; left: 0; box-sizing: border-box; width: 100%; height: 24px; border: 1px solid var(--g-ink-3); border-radius: var(--g-radius); transform: translateY(-50%); }
 .gallery .h-switch[aria-checked='true']::before { border-color: var(--g-gold); background: var(--g-gold); }

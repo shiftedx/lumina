@@ -181,7 +181,7 @@ export const aiFeatureReadiness = {
   match_tie_breaker: readyFor('assistant'), mute_strong_language: readyFor(null),
 };
 
-/** Admin GET fixtures for the a11y sweep, the TV spec and the registry coverage spec; admin writes fall through to mockApi. */
+/** Admin GET fixtures for the a11y sweep, the arrow-key Settings spec and the registry coverage spec; admin writes fall through to mockApi. */
 export async function mockAdminFixtures(page: Page) {
   const at = '2026-09-24T09:40:00Z';
   const root = { id: 'fast', label: 'Family NAS — movies and home videos archive', path: '/media/nas', mode: 'managed', enabled: true, minimum_free_bytes: 0, artifact_count: 1284, observation: { state: 'available', checked_at: at, free_bytes: 812e9, total_bytes: 2e12 } };

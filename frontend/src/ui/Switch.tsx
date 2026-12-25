@@ -9,7 +9,7 @@ export interface SwitchProps extends Omit<InputHTMLAttributes<HTMLInputElement>,
   busy?: boolean;
 }
 
-/** A native checkbox with role="switch", so Settings' Enter-to-toggle and TV handling keep working. */
+/** A native checkbox with role="switch", so Settings' Enter-to-toggle and arrow-key handling keep working. */
 export function Switch({ label, hint, checked, onChange, busy = false, className, ref, ...rest }: SwitchProps & { ref?: Ref<HTMLInputElement> }) {
   const base = useId();
   const hintId = `${base}hint`;

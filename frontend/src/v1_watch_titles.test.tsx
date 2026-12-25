@@ -196,7 +196,7 @@ describe('Watch for a title', () => {
     await waitFor(() => expect(document.querySelector('video track')?.hasAttribute('default')).toBe(true));
   });
 
-  it('lays out player, episode identity, continuation and tools in order, with TV arrows through the useful actions', async () => {
+  it('lays out player, episode identity, continuation and tools in order, with arrow keys through the useful actions', async () => {
     available();
     const onOpenTitle = vi.fn();
     const { container } = render(watchSurface({ selection: { kind: 'library', item }, onOpenTitle }));

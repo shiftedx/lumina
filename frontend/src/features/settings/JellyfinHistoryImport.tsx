@@ -100,7 +100,7 @@ function ImportDialog({ preview, busy, error, onImport, onCancel }: {
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     if (event.key === 'GoBack' || event.key === 'BrowserBack') { event.preventDefault(); if (!busy) onCancel(); }
   };
-  // The TV Back key reaches the footer and header buttons too, so the handler wraps the whole Dialog (React bubbles through the portal).
+  // The Back key reaches the footer and header buttons too, so the handler wraps the whole Dialog (React bubbles through the portal).
   return (
     <div onKeyDown={onKeyDown} style={{ display: 'contents' }}>
       <Dialog

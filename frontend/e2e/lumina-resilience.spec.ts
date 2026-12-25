@@ -327,7 +327,7 @@ async function expectNoHorizontalOverflow(page: Page) {
   expect(geometry.scrollWidth, geometry.overflow.join(', ')).toBeLessThanOrEqual(geometry.clientWidth);
 }
 
-/** The --g-control floor: 36px for a mouse or trackpad, 44px for touch (tokens.css). */
+/** The target floor checked below: 36px for a mouse or trackpad, 44px for touch. */
 const targetFloor = (page: Page) => page.evaluate(() => (matchMedia('(pointer: fine) and (min-width: 600px)').matches ? 36 : 44));
 
 async function expectEffectiveTargets(page: Page) {

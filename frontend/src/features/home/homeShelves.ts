@@ -37,7 +37,7 @@ export const HOME_CATALOGUE: Readonly<Record<HomeShelfId, { name: string; shape:
 
 export const DEFAULT_HOME_ORDER: readonly HomeShelfId[] = HOME_SHELF_IDS;
 
-/** `sizes` per card shape, from the layout table: phone, TV, tablet, then desktop. */
+/** `sizes` per card shape, from the layout table: phone, wide screen, tablet, then desktop. */
 export const SHELF_SIZES: Readonly<Record<ShelfShape, string>> = {
   poster: '(max-width: 599px) 30vw, (min-width: 1600px) 180px, (max-width: 1023px) 144px, 168px',
   still: '(max-width: 599px) min(60vw, 260px), (min-width: 1600px) 300px, (max-width: 1023px) 248px, 280px',

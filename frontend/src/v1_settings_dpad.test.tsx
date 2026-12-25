@@ -39,7 +39,7 @@ describe('Settings by arrow keys', () => {
     fireEvent.keyDown(watching, { key: 'ArrowLeft' }); expect(document.activeElement).toBe(playback);
   });
 
-  it('moves within a row and OK toggles the switch', () => {
+  it('moves within a row and Enter toggles the switch', () => {
     const props = shell();
     const info = screen.getByRole('button', { name: 'About Autoplay next video' });
     info.focus(); fireEvent.keyDown(info, { key: 'ArrowRight' });

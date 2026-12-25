@@ -365,7 +365,7 @@ describe('enabling a feature that needs something missing', () => {
     noSaveButton();
   });
 
-  it('Esc and the TV Back key act as Cancel', async () => {
+  it('Esc and GoBack act as Cancel', async () => {
     setup({ config: off('semantic_search') });
     renderAi();
     const toggle = await screen.findByRole('switch', { name: 'Semantic search' });
@@ -379,7 +379,7 @@ describe('enabling a feature that needs something missing', () => {
     await waitFor(() => expect(document.activeElement).toBe(toggle));
   });
 
-  it('Esc and the TV Back key do nothing while the download is starting', async () => {
+  it('Esc and GoBack do nothing while the download is starting', async () => {
     setup({ config: off('semantic_search') });
     const start = deferred<LocalModel>();
     api.downloadLocalModel.mockReturnValue(start.promise);

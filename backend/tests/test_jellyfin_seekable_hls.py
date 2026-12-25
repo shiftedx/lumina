@@ -7,6 +7,7 @@ import re
 import subprocess
 import threading
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -115,6 +116,89 @@ def test_copy_runs_write_exactly_the_planned_segments(tmp_path: Path, monkeypatc
     assert written == list(range(len(plan.starts)))
     for index, start in enumerate(plan.starts):
         assert segment_start(out, f"seg{index}.m4s") == pytest.approx(start, abs=0.15), index  # <= the B-frame delay, never a whole keyframe
+
+
+def audio_span(directory: Path, name: str) -> tuple[float, float]:
+    """Start and end of one fMP4 segment's audio, as timed behind the init segment a client keeps for the whole film."""
+    out = subprocess.run(
+        ["ffprobe", "-v", "error", "-select_streams", "a:0", "-show_entries", "packet=pts_time,duration_time", "-of", "csv=p=0",
+         f"concat:{directory / 'init.mp4'}|{directory / name}"],
+        capture_output=True, text=True, check=True,
+    ).stdout.split()
+    first, last = out[0].split(","), out[-1].split(",")
+    return float(first[0]), float(last[0]) + float(last[1])
+
+
+@needs_ffmpeg
+@pytest.mark.parametrize("indexed", [True, False])
+@pytest.mark.parametrize("audio", ["copy", "encode"])
+def test_audio_of_separate_runs_joins_without_overlap_or_gap(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, audio: str, indexed: bool) -> None:
+    """AVPlayer plays every audio frame it is given: a frame too many per run put a film's sound seconds behind its picture."""
+    monkeypatch.setattr(jh, "CHUNK_SEGMENTS", 1)
+    source = make_clip(tmp_path / "clip.mkv", 40, "5.2,10.4,15.5,20.7,25.9,31.1,36.2")
+    if not indexed:
+        monkeypatch.setattr(jh, "read_video_cues", lambda *args: None)
+    plan = jh.plan_for("copy", "ffprobe", source, {"duration": 40.0}, 0)
+    assert plan.indexed is indexed and len(plan.starts) == 8
+    decision = Decision(mode="transcode", video="copy", audio=audio, video_index=0, audio_index=1, audio_channels=2)
+    out = tmp_path / "out"
+    out.mkdir()
+    for index in range(len(plan.starts)):
+        run = replace(plan.run_for(index), init="init-restart.mp4" if index else "init.mp4")
+        subprocess.run(ffmpeg_command("ffmpeg", source, {}, out, decision, run=run), check=True, timeout=60)
+    spans = [audio_span(out, f"seg{index}.m4s") for index in range(len(plan.starts))]
+    joins = [round(after[0] - before[1], 3) for before, after in zip(spans, spans[1:])]
+    assert joins == pytest.approx([0] * 7, abs=0.0006)  # copied audio keeps Matroska's rounded timestamps
+    # Copied AC-3's first packet starts 5 ms before the film and is left out.
+    assert spans[0][0] == pytest.approx(0, abs=0.001 if audio == "encode" else 0.03) and spans[-1][1] == pytest.approx(40, abs=0.1)
+
+
+def packet_times(url: str) -> dict[str, list[float]]:
+    """Every packet's display time by stream type, sorted, and the pictures' decode times as stored."""
+    out = subprocess.run(
+        ["ffprobe", "-v", "error", "-show_entries", "packet=codec_type,pts_time,dts_time", "-of", "json", url], capture_output=True, text=True, check=True,
+    ).stdout
+    packets = json.loads(out)["packets"]
+    times = {kind: sorted(float(packet["pts_time"]) for packet in packets if packet["codec_type"] == kind) for kind in ("video", "audio")}
+    return {**times, "decode": [float(packet.get("dts_time", "nan")) for packet in packets if packet["codec_type"] == "video"]}
+
+
+@needs_ffmpeg
+@pytest.mark.parametrize("kind", ["transport stream", "close keyframes", "open GOP", "late picture"])
+def test_runs_hold_every_picture_once_and_at_its_own_time(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str) -> None:
+    """Where a seek lands depends on the container, on B-frames and on how far apart the keyframes are; a run's contents must not."""
+    monkeypatch.setattr(jh, "CHUNK_SEGMENTS", 2)
+    monkeypatch.setattr(jh, "KEYFRAME_WAIT_SECONDS", 30)
+    video = {
+        "transport stream": ["-g", "120", "-sc_threshold", "0"],  # its clock starts late, and a run has fewer keyframes than seconds
+        "close keyframes": ["-g", "1000", "-bf", "0", "-force_key_frames", "0.08,8,8.1,16"],
+        "open GOP": ["-x264-params", "open-gop=1:keyint=120:min-keyint=120:scenecut=0:bframes=3:b-adapt=0"],
+        "late picture": ["-g", "96", "-sc_threshold", "0"],
+    }[kind]
+    source = tmp_path / {"transport stream": "clip.ts", "late picture": "clip.mp4"}.get(kind, "clip.mkv")
+    # Picture and sound start apart, so an offset taken from one of them alone shows up.
+    delays = ("1", "0") if kind == "late picture" else ("0", "0.3")
+    subprocess.run(
+        ["ffmpeg", "-v", "error", "-itsoffset", delays[0], "-f", "lavfi", "-i", "testsrc2=size=320x180:rate=24:duration=22", "-itsoffset", delays[1], "-f", "lavfi", "-i", "sine=duration=22",
+         "-c:v", "libx264", "-preset", "veryfast", "-pix_fmt", "yuv420p", *video, "-c:a", "ac3", str(source)], check=True, timeout=60,
+    )
+    plan = jh.plan_for("copy", "ffprobe", source, {"duration": 24.0}, 0)
+    assert plan.indexed is (source.suffix == ".mkv") and len(plan.anchors) > 1
+    decision = Decision(mode="transcode", video="copy", audio="encode", video_index=0, audio_index=1, audio_channels=2)
+    out = tmp_path / "out"
+    out.mkdir()
+    for index in plan.anchors:
+        run = replace(plan.run_for(index), init="init-restart.mp4" if index else "init.mp4")
+        subprocess.run(ffmpeg_command("ffmpeg", source, {}, out, decision, run=run), check=True, timeout=60)
+    segments = [packet_times(f"concat:{out / 'init.mp4'}|{out / f'seg{index}.m4s'}") for index in range(len(plan.starts))]
+    original = packet_times(str(source))
+    assert sorted(stamp for segment in segments for stamp in segment["video"]) == pytest.approx(original["video"], abs=0.0015)
+    decode = [stamp for segment in segments for stamp in segment["decode"]]
+    assert all(later > stamp for stamp, later in zip(decode, decode[1:]))  # or a player skips the picture that starts a run
+    sound = [stamp for segment in segments for stamp in segment["audio"]]
+    assert sound[0] < original["audio"][0] + 0.035  # a run that starts before the sound begins with silence
+    assert [round(later - stamp, 4) for stamp, later in zip(sound, sound[1:])] == pytest.approx([1024 / 48000] * (len(sound) - 1), abs=0.0002)
+    assert sound[-1] == pytest.approx(original["audio"][-1], abs=0.06)
 
 
 @needs_ffmpeg
@@ -388,6 +472,10 @@ def test_roku_hls_exposes_separate_audible_audio_through_resume_and_seek(
             streams = json.loads(subprocess.check_output(["ffprobe", "-v", "error", "-show_streams", "-of", "json", joined]))["streams"]
             assert len(streams) == 1 and streams[0]["codec_type"] == kind
             assert float(streams[0]["start_time"]) == pytest.approx(starts[index], abs=0.2)
+            # Splitting moves neither stream: Roku plays them side by side.
+            for name in ("init.mp4", f"seg{index}.m4s"):
+                fetch(vault, who, base, name, tmp_path)
+            assert packet_times(joined)[kind] == pytest.approx(packet_times(f"concat:{tmp_path / 'init.mp4'}|{tmp_path / f'seg{index}.m4s'}")[kind], abs=0.001)
             if kind == "audio":
                 assert streams[0]["codec_name"] == "aac" and streams[0]["channels"] == 2
                 pcm = subprocess.check_output(["ffmpeg", "-v", "error", "-i", joined, "-f", "s16le", "-"])

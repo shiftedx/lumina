@@ -566,8 +566,10 @@ export const getLocalPlaybackOptions = (id: string, bandwidthBps?: number, exact
   requestJson(`/api/library/${enc(id)}/playback-options${qs({ profiles: localPlaybackProfiles(), bandwidth_bps: bandwidthBps, exact: exact || undefined })}`, undefined, { timeoutMs: 30000 });
 export const getPlaybackTracks = (id: string, signal?: AbortSignal): Promise<PlaybackTracks> =>
   requestJson(`/api/library/${enc(id)}/playback-tracks`, undefined, { ...BACKGROUND, signal, timeoutMs: 30000 });
+// hls.js (any browser with MediaSource) restarts the conversion at a pruned segment; native HLS cannot.
+const prunesHistory = (): true | undefined => typeof globalThis.MediaSource?.isTypeSupported === 'function' || undefined;
 export const startLocalPlaybackSession = (id: string, start = 0, request?: PlaybackSessionRequest, bandwidthBps?: number, exact = false): Promise<LocalPlaybackSession> =>
-  post(`/api/library/${enc(id)}/playback-sessions${qs({ start: start || undefined, profiles: localPlaybackProfiles(), bandwidth_bps: bandwidthBps, exact: exact || undefined })}`, request, { timeoutMs: 30000 });
+  post(`/api/library/${enc(id)}/playback-sessions${qs({ start: start || undefined, profiles: localPlaybackProfiles(), bandwidth_bps: bandwidthBps, exact: exact || undefined, prune_history: prunesHistory() })}`, request, { timeoutMs: 30000 });
 export const stopLocalPlaybackSession = (sessionId: string): Promise<void> => del(`/api/playback-sessions/${enc(sessionId)}`);
 export const stopDirectPlayback = (itemId: string): Promise<void> => requestJson(`/api/library/${enc(itemId)}/playback/stop`, { method: 'POST', keepalive: true });
 

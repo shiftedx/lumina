@@ -14,15 +14,21 @@ function routeFetch(session: { status: number; body: unknown }, options: unknown
   vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
     const method = init?.method || 'GET';
     calls.push({ url, method, body: typeof init?.body === 'string' ? init.body : undefined });
-    const restart = /\/playback-sessions\?start=(\d+)$/.exec(url);
+    const restart = /\/playback-sessions\?start=(\d+)(&prune_history=true)?$/.exec(url);
     const [status, body] = url.includes('/playback-options') ? [200, options]
-      : url.endsWith('/playback-sessions') ? [session.status, session.body]
+      : /\/playback-sessions(\?prune_history=true)?$/.test(url) ? [session.status, session.body]
         : restart ? [201, { session_id: 'sess-2', mode: 'transcode', playback_url: '/api/playback-sessions/sess-2/index.m3u8', start: Number(restart[1]) }]
           : [204, null];
     return new Response(body === null ? null : JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
   }));
   return calls;
 }
+
+/** What hls.js 1.6 reports for a refused request: no `response.data`, the status text as `text`, the body on the request. */
+const refused = (code: number, text: string, body: unknown, fatal: boolean) => ({
+  fatal, type: 'networkError', response: { data: undefined, code, text }, networkDetails: { response: body },
+}) as never;
+const missingSegment = (detail: string, fatal: boolean) => refused(404, 'Not Found', new TextEncoder().encode(JSON.stringify({ detail })).buffer, fatal);
 
 describe('converted local playback', () => {
   afterEach(() => { vi.unstubAllGlobals(); resetHlsCalls(); });
@@ -42,6 +48,66 @@ describe('converted local playback', () => {
     render(<LocalLibraryPlayer itemId="item-2" kind="video" poster={null} title="Clip" />);
     expect(await screen.findAllByText('Every playback conversion slot is busy. Try again shortly.')).not.toHaveLength(0);
     expect(hlsCalls.sources).toEqual([]);
+  });
+
+  it('an hls.js player lets the server prune watched segments and restarts where one was pruned', async () => {
+    vi.stubGlobal('MediaSource', { isTypeSupported: () => true });
+    const calls = routeFetch({ status: 201, body: { session_id: 'sess-1', mode: 'remux', playback_url: '/api/playback-sessions/sess-1/index.m3u8', start: 0 } });
+    const { container } = render(<LocalLibraryPlayer itemId="item-3" kind="video" poster={null} title="Clip" />);
+    await waitFor(() => expect(hlsCalls.sources).toHaveLength(1));
+    const media = container.querySelector('video') as HTMLVideoElement;
+    // hls.js empties the element when it is destroyed: position 0, paused.
+    const emptied = () => hlsCalls.destroyed > 0;
+    Object.defineProperty(media, 'currentTime', { configurable: true, get: () => (emptied() ? 0 : 5.4), set: () => undefined });
+    Object.defineProperty(media, 'paused', { configurable: true, get: emptied });
+    media.play = vi.fn().mockResolvedValue(undefined);
+    // A seek back past the retained minute asks for a segment the server already deleted.
+    hlsCalls.handlers[0]('error', missingSegment('Playback segment not found', false));
+
+    await waitFor(() => expect(hlsCalls.sources[1]).toMatch(/\/api\/playback-sessions\/sess-2\/index\.m3u8$/));
+    expect(calls.filter((call) => call.method === 'POST').map((call) => call.url.split('/api')[1])).toEqual([
+      '/library/item-3/playback-sessions?prune_history=true', '/library/item-3/playback-sessions?start=5&prune_history=true',
+    ]);
+    expect(screen.queryByText('Playback of the converted file failed.')).toBeNull();
+    hlsCalls.manifestParsed[0]();
+    expect(media.play).toHaveBeenCalled(); // it was playing before the restart
+  });
+
+  it('a second seek during a restart wins, even into the part the stopped session had', async () => {
+    const calls = routeFetch({ status: 201, body: { session_id: 'sess-1', mode: 'remux', playback_url: '/api/playback-sessions/sess-1/index.m3u8', start: 0 } });
+    const { container } = render(<LocalLibraryPlayer itemId="item-3" kind="video" poster={null} title="Clip" />);
+    await waitFor(() => expect(hlsCalls.sources).toHaveLength(1));
+    const media = container.querySelector('video') as HTMLVideoElement;
+    let position = 45;
+    Object.defineProperty(media, 'currentTime', { configurable: true, get: () => position, set: (value: number) => { position = value; } });
+    fireEvent(media, new Event('seeking')); // past the converted edge (12 s): restarts
+    position = 8;
+    fireEvent(media, new Event('seeking')); // before the new session arrives
+    await waitFor(() => expect(hlsCalls.sources).toHaveLength(2));
+    hlsCalls.manifestParsed[0]();
+    expect(position).toBe(8);
+    // The session it left and the one for 45 s it never played are both stopped.
+    expect(calls.filter((call) => call.url.includes('playback-sessions')).map((call) => `${call.method} ${call.url.split('/').at(-1)}`)).toEqual([
+      'POST playback-sessions', 'DELETE sess-1', 'POST playback-sessions?start=45', 'POST playback-sessions?start=8', 'DELETE sess-2',
+    ]);
+  });
+
+  it('a lost session is still a playback failure, not a restart', async () => {
+    routeFetch({ status: 201, body: { session_id: 'sess-1', mode: 'remux', playback_url: '/api/playback-sessions/sess-1/index.m3u8', start: 0 } });
+    render(<LocalLibraryPlayer itemId="item-3" kind="video" poster={null} title="Clip" />);
+    await waitFor(() => expect(hlsCalls.handlers).toHaveLength(1));
+    // Another tab took this device's slot: restarting would take it back, and the tabs would evict each other forever.
+    hlsCalls.handlers[0]('error', missingSegment('Playback session not found', true));
+    expect((await screen.findAllByText('Playback of the converted file failed.')).length).toBeGreaterThan(0);
+    expect(hlsCalls.sources).toHaveLength(1);
+  });
+
+  it('a playlist refused after an admin stop says so', async () => {
+    routeFetch({ status: 201, body: { session_id: 'sess-1', mode: 'remux', playback_url: '/api/playback-sessions/sess-1/index.m3u8', start: 0 } });
+    render(<LocalLibraryPlayer itemId="item-3" kind="video" poster={null} title="Clip" />);
+    await waitFor(() => expect(hlsCalls.handlers).toHaveLength(1));
+    hlsCalls.handlers[0]('error', refused(403, 'Forbidden', '{"detail":{"code":"stopped_by_admin"}}', true)); // a playlist's body is text
+    expect((await screen.findAllByText('Playback was stopped by the server owner.')).length).toBeGreaterThan(0);
   });
 
   it('restarts the conversion at a seek beyond the converted part, on an absolute timeline (#137)', async () => {

@@ -74,12 +74,46 @@ def test_restart_invalidates_split_derivatives_with_their_source(registry):
         assert not (session.directory / f"{prefix}seg2.m4s").exists()
 
 
-def test_growing_web_playlist_keeps_its_advertised_history(registry):
-    session = start(registry, REMUX)
-    (session.directory / "seg0.m4s").write_bytes(b"old")
-    session.max_requested = 100
+def play_to(session, index, lengths):
+    """List and write segments of these lengths, as if the player had asked for segment ``index``."""
+    (session.directory / "index.m3u8").write_text("#EXTM3U\n" + "".join(f"#EXTINF:{n:.6f},\nseg{i}.m4s\n" for i, n in enumerate(lengths)))
+    for i in range(len(lengths)):
+        (session.directory / f"seg{i}.m4s").write_bytes(b"segment")
+    session.max_requested = index
+
+
+def test_growing_web_playlist_keeps_its_advertised_history_unless_the_player_restarts_behind_it(registry):
+    """Native HLS and Chromecast cannot recover a pruned segment; the hls.js player opts in and restarts there."""
+    kept = start(registry, REMUX)
+    pruned = start(registry, REMUX, device="browser-2", prune_history=True)
+    for session in (kept, pruned):
+        play_to(session, 20, [1] * 4 + [10] * 20)  # segment 20 starts at 164 s
+        (session.directory / "init.mp4").write_bytes(b"init")
     registry.maintain_buffers()
-    assert (session.directory / "seg0.m4s").exists()
+    assert all((kept.directory / f"seg{i}.m4s").exists() for i in range(24))
+    # A minute of media time, not of segments: segment 12 ends 70 s behind the player, segment 13 at 60 s.
+    assert [i for i in range(24) if (pruned.directory / f"seg{i}.m4s").exists()] == list(range(13, 24))
+    assert (pruned.directory / "init.mp4").exists()
+
+
+def test_a_reused_web_session_follows_the_latest_players_history_choice(registry):
+    session = start(registry, REMUX)
+    assert start(registry, REMUX, prune_history=True) is session and session.prune_history
+    assert start(registry, REMUX) is session and not session.prune_history
+
+
+@pytest.mark.parametrize("prune_history", [True, False])
+@pytest.mark.parametrize("stopped_first", [True, False])
+def test_a_pruned_web_session_is_never_reused(registry, prune_history, stopped_first):
+    """A restart at the old start, a second tab or a reload needs the first segments again."""
+    old = start(registry, REMUX, prune_history=True)
+    play_to(old, 40, [4] * 60)
+    registry.maintain_buffers()
+    if stopped_first:  # the restarting player's DELETE and POST can arrive in either order
+        registry.stop(old.id)
+    new = start(registry, REMUX, prune_history=prune_history)
+    registry.stop(old.id)
+    assert new is not old and registry.live() == [new] and new.process.poll() is None
 
 
 def test_buffer_tick_runs_without_a_client_request_and_survives_failure(monkeypatch):

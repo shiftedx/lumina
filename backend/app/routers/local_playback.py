@@ -220,7 +220,7 @@ def open_session(
     db: Session, user: User, item: LibraryItem, *, caps: ClientCaps, request: PlaybackSessionRequest | None = None, start: float = 0,
     device: str = "web", play_session_id: str | None = None, max_bitrate: int | None = None, bandwidth_bps: int | None = None, audio_gain_db: float | None = None,
     seekable: bool = False, exact: bool = False, http_request: Request | None = None, encode_codecs: tuple[str, ...] | None = None,
-    encode_ranges: Mapping[str, frozenset[str]] | None = None,
+    encode_ranges: Mapping[str, frozenset[str]] | None = None, prune_history: bool = False,
 ) -> PlaybackSession:
     """Start or reuse the conversion of one visible item (web route and Jellyfin master.m3u8). Closes ``db`` before waiting.
 
@@ -287,6 +287,7 @@ def open_session(
             start=0 if seekable else start, plan=plan, resume=start if plan else 0,
             device=device, play_session_id=play_session_id, hwaccel_mode=hwaccel_mode, min_free_bytes=min_free,
             cache_cap_bytes=cache_cap, audio_gain_db=audio_gain_db, ffprobe=ffprobe if seekable or decision.video == "encode" else None, resource_admission=admission,
+            prune_history=prune_history and not seekable,
         )
     except SupersededError as exc:  # the member's newer request owns the device slot; this caller already moved on
         playback_resources.restore(admission)
@@ -306,11 +307,11 @@ def open_session(
 
 def start_playback_session(
     item_id: str, request: Request, payload: PlaybackSessionRequest | None = Body(None), start: float = Query(0, ge=0, le=86400 * 7), bandwidth_bps: int | None = Query(None, ge=100_000, le=1_000_000_000),
-    profiles: str | None = Query(None, max_length=2048), exact: bool = False, current_user: User = Depends(get_current_user), db: Session = Depends(get_db, scope="function"),
+    profiles: str | None = Query(None, max_length=2048), exact: bool = False, prune_history: bool = False, current_user: User = Depends(get_current_user), db: Session = Depends(get_db, scope="function"),
 ) -> PlaybackSessionResponse:
     item = visible_item_or_404(db, item_id, current_user)
     device = _playback_device(db, request)
-    session = open_session(db, current_user, item, caps=browser_caps(profiles), request=payload, start=start, device=device, bandwidth_bps=bandwidth_bps, exact=exact, http_request=request)
+    session = open_session(db, current_user, item, caps=browser_caps(profiles), request=payload, start=start, device=device, bandwidth_bps=bandwidth_bps, exact=exact, http_request=request, prune_history=prune_history)
     video = session.info.get("video") or {}
     return PlaybackSessionResponse(session_id=session.id, mode=session.mode, playback_url=f"/api/playback-sessions/{session.id}/index.m3u8", start=session.media_start, kind=session.kind, video_codec=video.get("to"), video_range=video.get("range"))
 

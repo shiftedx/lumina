@@ -640,6 +640,7 @@ private struct TVRequestDetailView: View {
         .navigationTitle("")
         .accessibilityIdentifier("requestDetailScreen")
         .onExitCommand { dismiss() }
+        .onReceive(NotificationCenter.default.publisher(for: .tvNothingToFocus)) { _ in dismiss() }
         .task(id: item.id) { await load() }
         .task(id: item.id) {
             quotaState = initialQuotaState

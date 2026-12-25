@@ -14,18 +14,18 @@ struct TVPageFocus: ViewModifier {
 }
 
 /// Lets tvOS choose the focus again. On a page with a header it would choose the header.
-/// A page that is still loading has nothing to choose, so it closes instead.
+/// A page with nothing to choose closes instead.
 @MainActor func tvResetFocus() {
     let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
     guard let window = scenes.first?.keyWindow, let system = UIFocusSystem.focusSystem(for: window) else { return }
     let previous = system.focusedItem
     system.requestFocusUpdate(to: window)
     system.updateFocusIfNeeded()
-    if let previous, system.focusedItem === previous { NotificationCenter.default.post(name: .tvCloseLoadingPage, object: nil) }
+    if let previous, system.focusedItem === previous { NotificationCenter.default.post(name: .tvNothingToFocus, object: nil) }
 }
 
-private extension Notification.Name {
-    static let tvCloseLoadingPage = Notification.Name("tvCloseLoadingPage")
+extension Notification.Name {
+    static let tvNothingToFocus = Notification.Name("tvNothingToFocus")
 }
 
 /// Every loading page shows a `ProgressView`, so its style is the one place that can close them all.
@@ -34,7 +34,7 @@ private struct TVLoadingStyle: ProgressViewStyle {
 
     func makeBody(configuration: Configuration) -> some View {
         ProgressView(configuration)
-            .onReceive(NotificationCenter.default.publisher(for: .tvCloseLoadingPage)) { _ in dismiss() }
+            .onReceive(NotificationCenter.default.publisher(for: .tvNothingToFocus)) { _ in dismiss() }
     }
 }
 

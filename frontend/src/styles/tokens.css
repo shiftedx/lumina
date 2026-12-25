@@ -203,7 +203,7 @@
   }
 }
 
-/* Mouse/trackpad density; touch and TV keep 44/48px. */
+/* Mouse/trackpad density; touch keeps 44/48px. */
 @media (pointer: fine) and (min-width: 600px) {
   :root {
     --g-control: 44px;

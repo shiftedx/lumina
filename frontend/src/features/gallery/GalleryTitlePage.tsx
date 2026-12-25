@@ -213,7 +213,7 @@ export function GalleryTitlePage({ id, season, user, backLabel, onBack, onEdit, 
     heroTimed.current = true;
     recordMetric('detail_hero_ms', heroLabel.current, sinceNavigation());
   }, []);
-  // The headline, or the problem's heading, takes focus so arrows, Escape and Backspace work from a TV remote.
+  // The headline, or the problem's heading, takes focus so arrows, Escape and Backspace work from the keyboard.
   useEffect(() => { if (data || failed) headingRef.current?.focus({ preventScroll: true }); }, [data?.id, failed]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
     // Hero preload: the clicked summary already names the backdrop rendition.

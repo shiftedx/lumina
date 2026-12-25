@@ -2,7 +2,7 @@ import { SETTINGS_PAGES } from '../src/features/settings/navigation';
 import { expect, test, type Page } from '@playwright/test';
 import { mockAdminFixtures, mockApi, signIn } from './lumina-mock';
 
-/** Settings on a TV at the 1600 px step, by D-pad only. */
+/** Settings at the 1600 px step, by arrow keys only. */
 
 
 
@@ -15,7 +15,7 @@ async function tv(page: Page) {
   await signIn(page);
 }
 
-test('the D-pad moves from search into the direct area navigation', async ({ page }) => {
+test('arrow keys move from search into the direct area navigation', async ({ page }) => {
   await tv(page);
   await page.goto('/settings');
   await page.getByRole('searchbox', { name: 'Search settings' }).focus();
@@ -29,7 +29,7 @@ test('the D-pad moves from search into the direct area navigation', async ({ pag
   await expect(page.getByRole('radio', { name: 'System' })).toBeVisible();
 });
 
-test('the D-pad reaches every section and row without Tab or hover', async ({ page }) => {
+test('arrow keys reach every section and row without Tab or hover', async ({ page }) => {
   await tv(page);
   await page.goto('/settings/playback');
   const nav = page.getByRole('navigation', { name: 'Settings sections' });
@@ -71,8 +71,8 @@ test('the D-pad reaches every section and row without Tab or hover', async ({ pa
   await expect(page.locator('#settings-group-diagnostics')).toBeFocused();
 });
 
-// The 10-foot step is for touch screens and TV remotes; a mouse gets the 36px desktop control (tokens.css).
-test.describe('on a touch screen or TV', () => {
+// A mouse gets the smaller desktop control (tokens.css).
+test.describe('on a touch screen', () => {
   test.use({ hasTouch: true });
   test('every Settings target is at least 48 px tall at the 1600 px step, and each ⓘ is 48 px wide', async ({ page }) => {
     test.setTimeout(240_000);

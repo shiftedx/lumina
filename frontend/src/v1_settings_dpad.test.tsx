@@ -14,7 +14,7 @@ function shell() {
   return props;
 }
 
-describe('Settings on a D-pad', () => {
+describe('Settings by arrow keys', () => {
   it('moves from persistent search to category links and between them', () => {
     shell();
     const search = screen.getByRole('searchbox', { name: 'Search settings' });

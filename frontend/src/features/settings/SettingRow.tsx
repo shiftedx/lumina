@@ -13,7 +13,7 @@ export type SettingRowProps = { id: string; label: string; info: string; descrip
 /** The row's heading and description ids, so a lone SettingSwitch is named by the row label instead of repeating it. */
 const RowContext = createContext<{ labelId: string; descId?: string } | null>(null);
 
-/** Label, description, ⓘ, control, and an optional live detail slot. A D-pad row: Left/Right move between its controls. */
+/** Label, description, ⓘ, control, and an optional live detail slot. Left/Right move between its controls. */
 export function SettingRow({ id, label, info, description, advanced = false, layout = 'inline', detail, children }: SettingRowProps) {
   const dom = settingDomId(id);
   const descId = description ? `${dom}-desc` : undefined;

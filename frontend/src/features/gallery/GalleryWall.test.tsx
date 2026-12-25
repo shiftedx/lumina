@@ -181,7 +181,7 @@ describe('GalleryWall', () => {
     expect(document.activeElement).toBe(poster);
   });
 
-  it('moves Left/Right across the toolbar on a TV remote, out of the Sort select too', async () => {
+  it('moves Left/Right across the toolbar by arrow key, out of the Sort select too', async () => {
     vi.spyOn(api, 'listTitles').mockResolvedValue(page(12, { total: 12 }));
     render(<Harness />);
     await screen.findByRole('button', { name: /^Title 0,/ });
@@ -201,7 +201,7 @@ describe('GalleryWall', () => {
     expect(document.activeElement).toBe(find);
   });
 
-  it('never traps a TV remote in the Find field: the caret moves inside, arrows leave at its ends, Down reaches the grid', async () => {
+  it('never traps the keyboard in the Find field: the caret moves inside, arrows leave at its ends, Down reaches the grid', async () => {
     vi.spyOn(api, 'listTitles').mockResolvedValue(page(12, { total: 12 }));
     render(<Harness />);
     const poster = await screen.findByRole('button', { name: /^Title 0,/ });

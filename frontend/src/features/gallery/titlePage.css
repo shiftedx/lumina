@@ -128,7 +128,7 @@
   .t-quotes { grid-template-columns: minmax(0, 1fr); }
 }
 
-/* 10-foot step, every control >= 48px. */
+/* Every control >= 48px. */
 @media (min-width: 1600px) {
   .t-versions label, .gallery.t-page .t-back { min-height: var(--g-control); }
 }

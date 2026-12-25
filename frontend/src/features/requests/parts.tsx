@@ -72,7 +72,7 @@ export function CatalogCard({ item, size = 'normal' }: { item: CatalogItem; size
 
 const POINTER = '(hover: hover) and (pointer: fine)';
 
-/** A horizontally scrolling, snapping rail with arrow buttons on pointer devices and d-pad focus (data-focus-row). */
+/** A horizontally scrolling, snapping rail with arrow buttons on pointer devices and arrow-key focus (data-focus-row). */
 export function Rail({ id, title, kicker, seeAll, children, prominent = false, count }: { id: string; title: string; kicker?: string; seeAll?: () => void; children: ReactNode; prominent?: boolean; count: number }) {
   const row = useRef<HTMLUListElement>(null);
   const [ends, setEnds] = useState({ left: false, right: false });

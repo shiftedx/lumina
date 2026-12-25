@@ -94,7 +94,7 @@ describe('FetchedShelf', () => {
     const nextUp = await screen.findByRole('region', { name: 'Next up' });
     await waitFor(() => expect(nextUp.querySelector('.h-shelf-error')?.textContent).toContain('Lumina could not load Next up.'));
     const tryAgain = within(nextUp).getByRole('button', { name: 'Try again' });
-    expect(tryAgain.hasAttribute('data-focus-item')).toBe(true); // E-I3: reachable by arrow keys and a TV remote
+    expect(tryAgain.hasAttribute('data-focus-item')).toBe(true); // E-I3: reachable by arrow keys
     fireEvent.click(tryAgain);
     await screen.findByRole('button', { name: 'Harbor Lights, S2 · E5' });
     expect(api.listNextUp).toHaveBeenCalledTimes(2);
@@ -116,7 +116,7 @@ describe('FetchedShelf', () => {
     render(shelf('new_anime', { actions: shelfActions }));
     Observer.near();
     const seeAll = await screen.findByRole('button', { name: 'See all' });
-    expect(seeAll.hasAttribute('data-focus-item')).toBe(true); // E-I3: reachable by arrow keys and a TV remote
+    expect(seeAll.hasAttribute('data-focus-item')).toBe(true); // E-I3: reachable by arrow keys
     fireEvent.click(seeAll);
     expect(shelfActions.onOpenRoute).toHaveBeenCalledWith({ surface: 'library', view: 'anime' });
   });

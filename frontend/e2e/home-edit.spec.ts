@@ -5,7 +5,7 @@ import { albumSummary, episodeSummary, stillItem } from '../src/test/galleryFixt
 import { continueEntry, homeMovie, mockHome } from './home-mock';
 import { mockApi, signIn } from './lumina-mock';
 
-/** Editing Home by keyboard, pointer, touch and TV remote; persistence through PUT /api/settings/me. */
+/** Editing Home by keyboard, pointer and touch; persistence through PUT /api/settings/me. */
 
 type Saved = Array<{ ui_prefs?: { home_shelves?: Array<{ id: string; visible: boolean }> | null } }>;
 
@@ -136,7 +136,7 @@ test('Reset writes null, then Undo restores the previous layout', async ({ page 
   await expect.poll(() => lastLayout(saved)?.[0]).toEqual({ id: 'recent_music', visible: true });
 });
 
-test('TV remote at 1920×1080: arrows reach Resume and the shelves; edit with arrows and Enter; Back cancels, then leaves', async ({ page }) => {
+test('keyboard at 1920×1080: arrows reach Resume and the shelves; edit with arrows and Enter; Back cancels, then leaves', async ({ page }) => {
   await openHome(page, {}, { width: 1920, height: 1080 });
   await page.locator('.home h1').focus();
   await page.keyboard.press('ArrowDown');
@@ -163,7 +163,7 @@ test('TV remote at 1920×1080: arrows reach Resume and the shelves; edit with ar
   await expect(page.getByRole('button', { name: /account menu$/ })).toBeFocused();
 });
 
-test('TV remote reaches Reset to default and Done below the last row (E-I3)', async ({ page }) => {
+test('arrow keys reach Reset to default and Done below the last row (E-I3)', async ({ page }) => {
   await openHome(page, {}, { width: 1920, height: 1080 });
   await openHomeEditor(page);
   await handle(page, 'Continue listening').focus();

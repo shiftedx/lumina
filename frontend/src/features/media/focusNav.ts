@@ -12,7 +12,7 @@ const OWNS_HORIZONTAL_ARROWS = '[role="tablist"], [role="radiogroup"], input[typ
 // The art menu's ⋯ is a Tab stop only: arrows move between cards, never onto the corner of one.
 const UNREACHABLE = '[hidden], details:not([open]) > :not(summary), .g-art-menu';
 
-/** Escape or Backspace outside a text field or dialog: the TV remote's Back. Callers do the leaving. */
+/** Escape or Backspace outside a text field or dialog means Back. Callers do the leaving. */
 export function isBackKey(event: KeyboardEvent<HTMLElement>) {
   return (event.key === 'Escape' || event.key === 'Backspace') && !event.defaultPrevented && !(event.target as HTMLElement).closest('input, textarea, select, [role="combobox"], [role="listbox"], dialog, [role="dialog"], [contenteditable="true"]');
 }
@@ -20,9 +20,9 @@ export function isBackKey(event: KeyboardEvent<HTMLElement>) {
 export type MoveFocusOptions = {
   /** What arrow keys move between; defaults to FOCUS_TARGETS (cards, rows, title actions). */
   targets?: string;
-  /** Fields matching this give Up/Down back to navigation while Left/Right keep editing (Settings on a TV remote). */
+  /** Fields matching this give Up/Down back to navigation while Left/Right keep editing (Settings). */
   verticalExit?: string;
-  /** Fields matching this give Left/Right back to navigation (a toolbar's <select> on a TV remote). */
+  /** Fields matching this give Left/Right back to navigation (a toolbar's <select>). */
   horizontalExit?: string;
 };
 
@@ -60,7 +60,7 @@ export function nearestVertical(boxes: Box[], from: number, direction: 1 | -1): 
 }
 
 /**
- * Roving arrow-key focus for TV remotes and keyboards. Left/Right step through the
+ * Roving arrow-key focus for keyboards. Left/Right step through the
  * focused item's `[data-focus-row]` (else the whole container) in DOM order; Up/Down jump to the
  * nearest item in the next visual line; from a non-target, either direction reaches the nearest
  * target. Enter activates the focused button natively.

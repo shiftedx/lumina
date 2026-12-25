@@ -1,7 +1,7 @@
 /**
  * Home's edit mode: every catalogue shelf as one row with a drag handle, a show/hide switch and Move up /
- * Move down. Every change is applied and saved at once through onChange; there is no Cancel. Keyboard
- * and TV remote pick a shelf up with Space or Enter on its handle; pointers drag the handle. Announcements go to one
+ * Move down. Every change is applied and saved at once through onChange; there is no Cancel. Keyboards
+ * pick a shelf up with Space or Enter on its handle; pointers drag the handle. Announcements go to one
  * polite live region, except "Home layout saved." and the Reset message, which HomeSurface says.
  *
  */
@@ -21,11 +21,11 @@ export type HomeEditorProps = {
   empty: ReadonlySet<HomeShelfId>;
   /** Every change, applied and saved at once. null = Reset to default. */
   onChange: (next: HomeShelfPref[] | null) => void;
-  /** Done, or Escape / remote Back while no shelf is picked up. */
+  /** Done, or Escape / Back while no shelf is picked up. */
   onDone: () => void;
 };
 
-/** Escape on keyboards; TV remotes send GoBack or BrowserBack, and Backspace is Back as elsewhere in the app. */
+/** Some remotes and keyboards send GoBack or BrowserBack; Backspace is Back as elsewhere in the app. */
 const BACK_KEYS = new Set(['Escape', 'GoBack', 'BrowserBack', 'Backspace']);
 type Part = 'handle' | 'switch' | 'up' | 'down';
 /** The row lifts after this much vertical movement; closer to the viewport edge than EDGE_PX scrolls, up to MAX_SCROLL_PX a frame. */

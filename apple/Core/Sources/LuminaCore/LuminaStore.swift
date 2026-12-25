@@ -772,6 +772,7 @@ public struct PlaybackRefresh: Equatable, Sendable {
 
     private func performLibraryLoad(search: String, kind: VideoBrowseKind, sort: VideoSort, filters: VideoFilters, generation: Int) async {
         guard !Task.isCancelled, generation == libraryGeneration, let active = session else { return }
+        var query = LibraryQuery(search: search, kind: kind, sort: sort, filters: filters)
         // Kept while offline too, so reconnecting loads what the viewer last asked for.
         currentSearch = search
         videoKind = kind
@@ -820,7 +821,7 @@ public struct PlaybackRefresh: Equatable, Sendable {
                 householdCollectionsError = household.errorMessage
                 switch franchises {
                 case let .success(page):
-                    loadedLibraryQuery = LibraryQuery(search: search, kind: kind, sort: sort, filters: filters, preloadCatalog: false)
+                    loadedLibraryQuery = query
                     items = page.items.filter { $0.type == "BoxSet" }
                     nextIndex = (page.startIndex ?? 0) + page.items.count
                     hasMore = !page.items.isEmpty && nextIndex < page.total
@@ -832,12 +833,13 @@ public struct PlaybackRefresh: Equatable, Sendable {
                 }
                 return
             }
-            // An out-of-date wall is replaced as far as it had loaded, so the title the viewer left is still on it.
-            let shown = wallIsOutOfDate && wallQuery == LibraryQuery(search: search, kind: kind, sort: sort, filters: filters) ? nextIndex : 0
+            // The same video wall is replaced as far as it had loaded, so the title the viewer left is still on it.
+            // Collections returned above, with their first page only.
+            let shown = wallQuery == query ? nextIndex : 0
             var titles = [MediaItem]()
             var page: ItemPage
             repeat {
-                page = try await client.items(origin: active.serverURL, token: active.accessToken, deviceID: active.deviceID, search: search, start: titles.count, types: kind.itemTypes, sort: sort, parentID: videoParentID, sourceProvider: videoSourceProvider, luminaCategory: videoLuminaCategory, filters: filters, catalog: catalogEnabled, limit: shown - titles.count + 50)
+                page = try await client.items(origin: active.serverURL, token: active.accessToken, deviceID: active.deviceID, search: search, start: titles.count, types: kind.itemTypes, sort: sort, parentID: videoParentID, sourceProvider: videoSourceProvider, luminaCategory: videoLuminaCategory, filters: filters, catalog: catalogEnabled, limit: min(500, shown - titles.count + 50))
                 guard !Task.isCancelled, generation == libraryGeneration, isCurrent(active) else { return }
                 titles += page.items
             } while !page.items.isEmpty && titles.count < min(shown, page.total)
@@ -846,7 +848,8 @@ public struct PlaybackRefresh: Equatable, Sendable {
             items = titles.filter { ($0.isPlayable || $0.isCollection) && !$0.isAudio }
             householdCollections = household.items
             householdCollectionsError = household.errorMessage
-            loadedLibraryQuery = LibraryQuery(search: search, kind: kind, sort: sort, filters: filters, preloadCatalog: catalogEnabled)
+            query.preloadCatalog = catalogEnabled
+            loadedLibraryQuery = query
             nextIndex = titles.count
             hasMore = !page.items.isEmpty && nextIndex < page.total
             if supportsLibraryAlphabet {
@@ -939,7 +942,13 @@ public struct PlaybackRefresh: Equatable, Sendable {
     public func loadMore() async {
         if let catalogTask { await catalogTask.value; return }
         errorMessage = nil
-        await loadMoreLibraryPage()
+        let generation = libraryGeneration
+        var start: Int
+        repeat {
+            start = nextIndex
+            await loadMoreLibraryPage()
+            // Lower means a watched title left meanwhile and the page was discarded.
+        } while nextIndex < start && generation == libraryGeneration
         startCatalogPreload()
     }
 
@@ -1084,6 +1093,13 @@ public struct PlaybackRefresh: Equatable, Sendable {
         async let played = refetch(item.id, for: active)
         async let playedSeries = refetch(seriesID, for: active)
         let (fresh, freshSeries) = await (played, playedSeries)
+        // A wall load that began before the progress was saved would bring the old progress back.
+        // Waiting for the same load twice would never end: its caller clears `libraryTask` a moment later.
+        var wallLoad: Task<Void, Never>?
+        while wallLoad != libraryTask {
+            wallLoad = libraryTask
+            await wallLoad?.value
+        }
         guard let fresh, isCurrent(active) else { return }
         replaceCachedItem(fresh)
         if let freshSeries { replaceCachedItem(freshSeries) }

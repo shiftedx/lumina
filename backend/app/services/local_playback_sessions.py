@@ -288,11 +288,11 @@ def _joined_run(run: HlsRun, decision: Decision) -> tuple[list[str], list[str], 
     stop_reading = ["-t", f"{last + 0.2:.6f}"] if last is not None else []
     # Half a millisecond early everywhere: Matroska rounds its timestamps to one. The state is 0 before the run's keyframe,
     # 1 in the run and 2 from the next one's on. It goes by decode order: with open GOPs, pictures shown before a keyframe
-    # follow it. They also need a decode time before their display time, or ffmpeg moves them later, and the first
-    # packet's distance between the two is in init.mp4, which all runs share.
+    # follow it. They also need a decode time before their display time, or ffmpeg moves them later. The first packet's
+    # distance between the two is in init.mp4, which all runs share, and decode times must keep rising from run to run.
     begins = f"key*gte(pts*tb,{first - 0.0005:.6f})" if first else "key"
     ends = f"key*gte(pts*tb,{last - 0.0005:.6f})" if last is not None else "0"
-    video = f"noise=drop='not(eq(st(0,if({ends},2,if(ld(0),ld(0),{begins}))),1))',setts=pts=PTS:dts='if(N,DTS-0.25/TB,PTS-0.5/TB)'"
+    video = f"noise=drop='not(eq(st(0,if({ends},2,if(ld(0),ld(0),{begins}))),1))',setts=pts=PTS:dts='max(if(N,DTS,PTS)-0.5/TB,PREV_OUTDTS+1)'"
     filters: list[str] = []
     if decision.audio == "encode":
         frame = AAC_FRAME / AUDIO_RATE

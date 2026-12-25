@@ -154,18 +154,17 @@ def test_audio_of_separate_runs_joins_without_overlap_or_gap(tmp_path: Path, mon
 
 
 def packet_times(url: str) -> dict[str, list[float]]:
-    """Every packet's timestamp, by stream type, in order."""
+    """Every packet's display time by stream type, sorted, and the pictures' decode times as stored."""
     out = subprocess.run(
-        ["ffprobe", "-v", "error", "-show_entries", "packet=codec_type,pts_time", "-of", "json", url], capture_output=True, text=True, check=True,
+        ["ffprobe", "-v", "error", "-show_entries", "packet=codec_type,pts_time,dts_time", "-of", "json", url], capture_output=True, text=True, check=True,
     ).stdout
-    times: dict[str, list[float]] = {"video": [], "audio": []}
-    for packet in json.loads(out)["packets"]:
-        times[packet["codec_type"]].append(float(packet["pts_time"]))
-    return {kind: sorted(stamps) for kind, stamps in times.items()}
+    packets = json.loads(out)["packets"]
+    times = {kind: sorted(float(packet["pts_time"]) for packet in packets if packet["codec_type"] == kind) for kind in ("video", "audio")}
+    return {**times, "decode": [float(packet.get("dts_time", "nan")) for packet in packets if packet["codec_type"] == "video"]}
 
 
 @needs_ffmpeg
-@pytest.mark.parametrize("kind", ["transport stream", "close keyframes", "open GOP"])
+@pytest.mark.parametrize("kind", ["transport stream", "close keyframes", "open GOP", "late picture"])
 def test_runs_hold_every_picture_once_and_at_its_own_time(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str) -> None:
     """Where a seek lands depends on the container, on B-frames and on how far apart the keyframes are; a run's contents must not."""
     monkeypatch.setattr(jh, "CHUNK_SEGMENTS", 2)
@@ -174,15 +173,17 @@ def test_runs_hold_every_picture_once_and_at_its_own_time(tmp_path: Path, monkey
         "transport stream": ["-g", "120", "-sc_threshold", "0"],  # its clock starts late, and a run has fewer keyframes than seconds
         "close keyframes": ["-g", "1000", "-bf", "0", "-force_key_frames", "0.08,8,8.1,16"],
         "open GOP": ["-x264-params", "open-gop=1:keyint=120:min-keyint=120:scenecut=0:bframes=3:b-adapt=0"],
+        "late picture": ["-g", "96", "-sc_threshold", "0"],
     }[kind]
-    source = tmp_path / ("clip.ts" if kind == "transport stream" else "clip.mkv")
-    # The sound starts 0.3 s after the picture, so an offset taken from one stream alone shows up.
+    source = tmp_path / {"transport stream": "clip.ts", "late picture": "clip.mp4"}.get(kind, "clip.mkv")
+    # Picture and sound start apart, so an offset taken from one of them alone shows up.
+    delays = ("1", "0") if kind == "late picture" else ("0", "0.3")
     subprocess.run(
-        ["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc2=size=320x180:rate=24:duration=24", "-itsoffset", "0.3", "-f", "lavfi", "-i", "sine=duration=23.5",
+        ["ffmpeg", "-v", "error", "-itsoffset", delays[0], "-f", "lavfi", "-i", "testsrc2=size=320x180:rate=24:duration=22", "-itsoffset", delays[1], "-f", "lavfi", "-i", "sine=duration=22",
          "-c:v", "libx264", "-preset", "veryfast", "-pix_fmt", "yuv420p", *video, "-c:a", "ac3", str(source)], check=True, timeout=60,
     )
     plan = jh.plan_for("copy", "ffprobe", source, {"duration": 24.0}, 0)
-    assert plan.indexed is (kind != "transport stream") and len(plan.anchors) > 1
+    assert plan.indexed is (source.suffix == ".mkv") and len(plan.anchors) > 1
     decision = Decision(mode="transcode", video="copy", audio="encode", video_index=0, audio_index=1, audio_channels=2)
     out = tmp_path / "out"
     out.mkdir()
@@ -192,6 +193,8 @@ def test_runs_hold_every_picture_once_and_at_its_own_time(tmp_path: Path, monkey
     segments = [packet_times(f"concat:{out / 'init.mp4'}|{out / f'seg{index}.m4s'}") for index in range(len(plan.starts))]
     original = packet_times(str(source))
     assert sorted(stamp for segment in segments for stamp in segment["video"]) == pytest.approx(original["video"], abs=0.0015)
+    decode = [stamp for segment in segments for stamp in segment["decode"]]
+    assert all(later > stamp for stamp, later in zip(decode, decode[1:]))  # or a player skips the picture that starts a run
     sound = [stamp for segment in segments for stamp in segment["audio"]]
     assert sound[0] < original["audio"][0] + 0.035  # a run that starts before the sound begins with silence
     assert [round(later - stamp, 4) for stamp, later in zip(sound, sound[1:])] == pytest.approx([1024 / 48000] * (len(sound) - 1), abs=0.0002)

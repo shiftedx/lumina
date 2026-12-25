@@ -73,6 +73,25 @@ describe('converted local playback', () => {
     expect(media.play).toHaveBeenCalled(); // it was playing before the restart
   });
 
+  it('a second seek during a restart wins, even into the part the stopped session had', async () => {
+    const calls = routeFetch({ status: 201, body: { session_id: 'sess-1', mode: 'remux', playback_url: '/api/playback-sessions/sess-1/index.m3u8', start: 0 } });
+    const { container } = render(<LocalLibraryPlayer itemId="item-3" kind="video" poster={null} title="Clip" />);
+    await waitFor(() => expect(hlsCalls.sources).toHaveLength(1));
+    const media = container.querySelector('video') as HTMLVideoElement;
+    let position = 45;
+    Object.defineProperty(media, 'currentTime', { configurable: true, get: () => position, set: (value: number) => { position = value; } });
+    fireEvent(media, new Event('seeking')); // past the converted edge (12 s): restarts
+    position = 8;
+    fireEvent(media, new Event('seeking')); // before the new session arrives
+    await waitFor(() => expect(hlsCalls.sources).toHaveLength(2));
+    hlsCalls.manifestParsed[0]();
+    expect(position).toBe(8);
+    // The session it left and the one for 45 s it never played are both stopped.
+    expect(calls.filter((call) => call.url.includes('playback-sessions')).map((call) => `${call.method} ${call.url.split('/').at(-1)}`)).toEqual([
+      'POST playback-sessions', 'DELETE sess-1', 'POST playback-sessions?start=45', 'POST playback-sessions?start=8', 'DELETE sess-2',
+    ]);
+  });
+
   it('a lost session is still a playback failure, not a restart', async () => {
     routeFetch({ status: 201, body: { session_id: 'sess-1', mode: 'remux', playback_url: '/api/playback-sessions/sess-1/index.m3u8', start: 0 } });
     render(<LocalLibraryPlayer itemId="item-3" kind="video" poster={null} title="Clip" />);

@@ -312,7 +312,9 @@ export function LocalLibraryPlayer({ itemId, kind, poster, extensions, onLoadedM
       });
       stopFirstFrame = onFirstFrame(media, () => { if (player.config) player.config.maxBufferLength = NORMAL_BUFFER_SECONDS; });
       hls = player;
+      let restarting = false;
       const restartHere = () => {
+        restarting = true;
         player.stopLoad();
         resumePlayingRef.current = !media.paused;
         restartedRef.current = true;
@@ -320,7 +322,8 @@ export function LocalLibraryPlayer({ itemId, kind, poster, extensions, onLoadedM
       };
       // Registered before hls.js attaches, so this runs before it reacts to the seek.
       onSeeking = () => {
-        if (!needsRestart(media.currentTime, session.start, player.latestLevelDetails?.edge)) return;
+        // Once a restart has stopped loading, only another one follows a second seek (a drag on the timeline).
+        if (!restarting && !needsRestart(media.currentTime, session.start, player.latestLevelDetails?.edge)) return;
         restartHere();
       };
       media.addEventListener('seeking', onSeeking);

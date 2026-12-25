@@ -113,6 +113,7 @@ struct TVHomeView<Header: View>: View {
     let onOpen: (MediaItem) -> Void
     let onPlayback: (PlaybackRequest) -> Void
     let focusRequest: Int
+    let isCovered: Bool
     let pageFocusRequest: Int
     let onRequestHeaderFocus: () -> Void
     @ViewBuilder let header: Header
@@ -152,6 +153,7 @@ struct TVHomeView<Header: View>: View {
                             onOpen: onOpen,
                             onPlayback: onPlayback,
                             focusRequest: focusRequest,
+                            isCovered: isCovered,
                             onRequestHeaderFocus: onRequestHeaderFocus,
                             minimumHeight: showsContinueWatching
                                 ? min(560, max(440, geometry.size.height * 0.50))

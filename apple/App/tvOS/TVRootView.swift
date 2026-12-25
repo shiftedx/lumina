@@ -26,6 +26,7 @@ public struct TVRootView: View {
     @State private var path: [MediaItem] = []
     @State private var playbackRequest: PlaybackRequest?
     @State private var presentedPlaybackRequest: PlaybackRequest?
+    @State private var audioPlayerPresented = false
     @State private var libraryGeneration = 0
     @State private var isStandby = false
     @AppStorage("lumina.tv.lastSuccessfulServerOrigin") private var lastSuccessfulServerOrigin = ""
@@ -43,7 +44,8 @@ public struct TVRootView: View {
                 if store.session == nil {
                     TVConnectionView(store: store)
                 } else {
-                    TVLibraryView(store: store, isAtNavigationRoot: path.isEmpty, pageFocusRequest: pageFocusRequest) { item in
+                    TVLibraryView(store: store, isAtNavigationRoot: path.isEmpty,
+                                  isCovered: playbackRequest != nil || audioPlayerPresented, pageFocusRequest: pageFocusRequest) { item in
                         path.append(item)
                     } onPlayback: { request in
                         playbackRequest = request
@@ -124,7 +126,7 @@ public struct TVRootView: View {
                             .padding(.vertical, 12)
                             .background(LuminaTheme.theater)
                     }
-                    NativeNowPlayingBar(store: store) {
+                    NativeNowPlayingBar(store: store, isPlayerPresented: $audioPlayerPresented) {
                         if path.isEmpty { pageFocusRequest += 1 } else { tvResetFocus() }
                     }
                 }

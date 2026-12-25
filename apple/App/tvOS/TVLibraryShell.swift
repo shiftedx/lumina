@@ -51,6 +51,8 @@ enum TVLibraryHeaderFocus: Hashable {
 struct TVLibraryView: View {
     let store: LuminaStore
     let isAtNavigationRoot: Bool
+    /// A player or the resume choice is on screen.
+    let isCovered: Bool
     let pageFocusRequest: Int
     let onOpen: (MediaItem) -> Void
     let onPlayback: (PlaybackRequest) -> Void
@@ -95,6 +97,7 @@ struct TVLibraryView: View {
                                 onOpen: onOpen,
                                 onPlayback: onPlayback,
                                 focusRequest: contentFocusRequest,
+                                isCovered: isCovered || !isAtNavigationRoot || homeSearchPresented,
                                 pageFocusRequest: pageFocusRequest,
                                 onRequestHeaderFocus: { focusActiveHeader() },
                                 header: { navigationHeader(topInset: max(geometry.safeAreaInsets.top, geometry.frame(in: .global).minY)) }

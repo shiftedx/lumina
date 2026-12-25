@@ -17,6 +17,7 @@ struct TVFeaturedView: View {
     let onOpen: (MediaItem) -> Void
     let onPlayback: (PlaybackRequest) -> Void
     let focusRequest: Int
+    let isCovered: Bool
     let onRequestHeaderFocus: () -> Void
     var minimumHeight: CGFloat
     var onWatchlistChanged: @MainActor () async -> Void = {}
@@ -31,7 +32,7 @@ struct TVFeaturedView: View {
         FeaturedShelf(
             items: items ?? store.featuredItems,
             store: store,
-            isInteracting: preparing || focusedAction != nil || !heroIsVisible,
+            isInteracting: preparing || isCovered || focusedAction != nil || !heroIsVisible,
             showsOverview: false,
             showsContext: false,
             showsMetadata: false,

@@ -253,6 +253,46 @@ extension LuminaCoreTests {
         XCTAssertEqual(try body(requests.all[1])["IsPaused"] as? Bool, true)
     }
 
+    func testTimedOutProgressReportThrowsWithoutTakingTheAppOffline() async throws {
+        let item = try JSONDecoder().decode(MediaItem.self, from: json(movie()))
+        let paths = PathCounter()
+        MockURLProtocol.handler = { request in
+            let path = request.url!.path
+            let attempt = paths.next(path)
+            switch path {
+            case "/Users/Me": return coreResponse(request, json: ["Id": "user-1", "Name": "member"])
+            case "/Items", "/UserItems/Resume", "/Shows/NextUp": return coreResponse(request, json: page(items: []))
+            case "/Sessions/Playing/Progress":
+                if attempt == 1 { throw URLError(.timedOut) }
+                return coreResponse(request, status: 204)
+            default: return coreResponse(request, status: 404)
+            }
+        }
+        let client = LuminaClient(configuration: mockConfiguration())
+        let session = syntheticKeychainSession()
+        let store = LuminaStore(client: client, credentials: TestCredentials(session: session),
+                                connectivity: LuminaConnectivity(status: .online, monitoringEnabled: false))
+        await store.restore()
+        let info = try JSONDecoder().decode(PlaybackInfo.self, from: json([
+            "PlaySessionId": "session-1",
+            "MediaSources": [["Id": "source-1", "Container": "mp4", "SupportsDirectPlay": true, "SupportsTranscoding": false]],
+        ]))
+        let request = try client.playbackRequest(origin: session.serverURL, token: session.accessToken, item: item, result: info)
+
+        do {
+            try await store.reportPlayback(event: .progress, request: request, positionSeconds: 5, isPaused: false)
+            XCTFail("A report that did not reach the server must surface the sync warning.")
+        } catch {
+            XCTAssertEqual((error as? URLError)?.code, .timedOut)
+        }
+        XCTAssertFalse(store.isOffline)
+
+        try await store.reportPlayback(event: .progress, request: request, positionSeconds: 10, isPaused: false)
+
+        XCTAssertEqual(paths.count(for: "/Sessions/Playing/Progress"), 2)
+        XCTAssertEqual(paths.count(for: "/Users/Me"), 1, "A failed report must not start a connection check.")
+    }
+
     func testPlaybackInfoUsesInjectedNativeCodecAndRangeCapabilities() async throws {
         let capabilities = NativeVideoCapabilities(
             directMP4: [.h264: [.sdr], .hevc: [.sdr, .hdr10, .hlg], .av1: [.sdr]],

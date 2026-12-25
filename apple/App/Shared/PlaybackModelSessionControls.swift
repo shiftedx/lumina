@@ -593,6 +593,7 @@ extension PlaybackModel {
         pendingReports.append((event, reportedRequest, reportedPosition, paused))
         guard reportQueue == nil else { return }
         reportQueue = Task { [self] in
+            var isRetryingStop = false
             while !pendingReports.isEmpty {
                 let report = pendingReports.removeFirst()
                 do {
@@ -601,10 +602,14 @@ extension PlaybackModel {
                                                    positionSeconds: report.seconds, isPaused: report.paused)
                     recordPlaybackDiagnostic(.reportAcknowledged, requestedPosition: report.seconds, nativeReason: diagnosticReportCode(report.event))
                     syncError = nil
+                    isRetryingStop = false
                     if case .stop = report.event { await store.refresh() }
                 } catch {
                     recordPlaybackDiagnostic(.reportFailed, requestedPosition: report.seconds, nativeReason: diagnosticReportCode(report.event))
                     syncError = report.request.item.isAudio ? "Listening progress could not sync. Check the server connection." : "Watch progress could not sync. Check the server connection."
+                    // Reports carry no timestamp. Resend a final position once, and only when nothing newer is queued.
+                    isRetryingStop = report.event == .stop && pendingReports.isEmpty && !isRetryingStop
+                    if isRetryingStop { pendingReports.append(report) }
                 }
             }
             reportQueue = nil

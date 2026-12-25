@@ -13,6 +13,7 @@ public enum NavigationLoadState: Equatable, Sendable {
     public private(set) var session: LuminaSession? {
         didSet {
             if oldValue?.serverURL != session?.serverURL || oldValue?.accessToken != session?.accessToken || oldValue?.userID != session?.userID {
+                stopServerChecks()
                 ArtworkImageCache.shared.removeAll(includingDisk: oldValue != nil)
                 if oldValue != nil { metadataCache?.clear() }
                 readyArtworkFramings.removeAll()
@@ -157,6 +158,11 @@ public enum NavigationLoadState: Equatable, Sendable {
     private var catalogBackgrounded = false
     private var catalogEnabled = false
     private var isConnectivityRefreshInFlight = false
+    @ObservationIgnored private var serverCheck: Task<Void, Never>?
+    @ObservationIgnored private var serverRetry: Task<Void, Never>?
+    @ObservationIgnored private var serverRetryAttempt = 0
+    /// The last delay repeats until the server answers.
+    @ObservationIgnored var serverRetryDelays: [Duration] = [.seconds(5), .seconds(10), .seconds(20), .seconds(30)]
     private var nextIndex = 0
     private var libraryGeneration = 0
     private var readyArtworkFramings = [URL: HeroFraming]()
@@ -231,8 +237,17 @@ public enum NavigationLoadState: Equatable, Sendable {
         let checked = try await client.me(origin: returnedOrigin, token: signedIn.token, deviceID: deviceID)
         let saved = LuminaSession(serverURL: returnedOrigin, accessToken: signedIn.token, userID: checked.id,
                                   username: checked.name, serverName: signedIn.serverName, deviceID: deviceID)
+        try await finishSignIn(saved)
+    }
+
+    private func finishSignIn(_ saved: LuminaSession) async throws {
         try credentials.save(session: saved)
         session = saved
+        connectivityStatus = .online
+        // The first path callback must not repeat the load below.
+        isConnectivityRefreshInFlight = true
+        defer { isConnectivityRefreshInFlight = false }
+        startConnectivityMonitoring()
         await refresh()
     }
 
@@ -270,9 +285,7 @@ public enum NavigationLoadState: Equatable, Sendable {
         guard session == nil else { throw LuminaError.notSignedIn }
         let saved = LuminaSession(serverURL: origin, accessToken: signedIn.token, userID: checked.id,
                                   username: checked.name, serverName: signedIn.serverName, deviceID: deviceID)
-        try credentials.save(session: saved)
-        session = saved
-        await refresh()
+        try await finishSignIn(saved)
     }
 
     public func inspectTVPairing(code: String) async throws -> TVPairingInspection {
@@ -305,8 +318,8 @@ public enum NavigationLoadState: Equatable, Sendable {
 
     private func didChangeConnectivity(_ status: LuminaConnectivity.Status) {
         guard status == .online else {
-            connectivityStatus = .offline
-            presentOfflineItems()
+            stopServerChecks()
+            goOffline()
             return
         }
         guard session != nil else {
@@ -318,9 +331,62 @@ public enum NavigationLoadState: Equatable, Sendable {
         Task { [weak self] in await self?.refreshConnectivity() }
     }
 
+    private func goOffline() {
+        connectivityStatus = .offline
+        presentOfflineItems()
+        scheduleServerRetry()
+    }
+
+    /// Queues the next check while the route is usable but the server is not. Each failed
+    /// check queues the one after it, and only one can be waiting.
+    private func scheduleServerRetry() {
+        guard isOffline, connectivity.status != .offline, session != nil, serverRetry == nil else { return }
+        let delay = serverRetryDelays[min(serverRetryAttempt, serverRetryDelays.count - 1)]
+        serverRetryAttempt += 1
+        serverRetry = Task { [weak self] in
+            try? await Task.sleep(for: delay)
+            guard !Task.isCancelled, let self else { return }
+            self.serverRetry = nil
+            await self.refreshConnectivity()
+        }
+    }
+
+    private func stopServerChecks() {
+        serverCheck?.cancel()
+        serverCheck = nil
+        serverRetry?.cancel()
+        serverRetry = nil
+        serverRetryAttempt = 0
+    }
+
+    /// Asks the server once whether a failed request was an outage. The library stays put if it answers.
+    private func checkServer(for active: LuminaSession) {
+        guard serverCheck == nil else { return }
+        serverCheck = Task { [weak self, client] in
+            var failure: Error?
+            do {
+                _ = try await client.me(origin: active.serverURL, token: active.accessToken, deviceID: active.deviceID)
+            } catch { failure = error }
+            guard !Task.isCancelled, let self else { return }
+            self.serverCheck = nil
+            if let failure { self.handleServerCheckFailure(failure) }
+        }
+    }
+
+    private func handleServerCheckFailure(_ error: Error) {
+        if Self.isAuthenticationFailure(error) {
+            clearSession()
+            errorMessage = Self.message(for: error, signingIn: false)
+        } else {
+            goOffline()
+        }
+    }
+
     /// Revalidates the retained session when the app returns or a route becomes usable.
     /// An unreachable server becomes offline; authentication failures still clear the session.
     public func refreshConnectivity() async {
+        // Every way out, including the early returns, keeps an offline store retrying.
+        defer { scheduleServerRetry() }
         guard connectivity.status != .offline,
               !isConnectivityRefreshInFlight,
               let active = session else { return }
@@ -329,25 +395,16 @@ public enum NavigationLoadState: Equatable, Sendable {
         do {
             let checked = try await client.me(origin: active.serverURL, token: active.accessToken, deviceID: active.deviceID)
             guard isCurrent(active) else { return }
-            guard connectivity.status != .offline else {
-                connectivityStatus = .offline
-                presentOfflineItems()
-                return
-            }
+            guard connectivity.status != .offline else { goOffline(); return }
             session = LuminaSession(serverURL: active.serverURL, accessToken: active.accessToken,
                                     userID: checked.id, username: checked.name, serverName: active.serverName,
                                     deviceID: active.deviceID)
+            stopServerChecks()
             connectivityStatus = .online
             await refresh()
         } catch {
             guard isCurrent(active) else { return }
-            if let failure = error as? LuminaError, failure == .http(401) || failure == .http(403) {
-                clearSession()
-                errorMessage = Self.message(for: error, signingIn: false)
-            } else {
-                connectivityStatus = .offline
-                presentOfflineItems()
-            }
+            handleServerCheckFailure(error)
         }
     }
 
@@ -368,9 +425,7 @@ public enum NavigationLoadState: Equatable, Sendable {
             let signedIn = try await client.authenticate(origin: origin.url, username: username, password: password, deviceID: deviceID)
             let checked = try await client.me(origin: origin.url, token: signedIn.token, deviceID: deviceID)
             let saved = LuminaSession(serverURL: origin.url, accessToken: signedIn.token, userID: checked.id, username: checked.name, serverName: signedIn.serverName, deviceID: deviceID)
-            try credentials.save(session: saved)
-            session = saved
-            await refresh()
+            try await finishSignIn(saved)
         } catch {
             errorMessage = Self.message(for: error, signingIn: true)
         }
@@ -382,11 +437,7 @@ public enum NavigationLoadState: Equatable, Sendable {
         // initial path callback or server validation completes.
         session = saved
         startConnectivityMonitoring()
-        guard connectivity.status != .offline else {
-            connectivityStatus = .offline
-            presentOfflineItems()
-            return
-        }
+        guard connectivity.status != .offline else { goOffline(); return }
         // Do not launch a second `/Users/Me` validation if the initial path
         // callback arrives while this retained-session validation is pending.
         isConnectivityRefreshInFlight = true
@@ -399,11 +450,7 @@ public enum NavigationLoadState: Equatable, Sendable {
         do {
             let checked = try await client.me(origin: saved.serverURL, token: saved.accessToken, deviceID: saved.deviceID)
             guard isCurrent(saved) else { return }
-            guard connectivity.status != .offline else {
-                connectivityStatus = .offline
-                presentOfflineItems()
-                return
-            }
+            guard connectivity.status != .offline else { goOffline(); return }
             session = LuminaSession(serverURL: saved.serverURL, accessToken: saved.accessToken, userID: checked.id, username: checked.name, serverName: saved.serverName, deviceID: saved.deviceID)
             await refresh()
         } catch {
@@ -416,8 +463,7 @@ public enum NavigationLoadState: Equatable, Sendable {
                 credentials.deleteSession()
                 session = nil
             } else {
-                connectivityStatus = .offline
-                presentOfflineItems()
+                goOffline()
             }
             errorMessage = Self.message(for: error, signingIn: false)
         }
@@ -1371,11 +1417,11 @@ public enum NavigationLoadState: Equatable, Sendable {
         if Self.isAuthenticationFailure(error) {
             clearSession()
             errorMessage = Self.message(for: error, signingIn: false)
-        } else if Self.isConnectionFailure(error) {
-            connectivityStatus = .offline
+        } else if isOffline {
             presentOfflineItems()
         } else {
             errorMessage = Self.message(for: error, signingIn: false)
+            if Self.isConnectionFailure(error) { checkServer(for: active) }
         }
     }
 

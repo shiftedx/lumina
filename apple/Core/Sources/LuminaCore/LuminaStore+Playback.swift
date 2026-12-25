@@ -291,14 +291,9 @@ extension LuminaStore {
             // with the server whenever the member's server is reachable.
             if isOffline { return }
         }
-        guard !isOffline else { return }
+        // A streamed title has no on-device copy of its position, so try even while offline.
         guard let active = session else { throw LuminaError.notSignedIn }
-        do {
-            try await client.report(origin: active.serverURL, token: active.accessToken, deviceID: active.deviceID,
-                                    event: event, request: request, positionSeconds: positionSeconds, isPaused: isPaused)
-        } catch {
-            guard Self.isConnectionFailure(error) else { throw error }
-            handleRequestFailure(error, for: active)
-        }
+        try await client.report(origin: active.serverURL, token: active.accessToken, deviceID: active.deviceID,
+                                event: event, request: request, positionSeconds: positionSeconds, isPaused: isPaused)
     }
 }

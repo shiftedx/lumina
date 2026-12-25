@@ -90,6 +90,21 @@ final class Counter: @unchecked Sendable {
     func increment() -> Int { lock.withLock { value += 1; return value } }
 }
 
+final class Flag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value: Bool
+    init(_ value: Bool = false) { self.value = value }
+    var isSet: Bool {
+        get { lock.withLock { value } }
+        set { lock.withLock { value = newValue } }
+    }
+}
+
+@MainActor func waitUntil(file: StaticString = #filePath, line: UInt = #line, _ condition: () -> Bool) async throws {
+    for _ in 0..<400 where !condition() { try await Task.sleep(for: .milliseconds(5)) }
+    XCTAssertTrue(condition(), "Timed out waiting.", file: file, line: line)
+}
+
 final class HomeRequestTimeline: @unchecked Sendable {
     struct Measurement {
         let elapsedMilliseconds: Int

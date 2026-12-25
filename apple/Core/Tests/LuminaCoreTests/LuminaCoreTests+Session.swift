@@ -219,6 +219,103 @@ extension LuminaCoreTests {
         XCTAssertEqual(requests.all.filter { $0.url?.path == "/Users/Me" }.count, 2)
     }
 
+    func testOneTimedOutRequestKeepsTheLibraryWhenTheServerStillAnswers() async throws {
+        let paths = PathCounter()
+        let itemsTimeOut = Flag()
+        MockURLProtocol.handler = { request in
+            let path = request.url!.path
+            _ = paths.next(path)
+            switch path {
+            case "/Users/Me": return coreResponse(request, json: ["Id": "user-1", "Name": "member"])
+            case "/Items":
+                if itemsTimeOut.isSet { throw URLError(.timedOut) }
+                return coreResponse(request, json: page(items: [movie()]))
+            case "/UserItems/Resume", "/Shows/NextUp": return coreResponse(request, json: page(items: []))
+            default: return coreResponse(request, status: 404)
+            }
+        }
+        let store = LuminaStore(client: LuminaClient(configuration: mockConfiguration()),
+                                credentials: TestCredentials(session: syntheticKeychainSession()),
+                                connectivity: LuminaConnectivity(status: .online, monitoringEnabled: false))
+        await store.restore()
+        XCTAssertEqual(store.items.map(\.id), ["movie-1"])
+
+        itemsTimeOut.isSet = true
+        await store.refresh()
+        try await waitUntil { paths.count(for: "/Users/Me") >= 2 }
+        try await Task.sleep(for: .milliseconds(50))
+
+        XCTAssertFalse(store.isOffline)
+        XCTAssertEqual(store.items.map(\.id), ["movie-1"])
+        XCTAssertEqual(store.errorMessage, "Could not reach the Lumina server.")
+    }
+
+    func testUnreachableServerIsRetriedUntilItAnswersOrTheSessionEnds() async throws {
+        let paths = PathCounter()
+        let serverIsDown = Flag(true)
+        MockURLProtocol.handler = { request in
+            let path = request.url!.path
+            _ = paths.next(path)
+            if serverIsDown.isSet { throw URLError(.cannotConnectToHost) }
+            switch path {
+            case "/System/Info/Public": return coreResponse(request, json: ["ServerName": "Lumina"])
+            case "/Users/AuthenticateByName":
+                return coreResponse(request, json: ["AccessToken": "new-token", "User": ["Id": "user-1", "Name": "member", "ServerName": "Lumina"]])
+            case "/Users/Me": return coreResponse(request, json: ["Id": "user-1", "Name": "member"])
+            case "/Items", "/UserItems/Resume", "/Shows/NextUp": return coreResponse(request, json: page(items: []))
+            default: return coreResponse(request, status: 404)
+            }
+        }
+        func checks() -> Int { paths.count(for: "/Users/Me") }
+        let connectivity = LuminaConnectivity(status: .online, monitoringEnabled: false)
+        var store: LuminaStore! = LuminaStore(client: LuminaClient(configuration: mockConfiguration()),
+                                              credentials: TestCredentials(session: syntheticKeychainSession()), connectivity: connectivity)
+        store.serverRetryDelays = [.milliseconds(10)]
+
+        await store.restore()
+        XCTAssertTrue(store.isOffline)
+        try await waitUntil { checks() >= 4 }
+        serverIsDown.isSet = false
+        try await waitUntil { !store.isOffline }
+
+        // A request that fails while the server is really down goes offline, then recovers the same way.
+        serverIsDown.isSet = true
+        await store.refresh()
+        try await waitUntil { store.isOffline }
+        serverIsDown.isSet = false
+        try await waitUntil { !store.isOffline }
+
+        // No route means nothing to retry until the route returns.
+        connectivity.setStatus(.offline)
+        serverIsDown.isSet = true
+        try await Task.sleep(for: .milliseconds(50))
+        let checksWithoutRoute = checks()
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(checks(), checksWithoutRoute)
+        connectivity.setStatus(.online)
+        try await waitUntil { checks() >= checksWithoutRoute + 3 }
+        XCTAssertTrue(store.isOffline)
+
+        await store.signOut()
+        try await Task.sleep(for: .milliseconds(50))
+        let checksAfterSignOut = checks()
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(checks(), checksAfterSignOut)
+
+        // Signing in proves the server answers, whatever the last session saw.
+        serverIsDown.isSet = false
+        await store.connect(server: "http://127.0.0.1:8765", username: "member", password: "test-password")
+        XCTAssertEqual(store.session?.accessToken, "new-token")
+        XCTAssertFalse(store.isOffline)
+
+        serverIsDown.isSet = true
+        await store.refreshConnectivity()
+        XCTAssertTrue(store.isOffline)
+        weak let released = store
+        store = nil
+        try await waitUntil { released == nil }
+    }
+
     func testSelectedEpisodeDownloadsPersistOfflineAndAllowPartialFailureRetry() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("lumina-season-downloads-\(UUID())")
         defer { try? FileManager.default.removeItem(at: root) }

@@ -229,7 +229,7 @@ extension LuminaCoreTests {
             case "/Users/Me": return coreResponse(request, json: ["Id": "user-1", "Name": "member"])
             case "/Items":
                 if itemsTimeOut.isSet { throw URLError(.timedOut) }
-                return coreResponse(request, json: page(items: [movie()]))
+                return coreResponse(request, json: ["Items": [movie()], "TotalRecordCount": 2, "StartIndex": 0])
             case "/UserItems/Resume", "/Shows/NextUp": return coreResponse(request, json: page(items: []))
             default: return coreResponse(request, status: 404)
             }
@@ -248,6 +248,12 @@ extension LuminaCoreTests {
         XCTAssertFalse(store.isOffline)
         XCTAssertEqual(store.items.map(\.id), ["movie-1"])
         XCTAssertEqual(store.errorMessage, "Could not reach the Lumina server.")
+
+        // The kept wall belongs to the old query, so the new query must not page onto the end of it.
+        await store.loadLibrary(search: "alien")
+        itemsTimeOut.isSet = false
+        await store.loadMore()
+        XCTAssertEqual(store.items.map(\.id), ["movie-1"])
     }
 
     func testUnreachableServerIsRetriedUntilItAnswersOrTheSessionEnds() async throws {

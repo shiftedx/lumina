@@ -836,6 +836,8 @@ public enum NavigationLoadState: Equatable, Sendable {
             }
         } catch {
             guard !Task.isCancelled, generation == libraryGeneration, isCurrent(active) else { return }
+            // The wall and its offset still belong to the previous query. Paging would mix the two.
+            hasMore = false
             handleRequestFailure(error, for: active)
         }
     }

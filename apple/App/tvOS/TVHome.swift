@@ -37,10 +37,11 @@ struct TVAudioBrowseState {
     var focusedItemID: String?
 }
 
+struct TVHomeSearchPage: Hashable {}
+
 struct TVHomeSearchView: View {
     let store: LuminaStore
     let onOpen: (MediaItem) -> Void
-    @Environment(\.dismiss) private var dismiss
     @State private var query = ""
     @State private var results: [MediaItem] = []
     @State private var loading = false
@@ -52,7 +53,8 @@ struct TVHomeSearchView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 32) {
-                HStack {
+                // A button that reaches lower than the field takes Down from the results.
+                HStack(alignment: .bottom) {
                     TextField("Search films, shows, and music", text: $query)
                         .font(TVTypography.body)
                         .focused($searchFocused)
@@ -60,7 +62,6 @@ struct TVHomeSearchView: View {
                         .accessibilityIdentifier("homeSearchField")
                     Button("Search", glyph: .search, size: 24) { search() }
                         .buttonStyle(LuminaUnderlineTabStyle())
-                    Button("Done") { dismiss() }.buttonStyle(LuminaUnderlineTabStyle())
                 }
                 if loading { ProgressView("Searching…") }
                 if let message { Text(message).foregroundStyle(LuminaTheme.muted) }
@@ -78,8 +79,7 @@ struct TVHomeSearchView: View {
             results = []
             message = nil
         }
-        .onDisappear { searchTask?.cancel(); searchGeneration += 1 }
-        .onExitCommand { dismiss() }
+        .onDisappear { searchTask?.cancel(); searchGeneration += 1; loading = false }
     }
 
     private func search() {

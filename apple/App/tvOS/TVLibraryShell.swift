@@ -56,10 +56,8 @@ struct TVLibraryView: View {
     let pageFocusRequest: Int
     let onOpen: (MediaItem) -> Void
     let onPlayback: (PlaybackRequest) -> Void
-    let onSignOut: () -> Void
     @State private var destination: TVDestination = .home
     @State private var history: [(destination: TVDestination, category: TVLibraryCategory)] = []
-    @State private var homeSearchPresented = false
     @State private var requestsUnavailable = false
     @State private var homeLayout = LuminaHomeLayout()
     @State private var homeFeed = LuminaHomeFeed()
@@ -97,7 +95,7 @@ struct TVLibraryView: View {
                                 onOpen: onOpen,
                                 onPlayback: onPlayback,
                                 focusRequest: contentFocusRequest,
-                                isCovered: isCovered || !isAtNavigationRoot || homeSearchPresented || deviceSettingsPresented,
+                                isCovered: isCovered || !isAtNavigationRoot || deviceSettingsPresented,
                                 pageFocusRequest: pageFocusRequest,
                                 onRequestHeaderFocus: { focusActiveHeader() },
                                 header: { navigationHeader(topInset: max(geometry.safeAreaInsets.top, geometry.frame(in: .global).minY)) }
@@ -146,18 +144,11 @@ struct TVLibraryView: View {
             }
         }
         .background(LuminaTheme.theater.ignoresSafeArea())
-        .sheet(isPresented: $homeSearchPresented, onDismiss: { searchFocused = true }) {
-            TVHomeSearchView(store: store) { item in
-                homeSearchPresented = false
-                onOpen(item)
-            }
-        }
         .fullScreenCover(isPresented: $deviceSettingsPresented) {
             DeviceSettingsView(
                 store: store,
                 onSignOut: {
                     deviceSettingsPresented = false
-                    onSignOut()
                     Task { await store.signOut() }
                 },
                 onClose: {
@@ -392,7 +383,7 @@ struct TVLibraryView: View {
                 TVStreamingView(store: store, onOpen: onOpen, savedOnly: !store.streamingAvailable)
             case .music:
                 TVAudioView(store: store, onOpen: onOpen, browse: $audioBrowse,
-                            restoreFocusRequest: libraryFocusRequest, isAtNavigationRoot: isAtNavigationRoot)
+                            restoreFocusRequest: libraryFocusRequest)
             case .movies, .tv, .anime:
                 TVVideoView(store: store, onOpen: onOpen, browse: browseState(for: libraryCategory),
                             focusRequest: contentFocusRequest, restoreFocusRequest: libraryFocusRequest,
@@ -445,7 +436,7 @@ struct TVLibraryView: View {
                 if store.requestsAvailable {
                     destinationIcon(.requests, glyph: .requests, identifier: "requestsButton")
                 }
-                Button { homeSearchPresented = true } label: {
+                NavigationLink(value: TVHomeSearchPage()) {
                     Label("Search", glyph: .search, size: 28).labelStyle(.iconOnly)
                         .frame(width: 64, height: 64)
                 }

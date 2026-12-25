@@ -543,7 +543,25 @@ extension NativeProofJourney {
         try waitForExistence(element("homeScreen"), timeout: 15, named: "Home after Requests Back")
 
         try activate(element("homeSearchButton"))
-        try waitForExistence(element("homeSearchField"), timeout: 15, named: "Home search field")
+        let searchField = element("homeSearchField")
+        try enter("the\n", into: searchField)
+        let results = application!.descendants(matching: .any)
+            .matching(NSPredicate(format: "identifier BEGINSWITH 'homeSearchResult-'"))
+        try waitForExistence(results.firstMatch, timeout: 20, named: "Home search results")
+        XCTAssertTrue(waitUntil(timeout: 10) { searchField.hasFocus }, "Closing the keyboard must return to the search field.")
+        let query = try XCTUnwrap(searchField.value as? String)
+        XCUIRemote.shared.press(.down)
+        // Far enough along the row that the card is off screen at first.
+        for _ in 0..<7 { XCUIRemote.shared.press(.right) }
+        let openedResult = try XCTUnwrap(focusedElement()?.identifier)
+        XCTAssertTrue(openedResult.hasPrefix("homeSearchResult-"),
+                      "Down from the search field must enter the results, not \(openedResult).")
+        XCUIRemote.shared.press(.select)
+        XCTAssertTrue(disappears(searchField, timeout: 15), "Select must open the search result.")
+        XCUIRemote.shared.press(.menu)
+        XCTAssertTrue(waitUntil(timeout: 10) { self.element(openedResult).exists && self.element(openedResult).hasFocus },
+                      "Back from a search result must return to the same card.")
+        XCTAssertEqual(searchField.value as? String, query, "Back from a search result must keep the query.")
         XCUIRemote.shared.press(.menu)
         XCTAssertTrue(waitUntil(timeout: 10) { self.element("homeSearchButton").hasFocus },
                       "Closing Home search must restore focus to Search.")

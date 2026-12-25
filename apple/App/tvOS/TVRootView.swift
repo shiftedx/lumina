@@ -41,7 +41,7 @@ private struct TVLoadingStyle: ProgressViewStyle {
 /// The living-room client: a small native shell over the shared Lumina session and library store.
 public struct TVRootView: View {
     private let store: LuminaStore
-    @State private var path: [MediaItem] = []
+    @State private var path = NavigationPath()
     @State private var playbackRequest: PlaybackRequest?
     @State private var presentedPlaybackRequest: PlaybackRequest?
     @State private var audioPlayerPresented = false
@@ -67,13 +67,15 @@ public struct TVRootView: View {
                         path.append(item)
                     } onPlayback: { request in
                         playbackRequest = request
-                    } onSignOut: {
-                        path.removeAll()
                     }
                     .id(libraryGeneration)
                 }
             }
             .onPlayPauseCommand(perform: toggleAudioPlayback)
+            .navigationDestination(for: TVHomeSearchPage.self) { _ in
+                TVHomeSearchView(store: store) { path.append($0) }
+                    .onPlayPauseCommand(perform: toggleAudioPlayback)
+            }
             .navigationDestination(for: MediaItem.self) { item in
                 if item.isAudio || item.type == "MusicAlbum" || item.type == "MusicArtist" {
                     TVMusicDetailView(item: item, store: store) { path.append($0) }
@@ -104,6 +106,7 @@ public struct TVRootView: View {
         .onChange(of: store.session?.accessToken) { _, token in
             isStandby = false
             if token == nil {
+                path = NavigationPath()
                 audioSession.stop()
                 audioPlayerPresented = false
             }
@@ -163,11 +166,11 @@ public struct TVRootView: View {
             playbackRequest = nil
         }) { request in
             PlaybackScreen(request: request, store: store, onReturnHome: {
-                path.removeAll()
+                path = NavigationPath()
                 libraryGeneration += 1
             }, onAutoplayStandby: {
                 audioSession.stop()
-                path.removeAll()
+                path = NavigationPath()
                 libraryGeneration += 1
                 isStandby = true
             })

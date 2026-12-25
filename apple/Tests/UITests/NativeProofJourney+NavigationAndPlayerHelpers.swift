@@ -806,13 +806,17 @@ extension NativeProofJourney {
         #if os(tvOS)
         let playbackScreen = element("playbackScreen")
         try waitForExistence(playbackScreen, timeout: 10, named: "playback screen before close")
-        XCUIRemote.shared.press(.menu)
-        if !disappears(playbackScreen, timeout: 8) {
+        // "Skip intro" and AVKit's controls can each take one press.
+        for _ in 0..<3 {
             XCUIRemote.shared.press(.menu)
+            let closed = disappears(playbackScreen, timeout: 8)
+            // The player is gone from a suspended app too.
+            guard application!.state == .runningForeground else {
+                throw ProofFailure.ui("Back left the app instead of closing the native player.")
+            }
+            if closed { return }
         }
-        guard disappears(playbackScreen, timeout: 8) else {
-            throw ProofFailure.ui("The tvOS menu button did not close the native player.")
-        }
+        throw ProofFailure.ui("The tvOS menu button did not close the native player.")
         #else
         let audioPlayer = element("audioPlayerStage")
         let wideAudioClose = element("closePlayerButton")

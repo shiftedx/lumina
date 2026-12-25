@@ -51,6 +51,7 @@ enum TVLibraryHeaderFocus: Hashable {
 struct TVLibraryView: View {
     let store: LuminaStore
     let isAtNavigationRoot: Bool
+    let pageFocusRequest: Int
     let onOpen: (MediaItem) -> Void
     let onPlayback: (PlaybackRequest) -> Void
     let onSignOut: () -> Void
@@ -94,6 +95,7 @@ struct TVLibraryView: View {
                                 onOpen: onOpen,
                                 onPlayback: onPlayback,
                                 focusRequest: contentFocusRequest,
+                                pageFocusRequest: pageFocusRequest,
                                 onRequestHeaderFocus: { focusActiveHeader() },
                                 header: { navigationHeader(topInset: max(geometry.safeAreaInsets.top, geometry.frame(in: .global).minY)) }
                             )
@@ -102,6 +104,7 @@ struct TVLibraryView: View {
                         }
                     case .library:
                         libraryContent
+                            .modifier(TVPageFocus(request: pageFocusRequest))
                     case .requests:
                         if store.requestsAvailable, homeSessionScope == TVHomeSessionScope(store.session) {
                             TVRequestsView(
@@ -112,6 +115,7 @@ struct TVLibraryView: View {
                                 onPlayback: onPlayback,
                                 onOpenVault: { id in try await store.libraryItem(id: id) }
                             )
+                            .modifier(TVPageFocus(request: pageFocusRequest))
                         }
                     }
                 }
@@ -134,6 +138,7 @@ struct TVLibraryView: View {
                         onClose: closeLibraryBrowse
                     )
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .modifier(TVPageFocus(request: pageFocusRequest))
                 }
             }
         }
@@ -389,8 +394,7 @@ struct TVLibraryView: View {
             case .movies, .tv, .anime:
                 TVVideoView(store: store, onOpen: onOpen, browse: browseState(for: libraryCategory),
                             focusRequest: contentFocusRequest, restoreFocusRequest: libraryFocusRequest,
-                            isAtNavigationRoot: isAtNavigationRoot,
-                            onRequestHeaderFocus: restoreLastLibraryHeaderFocus)
+                            isAtNavigationRoot: isAtNavigationRoot)
                     .id(libraryCategory)
             }
         }

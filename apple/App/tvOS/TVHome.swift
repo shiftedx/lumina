@@ -113,6 +113,7 @@ struct TVHomeView<Header: View>: View {
     let onOpen: (MediaItem) -> Void
     let onPlayback: (PlaybackRequest) -> Void
     let focusRequest: Int
+    let pageFocusRequest: Int
     let onRequestHeaderFocus: () -> Void
     @ViewBuilder let header: Header
     @Environment(\.scenePhase) private var scenePhase
@@ -128,6 +129,8 @@ struct TVHomeView<Header: View>: View {
     @State private var needsHomeRefresh = false
     @State private var hiddenRecommendationID: String?
     @State private var showRecommendationUndo = false
+    @FocusState private var focusedRow: String?
+    @State private var lastFocusedRow: String?
     private var shelves: [HomeShelfPreference] {
         layout.shelves
     }
@@ -157,6 +160,7 @@ struct TVHomeView<Header: View>: View {
                         )
                             .focusedValue(\.tvHeroRegion, true)
                             .focusSection()
+                            .focused($focusedRow, equals: "hero")
                     } else if store.isHomeBusy || (!feed.hasLoaded && feed.isLoading) {
                         ProgressView("Loading Home…").frame(maxWidth: .infinity, minHeight: 650)
                     } else {
@@ -183,14 +187,15 @@ struct TVHomeView<Header: View>: View {
                                    onOpen: onOpen, feed: feed,
                                    onHide: { hiddenRecommendationID = $0; showRecommendationUndo = true })
                                 .focusSection()
+                                .focused($focusedRow, equals: row.id)
                         }
                         } else if feed.completedShelfIDs?.contains(shelf.id) != true {
-                            homeShelf(shelf.id)
+                            homeShelf(shelf.id).focused($focusedRow, equals: shelf.id.rawValue)
                         }
                         }
                     } else {
                         ForEach(shelves.filter(\.visible)) { shelf in
-                            homeShelf(shelf.id)
+                            homeShelf(shelf.id).focused($focusedRow, equals: shelf.id.rawValue)
                         }
                     }
                     if let error = feed.errorMessage {
@@ -200,6 +205,11 @@ struct TVHomeView<Header: View>: View {
                     }
                 }
                 .padding(.bottom, 80)
+                .defaultFocus($focusedRow, lastFocusedRow)
+                .modifier(TVPageFocus(request: pageFocusRequest))
+                .onChange(of: focusedRow) { _, row in
+                    if let row { lastFocusedRow = row }
+                }
                 .overlay(alignment: .top) {
                     header
                 }

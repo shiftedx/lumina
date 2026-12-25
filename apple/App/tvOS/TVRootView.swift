@@ -3,6 +3,23 @@ import UIKit
 import CoreImage.CIFilterBuiltins
 import LuminaCore
 
+/// Takes the focus back into the content below a header when the now-playing bar asks.
+struct TVPageFocus: ViewModifier {
+    let request: Int
+    @FocusState private var hasFocus: Bool
+
+    func body(content: Content) -> some View {
+        content.focused($hasFocus).onChange(of: request) { hasFocus = true }
+    }
+}
+
+/// Lets tvOS choose the focus again. On a page with a header it would choose the header.
+@MainActor func tvResetFocus() {
+    let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+    guard let window = scenes.first?.keyWindow else { return }
+    UIFocusSystem.focusSystem(for: window)?.requestFocusUpdate(to: window)
+}
+
 /// The living-room client: a small native shell over the shared Lumina session and library store.
 public struct TVRootView: View {
     private let store: LuminaStore
@@ -14,6 +31,7 @@ public struct TVRootView: View {
     @AppStorage("lumina.tv.lastSuccessfulServerOrigin") private var lastSuccessfulServerOrigin = ""
     @State private var audioSession = NativeAudioSession()
     @Environment(\.scenePhase) private var scenePhase
+    @State private var pageFocusRequest = 0
 
     public init(store: LuminaStore) {
         self.store = store
@@ -25,7 +43,7 @@ public struct TVRootView: View {
                 if store.session == nil {
                     TVConnectionView(store: store)
                 } else {
-                    TVLibraryView(store: store, isAtNavigationRoot: path.isEmpty) { item in
+                    TVLibraryView(store: store, isAtNavigationRoot: path.isEmpty, pageFocusRequest: pageFocusRequest) { item in
                         path.append(item)
                     } onPlayback: { request in
                         playbackRequest = request
@@ -106,7 +124,9 @@ public struct TVRootView: View {
                             .padding(.vertical, 12)
                             .background(LuminaTheme.theater)
                     }
-                    NativeNowPlayingBar(store: store)
+                    NativeNowPlayingBar(store: store) {
+                        if path.isEmpty { pageFocusRequest += 1 } else { tvResetFocus() }
+                    }
                 }
             }
         }

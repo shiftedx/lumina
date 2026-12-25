@@ -1266,6 +1266,13 @@ extension NativeProofJourney {
             throw ProofFailure.ui("Back from an artist album must return to the artist without interrupting music.")
         }
 
+        XCTAssertTrue(focus(bar, timeout: 20), "The compact bar must accept remote focus.")
+        XCUIRemote.shared.press(.menu)
+        XCTAssertTrue(waitUntil(timeout: 8) { self.focusedElement() != nil && !bar.hasFocus },
+                      "Back from the compact bar must return focus to the page.")
+        XCTAssertTrue(hasVisibleFrame(element("musicItem-\(fixture.audioAlbumID)")),
+                      "Back from the compact bar must keep the artist open.")
+
         try activate(bar)
         let audioStage = element("audioPlayerStage")
         try waitForExistence(audioStage, timeout: 20, named: "TV expanded player from compact bar")

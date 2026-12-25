@@ -11,7 +11,6 @@ struct TVVideoView: View {
     let focusRequest: Int
     let restoreFocusRequest: Int?
     let isAtNavigationRoot: Bool
-    let onRequestHeaderFocus: () -> Void
     @State private var pendingRestoredItemID: String?
     @State private var submittedSearch: String?
     @State private var hasLoadedCategory = false
@@ -74,8 +73,7 @@ struct TVVideoView: View {
                         } else {
                             VStack(alignment: .leading, spacing: 42) {
                                 TVCollectionGrid(title: nil, items: displayedItems, store: store,
-                                                 focusedItemID: $focusedItemID, onOpen: onOpen, onItemDidAppear: itemDidAppear,
-                                                 onExitTop: onRequestHeaderFocus)
+                                                 focusedItemID: $focusedItemID, onOpen: onOpen, onItemDidAppear: itemDidAppear)
                             }
                             .padding(.horizontal, 80)
                             .padding(.top, 24)
@@ -154,6 +152,7 @@ struct TVVideoView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .ignoresSafeArea(.container, edges: .horizontal)
+        .defaultFocus($focusedItemID, browse.focusedItemID)
         .onChange(of: focusedItemID) { _, itemID in
             if let itemID {
                 browse.focusedItemID = itemID

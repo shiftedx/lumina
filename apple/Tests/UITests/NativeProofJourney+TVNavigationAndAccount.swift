@@ -955,8 +955,7 @@ extension NativeProofJourney {
             self.focusedElement()?.identifier.hasPrefix("libraryItem-") == true
         }, "Down from Movies must enter the poster wall immediately.")
         XCUIRemote.shared.press(.up)
-        XCTAssertTrue(waitUntil(timeout: 8) { self.focusedElement()?.identifier == movies.identifier },
-                      "Up from the first poster must restore Movies.")
+        XCTAssertTrue(waitUntil(timeout: 8) { self.tvHeaderHasFocus }, "Up from the first row must enter the header.")
 
         XCTAssertTrue(focus(browse, timeout: 15), "Browse must accept remote focus before entering the wall.")
         XCUIRemote.shared.press(.down)
@@ -964,8 +963,7 @@ extension NativeProofJourney {
             self.focusedElement()?.identifier.hasPrefix("libraryItem-") == true
         }, "Down from Browse must enter the poster wall immediately.")
         XCUIRemote.shared.press(.up)
-        XCTAssertTrue(waitUntil(timeout: 8) { self.focusedElement()?.identifier == browse.identifier },
-                      "Up from the first poster must restore Browse.")
+        XCTAssertTrue(waitUntil(timeout: 8) { self.tvHeaderHasFocus }, "Up from the first row must enter the header.")
 
         try openTVLibraryBrowse()
         let sortPicker = element("videoSortPicker")
@@ -1025,6 +1023,10 @@ extension NativeProofJourney {
                       "An alphabet jump must preserve all preloaded titles.")
     }
 
+    private var tvHeaderHasFocus: Bool {
+        focusedElement().map { abs($0.frame.midY - element("homeNavigationButton").frame.midY) < 10 } == true
+    }
+
     func journeyTVBackRestoresLibraryHubFocus() throws {
         var completed = false
         defer { if !completed { captureScreenshot(succeeded: false) } }
@@ -1034,6 +1036,20 @@ extension NativeProofJourney {
         try selectDestination("Video", screen: "libraryScreen")
         let movie = element("libraryItem-\(fixture.directItemID)")
         try waitForExistence(movie, timeout: 25, named: "Video title before nested Back")
+        XCTAssertTrue(focus(movie, timeout: 20), "The wall must accept remote focus.")
+        var rows = [focusedElement()?.identifier]
+        for _ in 0..<2 {
+            XCUIRemote.shared.press(.down)
+            XCTAssertTrue(waitUntil(timeout: 8) { self.focusedElement()?.identifier != rows.last })
+            rows.append(focusedElement()?.identifier)
+        }
+        for row in rows.dropLast().reversed() {
+            XCUIRemote.shared.press(.up)
+            XCTAssertTrue(waitUntil(timeout: 8) { self.focusedElement()?.identifier == row },
+                          "Up must move one row and keep the column.")
+        }
+        XCUIRemote.shared.press(.up)
+        XCTAssertTrue(waitUntil(timeout: 8) { self.tvHeaderHasFocus }, "Up from the first row must enter the header.")
         try activate(movie)
         try waitForExistence(element("detailScreen"), timeout: 15, named: "Video title detail")
         XCUIRemote.shared.press(.menu)

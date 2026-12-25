@@ -220,10 +220,6 @@ struct TVCollectionGrid: View {
     let focusedItemID: FocusState<String?>.Binding
     let onOpen: (MediaItem) -> Void
     let onItemDidAppear: (MediaItem) -> Void
-    let onExitTop: () -> Void
-    @State private var columnCount = 1
-    private let minimumPosterWidth: CGFloat = 220
-    private let columnSpacing: CGFloat = 32
 
     var body: some View {
         if !items.isEmpty {
@@ -234,7 +230,7 @@ struct TVCollectionGrid: View {
                         .foregroundStyle(LuminaTheme.ink)
                         .accessibilityAddTraits(.isHeader)
                 }
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: minimumPosterWidth, maximum: 260), spacing: columnSpacing, alignment: .top)], spacing: 52) {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 220, maximum: 260), spacing: 32, alignment: .top)], spacing: 52) {
                     ForEach(items) { item in
                         TVMediaCard(item: item, store: store, poster: true, showsCaption: false, artworkWidth: 480) { onOpen(item) }
                             .focused(focusedItemID, equals: item.id)
@@ -242,15 +238,6 @@ struct TVCollectionGrid: View {
                             .accessibilityIdentifier("libraryItem-\(item.id)")
                             .onAppear { onItemDidAppear(item) }
                     }
-                }
-                .onGeometryChange(for: Int.self) { geometry in
-                    max(1, Int((geometry.size.width + columnSpacing) / (minimumPosterWidth + columnSpacing)))
-                } action: { columnCount = $0 }
-                .onMoveCommand { direction in
-                    guard direction == .up,
-                          let focusedID = focusedItemID.wrappedValue,
-                          items.prefix(columnCount).contains(where: { $0.id == focusedID }) else { return }
-                    onExitTop()
                 }
             }
         }

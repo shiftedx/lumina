@@ -237,7 +237,8 @@ struct TVHomeView<Header: View>: View {
             }
         }
         .onChange(of: store.isOffline) { _, offline in
-            if !offline { Task { await reloadHome() } }
+            // Reconnecting already started a load of every shelf, which adopting the feed cancels.
+            if !offline { Task { await reloadHome(refreshingLegacyRecent: true) } }
         }
         .onChange(of: store.resumeItems) { _, _ in
             let richResume = feed.rows.first(where: { $0.shelfID == .continueWatching })?.items

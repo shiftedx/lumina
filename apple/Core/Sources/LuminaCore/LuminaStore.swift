@@ -135,7 +135,13 @@ public enum NavigationLoadState: Equatable, Sendable {
         let alphabet: [LibraryAlphabetAnchor]
     }
 
-    private var loadedLibraryQuery: LibraryQuery?
+    private var loadedLibraryQuery: LibraryQuery? {
+        didSet {
+            if var query = loadedLibraryQuery { query.preloadCatalog = false; wallQuery = query }
+        }
+    }
+    /// The query the wall's titles came from. It outlives `loadedLibraryQuery`, which an outage clears.
+    @ObservationIgnored private var wallQuery: LibraryQuery?
     private var librarySnapshots: [LibrarySnapshot] = []
     private var currentSearch = ""
     private var videoKind = VideoBrowseKind.all
@@ -748,7 +754,10 @@ public enum NavigationLoadState: Equatable, Sendable {
 
     private func performLibraryLoad(search: String, kind: VideoBrowseKind, sort: VideoSort, filters: VideoFilters, generation: Int) async {
         guard !Task.isCancelled, generation == libraryGeneration, let active = session else { return }
-        guard !isOffline else { presentOfflineItems(); return }
+        guard !isOffline else {
+            presentOfflineItems(requesting: LibraryQuery(search: search, kind: kind, sort: sort, filters: filters))
+            return
+        }
         loadedLibraryQuery = nil
         do {
             currentSearch = search
@@ -1103,17 +1112,24 @@ public enum NavigationLoadState: Equatable, Sendable {
         await loadHome(clearsError: false, compatibilityShelves: compatible, includesNavigation: false)
     }
 
-    private func presentOfflineItems() {
+    /// Swaps the lists for the downloads. With none there is nothing to swap in, so what is on screen
+    /// stays, unless the wall came from a different query than the one now asked for.
+    private func presentOfflineItems(requesting query: LibraryQuery? = nil) {
         librarySnapshots.removeAll()
         loadedLibraryQuery = nil
         let downloads = offlineVideoItems
-        items = downloads
-        recentItems = downloads
-        resumeItems = downloads.filter { offline.resumeSeconds(for: $0.id) > 0 }
-        nextUpItems = downloads.filter { $0.type == "Episode" }
-        hasMore = false
-        nextIndex = downloads.count
-        libraryAlphabet = []
+        let query = query ?? LibraryQuery(search: currentSearch, kind: videoKind, sort: videoSort, filters: videoFilters)
+        if !downloads.isEmpty || query != wallQuery {
+            items = downloads
+            hasMore = false
+            nextIndex = downloads.count
+            libraryAlphabet = []
+        }
+        if !downloads.isEmpty {
+            recentItems = downloads
+            resumeItems = downloads.filter { offline.resumeSeconds(for: $0.id) > 0 }
+            nextUpItems = downloads.filter { $0.type == "Episode" }
+        }
         isBusy = false
         isHomeBusy = false
         errorMessage = nil

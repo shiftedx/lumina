@@ -318,6 +318,79 @@ extension LuminaCoreTests {
         try await waitUntil { store.isOffline }
     }
 
+    func testGoingOfflineWithoutDownloadsKeepsHomeListsAndTheWall() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("lumina-store-offline-\(UUID())", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let connectivity = LuminaConnectivity(status: .online, monitoringEnabled: false)
+        let store = try await storeShowingHomeAndWall(root: root, connectivity: connectivity)
+
+        connectivity.setStatus(.offline)
+        await store.loadLibrary()
+        await store.loadHome()
+        await store.refresh()
+
+        XCTAssertTrue(store.isOffline)
+        XCTAssertEqual(store.items.map(\.id), ["movie-1"])
+        XCTAssertTrue(store.hasMore)
+        XCTAssertEqual(store.libraryAlphabet.map(\.letter), ["E"])
+        assertHomeLists(store)
+    }
+
+    func testOfflineLoadOfAnotherQueryEmptiesTheWallAndKeepsHomeLists() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("lumina-store-offline-\(UUID())", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let connectivity = LuminaConnectivity(status: .online, monitoringEnabled: false)
+        let store = try await storeShowingHomeAndWall(root: root, connectivity: connectivity)
+        connectivity.setStatus(.offline)
+
+        await store.loadLibrary(kind: .movies)
+
+        XCTAssertTrue(store.items.isEmpty, "One query's titles must not appear under another's heading.")
+        XCTAssertFalse(store.hasMore)
+        XCTAssertTrue(store.libraryAlphabet.isEmpty)
+        assertHomeLists(store)
+    }
+
+    func testQueryThatFailedBeforeTheOutageDoesNotKeepThePreviousWall() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("lumina-store-offline-\(UUID())", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = try await storeShowingHomeAndWall(root: root, connectivity: LuminaConnectivity(status: .online, monitoringEnabled: false))
+        MockURLProtocol.handler = { _ in throw URLError(.cannotConnectToHost) }
+
+        await store.loadLibrary(search: "alien")
+        try await waitUntil { store.isOffline }
+
+        XCTAssertTrue(store.items.isEmpty)
+        assertHomeLists(store)
+    }
+
+    /// An online store with one title in each Home list and a wall that has another page to load.
+    private func storeShowingHomeAndWall(root: URL, connectivity: LuminaConnectivity) async throws -> LuminaStore {
+        MockURLProtocol.handler = { request in
+            switch request.url!.path {
+            case "/Users/Me": return coreResponse(request, json: ["Id": "user-1", "Name": "member"])
+            case "/Items": return coreResponse(request, json: ["Items": [movie()], "TotalRecordCount": 2, "StartIndex": 0])
+            case "/UserItems/Resume": return coreResponse(request, json: page(items: [movie(positionTicks: 40_000_000)]))
+            case "/Shows/NextUp": return coreResponse(request, json: page(items: [["Id": "episode-1", "Name": "Example Episode", "Type": "Episode"]]))
+            case "/Lumina/Library/alphabet": return coreResponse(request, json: ["anchors": [["letter": "E", "index": 0]], "total": 2])
+            default: return coreResponse(request, status: 404)
+            }
+        }
+        let store = LuminaStore(client: LuminaClient(configuration: mockConfiguration()),
+                                credentials: TestCredentials(session: syntheticKeychainSession()), connectivity: connectivity,
+                                offline: LuminaOfflineLibrary(root: root, configuration: mockConfiguration()))
+        await store.restore()
+        try await waitUntil { !store.libraryAlphabet.isEmpty }
+        assertHomeLists(store)
+        return store
+    }
+
+    private func assertHomeLists(_ store: LuminaStore, file: StaticString = #filePath, line: UInt = #line) {
+        XCTAssertEqual(store.recentItems.map(\.id), ["movie-1"], file: file, line: line)
+        XCTAssertEqual(store.resumeItems.map(\.id), ["movie-1"], file: file, line: line)
+        XCTAssertEqual(store.nextUpItems.map(\.id), ["episode-1"], file: file, line: line)
+    }
+
     func testUnreachableServerIsRetriedUntilItAnswersOrTheSessionEnds() async throws {
         let paths = PathCounter()
         let serverIsDown = Flag(true)

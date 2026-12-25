@@ -551,12 +551,15 @@ public struct PlaybackRefresh: Equatable, Sendable {
             await loading.value
             return
         }
-        if !forceRefresh, !isOffline, loadedLibraryQuery == query, errorMessage == nil {
+        if !forceRefresh, !isOffline, loadedLibraryQuery == query {
+            errorMessage = nil
             startCatalogPreload()
             return
         }
         if !isOffline { retainLibrarySnapshot() }
-        if !forceRefresh, !isOffline, errorMessage == nil,
+        // If this refresh fails, the next visit must ask the server again rather than restore the old copy.
+        if forceRefresh { librarySnapshots.removeAll { $0.query == query } }
+        if !forceRefresh, !isOffline,
            let snapshot = librarySnapshots.last(where: { $0.query == query }) {
             cancelCatalogPreload()
             libraryTask?.cancel()
@@ -810,6 +813,7 @@ public struct PlaybackRefresh: Equatable, Sendable {
                 householdCollectionsError = household.errorMessage
                 switch franchises {
                 case let .success(page):
+                    loadedLibraryQuery = LibraryQuery(search: search, kind: kind, sort: sort, filters: filters, preloadCatalog: false)
                     items = page.items.filter { $0.type == "BoxSet" }
                     nextIndex = (page.startIndex ?? 0) + page.items.count
                     hasMore = !page.items.isEmpty && nextIndex < page.total
@@ -819,7 +823,6 @@ public struct PlaybackRefresh: Equatable, Sendable {
                     hasMore = false
                     errorMessage = Self.message(for: error, signingIn: false)
                 }
-                loadedLibraryQuery = LibraryQuery(search: search, kind: kind, sort: sort, filters: filters, preloadCatalog: false)
                 return
             }
             let page = try await client.items(origin: active.serverURL, token: active.accessToken, deviceID: active.deviceID, search: search, start: 0, types: kind.itemTypes, sort: sort, parentID: videoParentID, sourceProvider: videoSourceProvider, luminaCategory: videoLuminaCategory, filters: filters, catalog: catalogEnabled)
@@ -920,7 +923,7 @@ public struct PlaybackRefresh: Equatable, Sendable {
 
     public func loadMore() async {
         if let catalogTask { await catalogTask.value; return }
-        if catalogEnabled { errorMessage = nil }
+        errorMessage = nil
         await loadMoreLibraryPage()
         startCatalogPreload()
     }
@@ -1057,8 +1060,8 @@ public struct PlaybackRefresh: Equatable, Sendable {
         async let playedSeries = refetch(seriesID, for: active)
         let (fresh, freshSeries) = await (played, playedSeries)
         guard let fresh, isCurrent(active) else { return }
-        replaceInPlace(fresh)
-        if let freshSeries { replaceInPlace(freshSeries) }
+        replaceCachedItem(fresh)
+        if let freshSeries { replaceCachedItem(freshSeries) }
         if !item.isAudio {
             await loadHome(clearsError: false, includesNavigation: false)
             guard isCurrent(active) else { return }
@@ -1331,13 +1334,10 @@ public struct PlaybackRefresh: Equatable, Sendable {
         }
     }
 
-    func replaceCachedItem(_ fresh: MediaItem) {
-        // A toggle can also add a title to a filtered wall, so the other walls load again.
-        librarySnapshots.removeAll()
-        replaceInPlace(fresh)
-    }
+    /// A favourite or watched toggle can add a title to another filtered wall, so those walls load again.
+    func forgetOtherWalls() { librarySnapshots.removeAll() }
 
-    private func replaceInPlace(_ fresh: MediaItem) {
+    func replaceCachedItem(_ fresh: MediaItem) {
         Self.replace(fresh, in: &items, filters: videoFilters, nextIndex: &nextIndex, alphabet: &libraryAlphabet)
         librarySnapshots = librarySnapshots.map { snapshot in
             var wall = snapshot

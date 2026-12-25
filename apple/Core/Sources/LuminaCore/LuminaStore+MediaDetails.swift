@@ -136,6 +136,7 @@ extension LuminaStore {
             }
             guard isCurrent(active) else { throw LuminaError.notSignedIn }
             metadataCache?.clear()
+            forgetOtherWalls()
             return try await loadItem(item)
         } catch {
             if isCurrent(active), let failure = error as? LuminaError, failure == .http(401) || failure == .http(403) { clearSession() }

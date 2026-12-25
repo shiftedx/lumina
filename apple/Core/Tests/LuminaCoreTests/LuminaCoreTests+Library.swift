@@ -960,12 +960,78 @@ extension LuminaCoreTests {
         XCTAssertEqual(store.lastPlayback?.revision, 1)
     }
 
+    func testOpeningATitleKeepsTheOtherWallsUntilAToggle() async throws {
+        let wall = PlayedWall(titles: (0..<6).map { ("movie-\($0)", "Movie") })
+        let store = try await storeShowing(wall)
+        await store.loadMore()
+        let titles = ["movie-0", "movie-1", "movie-2", "movie-3"]
+        let opened = store.items[3]
+        await store.loadLibrary(kind: .movies)
+        let wallRequests = wall.starts.count
+
+        wall.positions = ["movie-3": 50_000_000]
+        _ = try await store.loadItem(opened)
+        await store.loadLibrary()
+        XCTAssertEqual(store.items.map(\.id), titles)
+        XCTAssertEqual(store.items.last?.resumeSeconds, 5)
+        XCTAssertEqual(wall.starts.count, wallRequests)
+
+        _ = try await store.updateItemState(item: opened, played: false)
+        await store.loadLibrary(kind: .movies)
+        XCTAssertEqual(wall.starts.count, wallRequests + 1, "A toggle can add a title to another wall, so that wall loads again.")
+    }
+
+    func testAnErrorBesideALoadedWallKeepsItsPages() async throws {
+        let wall = PlayedWall(titles: (0..<6).map { ("movie-\($0)", "Movie") })
+        let store = try await storeShowing(wall)
+        await store.loadMore()
+        let titles = ["movie-0", "movie-1", "movie-2", "movie-3"]
+        let wallRequests = wall.starts.count
+
+        wall.failingPath = "/UserItems/Resume"
+        await store.refreshAfterPlayback(of: store.items[3])
+        XCTAssertNotNil(store.errorMessage)
+        await store.loadLibrary()
+        XCTAssertEqual(store.items.map(\.id), titles)
+        XCTAssertEqual(wall.starts.count, wallRequests)
+        XCTAssertNil(store.errorMessage)
+
+        wall.failingPath = "/Items"
+        await store.loadMore()
+        XCTAssertNotNil(store.errorMessage)
+        wall.failingPath = nil
+        await store.loadMore()
+        XCTAssertEqual(store.items.map(\.id), titles + ["movie-4", "movie-5"], "The next page can still be asked for.")
+        XCTAssertNil(store.errorMessage, "The error must leave once the page arrives.")
+    }
+
+    func testAWallThatFailedToLoadIsAskedForAgain() async throws {
+        let wall = PlayedWall(titles: [("movie-0", "Movie")])
+        let store = try await storeShowing(wall)
+        wall.failingPath = "/Items"
+        await store.loadLibrary(forceRefresh: true)
+        XCTAssertNotNil(store.errorMessage)
+        wall.failingPath = nil
+        let wallRequests = wall.starts.count
+        await store.loadLibrary()
+        XCTAssertEqual(wall.starts.count, wallRequests + 1, "A failed refresh must not settle for the old copy.")
+
+        wall.failingPath = "/Items"
+        await store.loadLibrary(kind: .collections)
+        XCTAssertNotNil(store.errorMessage)
+        wall.failingPath = nil
+        await store.loadLibrary(kind: .collections)
+        XCTAssertEqual(wall.starts.count, wallRequests + 2)
+        XCTAssertNil(store.errorMessage)
+    }
+
     /// A server whose wall comes in pages of two and whose Unwatched list shortens as titles are watched.
     private final class PlayedWall: @unchecked Sendable {
         let titles: [(id: String, type: String)]
         var positions = [String: Int]()
         var watched = Set<String>()
         var itemStatus = 200
+        var failingPath: String?
         private(set) var starts = [Int]()
         private(set) var listRequests = 0
         private let lock = NSLock()
@@ -977,9 +1043,11 @@ extension LuminaCoreTests {
                 let path = request.url!.path
                 let query = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?.queryItems ?? []
                 func value(_ name: String) -> String? { query.first { $0.name == name }?.value }
+                if path.hasSuffix("/UserData") { return coreResponse(request, status: 204) }
                 if path.hasPrefix("/Users/user-1/Items/") {
                     return coreResponse(request, status: itemStatus, json: title(titles.first { path.hasSuffix($0.id) }!))
                 }
+                if path == failingPath { return coreResponse(request, status: 500) }
                 if ["/Items", "/UserItems/Resume", "/Shows/NextUp"].contains(path) { listRequests += 1 }
                 switch path {
                 case "/Users/Me": return coreResponse(request, json: ["Id": "user-1", "Name": "member"])

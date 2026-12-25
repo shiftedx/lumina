@@ -863,7 +863,7 @@ def main() -> None:
             install_request_quota_failure(app)
         if os.environ.get("LUMINA_NATIVE_STREAMING_PROOF") == "1":
             install_streaming_fixture(app, provisioned)
-        if "NativeServerNavigationTests" in str(FIXTURE_PATH):
+        if any(name in str(FIXTURE_PATH) for name in ("NativeServerNavigationTests", "NativeTVHomeNavigationPreservesSelectionTests")):
             install_navigation_fixture_controls(app)
         install_playback_info_delay(app, playback_info_delay)
         if os.environ.get("LUMINA_NATIVE_AUDIO_FORMAT_FAILURE") == "1":

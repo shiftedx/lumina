@@ -539,14 +539,14 @@ struct TVVideoCollectionView: View {
             }
             let initialSeason = seasons.first { $0.id == selectedSeasonID }
                 ?? seasons.first { $0.id == preferred?.seasonID } ?? seasons.first
-            if let initialSeason {
+            showSeason: if let initialSeason {
                 let shownSeasonID = selectedSeasonID
                 let shown = try await store.loadChildren(of: initialSeason, useCache: true)
                 guard !Task.isCancelled else { return }
                 episodeDetails.removeAll()
                 detailRevision += 1
-                // After a mark the page stays in use while it reloads. A season picked meanwhile is already fresh.
-                guard selectedSeasonID == shownSeasonID else { return }
+                // A season chosen meanwhile is already fresh: by the viewer after a mark, or by follow().
+                guard selectedSeasonID == shownSeasonID else { break showSeason }
                 (selectedSeasonID, episodes) = (initialSeason.id, shown)
                 seasonEpisodes[initialSeason.id] = shown
                 // When no Home continuation is cached, walk only as far as the first

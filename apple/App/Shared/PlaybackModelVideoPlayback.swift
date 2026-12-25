@@ -604,7 +604,7 @@ extension PlaybackModel {
                 }
             }
             candidateSource.stop()
-            if let candidateRequest { enqueue(.stop, paused: true, for: candidateRequest, position: 0) }
+            if let candidateRequest { enqueue(.stop, paused: true, for: candidateRequest) }
             guard !closed else { return }
             if !(error is CancellationError) { videoStreamError = "The next episode could not start. Try again." }
         }

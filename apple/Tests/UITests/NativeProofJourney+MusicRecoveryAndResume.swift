@@ -638,6 +638,61 @@ extension NativeProofJourney {
     }
     #endif
 
+    #if os(tvOS)
+    /// The fixture serves broken bytes for the second episode, so it cannot start when the first one ends.
+    func journeyFailedNextEpisode() async throws {
+        var completed = false
+        defer { captureScreenshot(succeeded: completed) }
+        let fixture = try loadFixture()
+        let origin = try localOrigin(from: fixture.serverURL)
+        let session = makeTestAPISession(origin: origin)
+        defer { session.invalidateAndCancel() }
+        let api = ProofAPI(origin: origin, session: session)
+        let identity = try await api.authenticate(username: fixture.username, password: fixture.password)
+        try await api.seedProgress(identity: identity, itemID: fixture.episodeID, seconds: Int(fixture.episodeCreditsStartSeconds) - 5)
+        try await api.seedProgress(identity: identity, itemID: fixture.secondEpisodeID, seconds: 24)
+        try launchAndResetSession()
+        try signIn(using: fixture, waitsForAccount: false)
+        try selectTVLibraryCategory("tv", screen: "libraryScreen")
+        try activate(element("libraryItem-\(fixture.showID)"))
+        try waitForExistence(element("videoCollectionScreen"), timeout: 25, named: "show page")
+        try activate(element("videoCollectionItem-\(fixture.episodeID)"))
+        let choice = element("resumePlaybackChoice")
+        try waitForExistence(choice, timeout: 35, named: "Resume / Start Over choice")
+        try activate(choice.buttons.matching(NSPredicate(format: "label == %@", "Resume")).firstMatch)
+
+        var nextEpisodeFailed = false
+        for _ in 0..<60 where !nextEpisodeFailed {
+            try await Task.sleep(for: .seconds(1))
+            nextEpisodeFailed = try await api.initialVideoFormatRecovery().faultedDirectStream
+        }
+        XCTAssertTrue(nextEpisodeFailed, "The second episode must have been tried.")
+        for _ in 0..<12 {
+            let saved = try await api.playbackSeconds(identity: identity, itemID: fixture.secondEpisodeID)
+            guard saved == 24 else { throw ProofFailure.ui("An episode that never started must keep its saved place, not save \(saved).") }
+            try await Task.sleep(for: .milliseconds(500))
+        }
+
+        let finished = try await api.isPlayed(identity: identity, itemID: fixture.episodeID)
+        XCTAssertTrue(finished, "The first episode must have ended.")
+        // The first Back hides AVKit's controls, and Replay appears with the focus.
+        // The slow playback-info service leaves time to close the replay before it is ready.
+        for button in [XCUIRemote.Button.menu, .select] {
+            XCUIRemote.shared.press(button)
+            try await Task.sleep(for: .seconds(1))
+        }
+        for _ in 0..<4 where element("playbackScreen").exists { XCUIRemote.shared.press(.menu) }
+        guard disappears(element("playbackScreen"), timeout: 8) else { throw ProofFailure.ui("Back must close a replay that is not ready.") }
+        for _ in 0..<16 {
+            guard try await api.isPlayed(identity: identity, itemID: fixture.episodeID) else {
+                throw ProofFailure.ui("Closing a replay that never started must leave the episode watched.")
+            }
+            try await Task.sleep(for: .milliseconds(500))
+        }
+        completed = true
+    }
+    #endif
+
     func journeyPlaybackResumeChoice(episode: Bool) async throws {
         var completed = false
         defer { captureScreenshot(succeeded: completed) }

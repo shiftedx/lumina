@@ -903,6 +903,8 @@ def main() -> None:
             client_demux_target = os.environ.get(CLIENT_DEMUX_VIDEO_FORMAT_RECOVERY_ENV) == "1"
             target = verified["convertedItemID"] if client_demux_target else verified["directItemID"]
             source = verified["convertedMediaSourceID"] if client_demux_target else verified["directMediaSourceID"]
+            if "NativeNextEpisodeFailureTests" in str(FIXTURE_PATH):
+                target, source = verified["secondEpisodeID"], None
             activate_video_format_failure(target, source)
         if activate_restore_failure is not None:
             activate_restore_failure()

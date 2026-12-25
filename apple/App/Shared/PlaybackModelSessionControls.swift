@@ -157,8 +157,7 @@ extension PlaybackModel {
             return
         }
         guard !closed, !Task.isCancelled else {
-            try? await store.reportPlayback(event: .stop, request: newRequest,
-                                            positionSeconds: newRequest.startPositionSeconds, isPaused: true)
+            try? await store.reportPlayback(event: .stop, request: newRequest, positionSeconds: nil, isPaused: true)
             return
         }
         request = newRequest
@@ -219,7 +218,7 @@ extension PlaybackModel {
         guard !closed, !Task.isCancelled else { return }
         updatePosition()
         hasFinished = false
-        enqueue(.start, paused: !autoplayWhenReady)
+        enqueue(.start, paused: !autoplayWhenReady, position: elapsedSeconds)
         if autoplayWhenReady { playNativePlayer() }
     }
 
@@ -573,8 +572,10 @@ extension PlaybackModel {
                          for requestOverride: PlaybackRequest? = nil, position: Double? = nil) {
         traceContinuity("report-enqueue=\(event)")
         let reportedRequest = requestOverride ?? request
-        // A video that never became ready has no position of its own. Sending one would overwrite the saved place.
-        let reportedPosition = position ?? (didSeek || reportedRequest.item.isAudio ? elapsedSeconds : nil)
+        // Only the title on screen has the player's position, and a video has none until it is ready.
+        // Sending one anyway would overwrite the saved place.
+        let isReady = request.item.isAudio || (didSeek && !isReplaying)
+        let reportedPosition = position ?? (requestOverride == nil && isReady ? elapsedSeconds : nil)
         recordPlaybackDiagnostic(.reportQueued, requestedPosition: reportedPosition,
                                  nativeReason: diagnosticReportCode(event), includeNegotiation: event == .start)
         if requestOverride == nil { lastReport = elapsedSeconds }

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import subprocess
@@ -148,10 +149,49 @@ def test_audio_of_separate_runs_joins_without_overlap_or_gap(tmp_path: Path, mon
         subprocess.run(ffmpeg_command("ffmpeg", source, {}, out, decision, run=run), check=True, timeout=60)
     spans = [audio_span(out, f"seg{index}.m4s") for index in range(len(plan.starts))]
     joins = [round(after[0] - before[1], 3) for before, after in zip(spans, spans[1:])]
-    # Copied AC-3 loses its own 256 samples of padding once, at the first join, and keeps Matroska's rounded timestamps.
-    assert joins == pytest.approx([0] * 7, abs=0.0005 if audio == "encode" else 0.006)
-    assert sum(joins) == pytest.approx(0, abs=0.01)  # nothing builds up
-    assert spans[0][0] == pytest.approx(0, abs=0.002) and spans[-1][1] == pytest.approx(40, abs=0.1)
+    assert joins == pytest.approx([0] * 7, abs=0.0006)  # copied audio keeps Matroska's rounded timestamps
+    # Copied AC-3's first packet starts 5 ms before the film and is left out.
+    assert spans[0][0] == pytest.approx(0, abs=0.001 if audio == "encode" else 0.03) and spans[-1][1] == pytest.approx(40, abs=0.1)
+
+
+def first_times(directory: Path, name: str, init: str = "init.mp4") -> dict[str, float]:
+    """The earliest timestamp of each stream in one fMP4 segment."""
+    out = subprocess.run(
+        ["ffprobe", "-v", "error", "-show_entries", "packet=codec_type,pts_time", "-of", "json", f"concat:{directory / init}|{directory / name}"],
+        capture_output=True, text=True, check=True,
+    ).stdout
+    times: dict[str, float] = {}
+    for packet in json.loads(out)["packets"]:
+        times[packet["codec_type"]] = min(times.get(packet["codec_type"], math.inf), float(packet["pts_time"]))
+    return times
+
+
+@needs_ffmpeg
+def test_runs_of_a_transport_stream_keep_picture_and_sound_together(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A transport stream's clock starts late, and ffmpeg corrects for that by the streams each input uses."""
+    monkeypatch.setattr(jh, "CHUNK_SEGMENTS", 2)
+    monkeypatch.setattr(jh, "KEYFRAME_WAIT_SECONDS", 30)
+    mkv = make_clip(tmp_path / "clip.mkv", 30, "5.2,10.4,15.5,20.7,25.9")
+    source = tmp_path / "clip.ts"
+    # The sound starts 0.3 s after the picture, so an offset taken from one stream alone shows up.
+    subprocess.run(["ffmpeg", "-v", "error", "-i", str(mkv), "-itsoffset", "0.3", "-i", str(mkv), "-map", "0:v", "-map", "1:a", "-c", "copy", str(source)], check=True, timeout=60)
+    plan = jh.plan_for("copy", "ffprobe", source, {"duration": 30.0}, 0)
+    assert plan.anchors and len(plan.anchors) > 1
+    decision = Decision(mode="transcode", video="copy", audio="encode", video_index=0, audio_index=1, audio_channels=2)
+    out = tmp_path / "out"
+    out.mkdir()
+    for index in plan.anchors[:2]:
+        run = replace(plan.run_for(index), init="init-restart.mp4" if index else "init.mp4")
+        subprocess.run(ffmpeg_command("ffmpeg", source, {}, out, decision, run=run), check=True, timeout=60)
+    clock = {}
+    for packet in json.loads(subprocess.check_output(["ffprobe", "-v", "error", "-show_entries", "packet=codec_type,pts_time", "-of", "json", str(source)]))["packets"]:
+        clock.setdefault(packet["codec_type"], []).append(float(packet["pts_time"]))
+    first = first_times(out, "seg0.m4s")
+    assert first["video"] == pytest.approx(min(clock["video"]), abs=0.002) and first["audio"] == pytest.approx(min(clock["audio"]), abs=0.03)
+    index = plan.anchors[1]
+    later = first_times(out, f"seg{index}.m4s", "init-restart.mp4")
+    assert any(later["video"] == pytest.approx(at, abs=0.002) for at in clock["video"])  # a picture keeps its own time
+    assert later["audio"] == pytest.approx(plan.starts[index], abs=0.022)  # on the shared grid of AAC frames
 
 
 @needs_ffmpeg
@@ -425,6 +465,10 @@ def test_roku_hls_exposes_separate_audible_audio_through_resume_and_seek(
             streams = json.loads(subprocess.check_output(["ffprobe", "-v", "error", "-show_streams", "-of", "json", joined]))["streams"]
             assert len(streams) == 1 and streams[0]["codec_type"] == kind
             assert float(streams[0]["start_time"]) == pytest.approx(starts[index], abs=0.2)
+            # Splitting moves neither stream: Roku plays them side by side.
+            for name in ("init.mp4", f"seg{index}.m4s"):
+                fetch(vault, who, base, name, tmp_path)
+            assert first_times(tmp_path, segment.name, init.name)[kind] == pytest.approx(first_times(tmp_path, f"seg{index}.m4s")[kind], abs=0.001)
             if kind == "audio":
                 assert streams[0]["codec_name"] == "aac" and streams[0]["channels"] == 2
                 pcm = subprocess.check_output(["ffmpeg", "-v", "error", "-i", joined, "-f", "s16le", "-"])

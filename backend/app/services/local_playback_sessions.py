@@ -271,34 +271,39 @@ def _video_graph(
     )
 
 
-def _own_packets(start: float, end: float | None) -> str:
-    """Keep the packets timed from ``start`` up to ``end``, which is where the next run's begin."""
-    # Half a millisecond early on both sides: Matroska rounds its timestamps to one.
-    after = f"+gte(pts*tb,{end - 0.0005:.6f})" if end is not None else ""
-    return f"noise=amount=0:drop='lt(pts*tb,{start - 0.0005:.6f}){after}'"
+def _joined_run(run: HlsRun, decision: Decision, source: Path) -> tuple[list[str], list[str], list[str]]:
+    """Audio input, audio filters and packet filters that make a run of copied video end exactly where the next begins.
 
-
-def _joined_audio(run: HlsRun, origin: float) -> tuple[list[str], str, str]:
-    """Input options, filter and packet range for one run's encoded audio, so that it continues the run before it exactly.
-
-    An AAC encoder adds a frame of padding and only ends on whole frames, so runs encoded on their own overlap by about
-    24 ms. AVPlayer plays that surplus instead of dropping it, and the sound falls further behind at every join. All runs
-    therefore share one grid of AAC frames from 0 s, and each keeps only its own. The audio is read through its own input
-    because the video's seek lands wherever the container has a keyframe, and starts a few frames early so the encoder has
-    settled by the first frame kept. ``origin`` is the source time ffmpeg calls 0 in this run.
+    Every run is its own ffmpeg process, and AVPlayer plays all the audio it is given: whatever two runs both contain
+    delays the sound at their join, and the delays add up over a film. An AAC encoder pads its start and only ends on whole
+    frames, so encoded audio shares one grid of frames from 0 s, and each run keeps only its own. It has its own input
+    because the video's seek lands on a keyframe, and starts a few frames early so the encoder has settled by the first one
+    kept. Timestamps are the source's (-copyts).
     """
-    frame = AAC_FRAME / AUDIO_RATE
-    first = math.ceil(run.seek / frame - 1e-6)
-    end = math.ceil((run.seek + run.length) / frame - 1e-6) if run.length else None
-    read = max(0, first - AUDIO_LEAD_FRAMES)
-    # The frame that starts at ``end`` also shapes the last one kept.
-    options = [*(["-seek_timestamp", "1", "-ss", f"{read * frame:.6f}"] if read else []), *(["-t", f"{(end + 1 - read) * frame:.6f}"] if end else [])]
-    shift = read * AAC_FRAME - round(origin * AUDIO_RATE)
-    # async=1 counts samples instead of trusting Matroska's millisecond timestamps, and fills real gaps with silence.
-    return (
-        options, f"aresample={AUDIO_RATE}:async=1,asetpts=PTS+({shift})/({AUDIO_RATE}*TB)",
-        _own_packets((first - 0.5) * frame - origin, (end - 0.5) * frame - origin if end else None),
-    )
+    first, last = run.seek, run.seek + run.length if run.length else None
+    # From the next run's keyframe on, by decode order: with open GOPs, pictures shown before that keyframe follow it. They
+    # also need a decode time before their display time, or ffmpeg moves them later.
+    video = "setts=pts=PTS:dts=DTS-0.25/TB"
+    if last is not None:
+        video = f"noise=drop='if(ld(0),1,st(0,key*gte(pts*tb,{last - 0.0005:.6f})))',{video}"
+    audio_input: list[str] = []
+    filters: list[str] = []
+    if decision.audio == "encode":
+        frame = AAC_FRAME / AUDIO_RATE
+        start, end = (math.ceil(at / frame - 1e-6) if at is not None else None for at in (first, last))
+        read = max(0, start - AUDIO_LEAD_FRAMES)
+        audio_input = [*LOCAL_INPUT_ARGS, "-noaccurate_seek", "-seek_timestamp", "1", "-ss", f"{read * frame:.6f}", "-i", str(source)]
+        # The frame after the last one kept also shapes it. The second aresample counts samples instead of trusting
+        # Matroska's millisecond timestamps, and fills gaps with silence; first_pts counts at its input's rate.
+        stop = f":{(end + 1) * frame:.6f}" if end is not None else ""
+        filters = [f"atrim={read * frame:.6f}{stop}", f"aresample={AUDIO_RATE}"]
+        # The film's first sound goes to the nearest frame of the grid instead of 0: a transport stream's clock starts late.
+        filters += [f"aresample=async=1:first_pts={read * AAC_FRAME}"] if read else ["aresample=async=1", f"asetpts=PTS-STARTPTS+round(STARTPTS/{AAC_FRAME})*{AAC_FRAME}"]
+        first, last = (start - 0.5) * frame, (end - 0.5) * frame if end is not None else None
+    # Half a millisecond early on both sides: Matroska rounds its timestamps to one.
+    after = f"+gte(pts*tb,{last - 0.0005:.6f})" if last is not None else ""
+    audio = ["-bsf:a", f"noise=drop='lt(pts*tb,{first - 0.0005:.6f}){after}'"] if decision.audio else []
+    return audio_input, filters, ["-bsf:v", video, *audio]
 
 
 def ffmpeg_command(ffmpeg: str, source: Path, facts: dict[str, Any], directory: Path, decision: Decision, *, hw: str = "none", tonemap: str = "none", start: float = 0, audio_gain_db: float | None = None, run: HlsRun | None = None, hw_decode: bool = True, hdr_hw_decode: bool = False, zero_copy: bool = False) -> list[str]:
@@ -311,7 +316,7 @@ def ffmpeg_command(ffmpeg: str, source: Path, facts: dict[str, Any], directory: 
     # segment's audio begins seconds after its video and hls.js misplaces fragments (playback hangs after a restart).
     # A run of a Jellyfin whole-file playlist starts at its segment's first timestamp (``run.seek``). ffmpeg seeks a stream
     # with B-frames 3/23 s before the time asked (it matches keyframes by DTS), so copied video asks that much past the
-    # keyframe to land on it rather than the one before, and the output offset is that same time so a timestamp stays itself.
+    # keyframe to land on it rather than the one before.
     # Planned copy cuts are absolute packet times. Do not add the container start time to -ss: audio encoder delay can
     # make it negative and move the seek just before the keyframe, sending the run back an entire segment.
     start = run.seek if run else start
@@ -345,21 +350,10 @@ def ffmpeg_command(ffmpeg: str, source: Path, facts: dict[str, Any], directory: 
     elif decision.video == "copy":
         out += ["-map", f"0:{decision.video_index}", "-c:v", "copy", *(["-tag:v", "hvc1"] if codec == "hevc" else ["-tag:v", "av01"] if codec == "av1" else [])]
         if run:
-            # Runs meet exactly: neither the next run's first keyframe nor its audio belongs to this one, and a run from 0
-            # is not moved later by its B-frame delay.
-            origin = seek_at if start else 0
-            end = start + run.length - origin if run.length else None
-            offset += ["-avoid_negative_ts", "disabled"]
-            if end is not None:
-                out += ["-bsf:v", f"noise=amount=0:drop='if(ld(0),1,st(0,key*gte(pts*tb,{end - 0.0005:.6f})))'"]
-            own_audio = _own_packets(start - origin, end)
-            if decision.audio == "encode":
-                options, audio_filter, own_audio = _joined_audio(run, origin)
-                audio_input = [*LOCAL_INPUT_ARGS, *options, "-i", str(source)]
-                audio_filters.append(audio_filter)
-                seek, length = [*seek, *length], []  # the audio input has its own length
-            if decision.audio:
-                out += ["-bsf:a", own_audio]
+            audio_input, audio_filters, packets = _joined_run(run, decision, source)
+            out += packets
+            pre, offset = ["-copyts"], ["-avoid_negative_ts", "disabled"]
+            seek, length = [*copy_seek, "-ss", f"{seek_at:{places}}", *length], []
     if decision.audio == "copy":
         out += ["-map", f"0:{decision.audio_index}", "-c:a", "copy"]
     elif decision.audio == "encode":

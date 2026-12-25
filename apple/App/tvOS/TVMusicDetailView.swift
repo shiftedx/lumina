@@ -32,7 +32,6 @@ struct TVMusicDetailView: View {
         case album
         case artist
         case track(String)
-        case albumCard(String)
     }
 
     init(item: MediaItem, store: LuminaStore, onOpen: @escaping (MediaItem) -> Void) {
@@ -163,7 +162,6 @@ struct TVMusicDetailView: View {
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: 220, maximum: 260), spacing: 32, alignment: .top)], spacing: 42) {
                         ForEach(artistAlbums) { album in
                             TVMusicAlbumCard(item: album, store: store, quality: fileQuality?.albums[album.id]) { onOpen(album) }
-                                .focused($focusedControl, equals: .albumCard(album.id))
                                 .accessibilityIdentifier("musicItem-\(album.id)")
                         }
                     }
@@ -352,8 +350,6 @@ struct TVMusicDetailView: View {
             switch loaded.type {
             case "MusicArtist":
                 artistAlbums = try await store.musicChildren(of: loaded)
-                guard !Task.isCancelled else { return }
-                if let first = artistAlbums.first { focusedControl = .albumCard(first.id) }
             case "MusicAlbum":
                 album = loaded
                 albumTracks = try await store.musicChildren(of: loaded)
@@ -383,14 +379,12 @@ struct TVMusicDetailView: View {
             }
             guard !Task.isCancelled else { return }
             loading = false
+            if !NativeNowPlayingBar.holdsFocus, let selectedTrackID { focusedControl = .track(selectedTrackID) }
             let collectionID = album?.id ?? (currentItem.type == "MusicArtist" ? currentItem.id : nil)
             if let collectionID {
                 let facts = try? await store.music.fileQuality(for: collectionID)
                 guard !Task.isCancelled else { return }
                 fileQuality = facts
-            }
-            if let selectedTrackID, albumTracks.contains(where: { $0.id == selectedTrackID }) {
-                focusedControl = .track(selectedTrackID)
             }
         } catch is CancellationError {
             return

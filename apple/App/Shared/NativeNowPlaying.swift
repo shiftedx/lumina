@@ -198,6 +198,8 @@ struct NativeNowPlayingBar: View {
     /// Gives the focus back to the page above the bar.
     var returnFocus: @MainActor () -> Void = tvResetFocus
     @FocusState private var hasFocus: Bool
+    /// A page that finishes loading leaves the focus alone while the viewer is on the bar.
+    static var holdsFocus = false
     @State private var presentedPlayback: PlaybackModel?
     #else
     @State private var expanded = false
@@ -278,7 +280,11 @@ struct NativeNowPlayingBar: View {
             .focusSection()
             .focused($hasFocus)
             .onExitCommand(perform: returnFocus)
-            .onDisappear { if hasFocus { returnFocus() } }
+            .onChange(of: hasFocus) { Self.holdsFocus = hasFocus }
+            .onDisappear {
+                Self.holdsFocus = false
+                if hasFocus { returnFocus() }
+            }
             #else
             .buttonStyle(.plain)
             .padding(.horizontal, 16)

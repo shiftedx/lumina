@@ -97,7 +97,7 @@ struct TVLibraryView: View {
                                 onOpen: onOpen,
                                 onPlayback: onPlayback,
                                 focusRequest: contentFocusRequest,
-                                isCovered: isCovered || !isAtNavigationRoot || homeSearchPresented,
+                                isCovered: isCovered || !isAtNavigationRoot || homeSearchPresented || deviceSettingsPresented,
                                 pageFocusRequest: pageFocusRequest,
                                 onRequestHeaderFocus: { focusActiveHeader() },
                                 header: { navigationHeader(topInset: max(geometry.safeAreaInsets.top, geometry.frame(in: .global).minY)) }
@@ -287,8 +287,7 @@ struct TVLibraryView: View {
         destination = next
         if next == .library {
             openLibrary(defaultLibrary)
-            // Selecting the global Library icon should retain focus on that icon;
-            // moving into the poster wall will subsequently restore this control.
+            // Selecting the global Library icon should retain focus on that icon.
             lastLibraryHeaderFocus = .destination(.library)
         }
         focusActiveHeader()

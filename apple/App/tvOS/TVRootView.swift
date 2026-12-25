@@ -14,10 +14,28 @@ struct TVPageFocus: ViewModifier {
 }
 
 /// Lets tvOS choose the focus again. On a page with a header it would choose the header.
+/// A page that is still loading has nothing to choose, so it closes instead.
 @MainActor func tvResetFocus() {
     let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
-    guard let window = scenes.first?.keyWindow else { return }
-    UIFocusSystem.focusSystem(for: window)?.requestFocusUpdate(to: window)
+    guard let window = scenes.first?.keyWindow, let system = UIFocusSystem.focusSystem(for: window) else { return }
+    let previous = system.focusedItem
+    system.requestFocusUpdate(to: window)
+    system.updateFocusIfNeeded()
+    if let previous, system.focusedItem === previous { NotificationCenter.default.post(name: .tvCloseLoadingPage, object: nil) }
+}
+
+private extension Notification.Name {
+    static let tvCloseLoadingPage = Notification.Name("tvCloseLoadingPage")
+}
+
+/// Every loading page shows a `ProgressView`, so its style is the one place that can close them all.
+private struct TVLoadingStyle: ProgressViewStyle {
+    @Environment(\.dismiss) private var dismiss
+
+    func makeBody(configuration: Configuration) -> some View {
+        ProgressView(configuration)
+            .onReceive(NotificationCenter.default.publisher(for: .tvCloseLoadingPage)) { _ in dismiss() }
+    }
 }
 
 /// The living-room client: a small native shell over the shared Lumina session and library store.
@@ -81,10 +99,14 @@ public struct TVRootView: View {
                 }
             }
         }
+        .progressViewStyle(TVLoadingStyle())
         .preferredColorScheme(.dark)
         .onChange(of: store.session?.accessToken) { _, token in
             isStandby = false
-            if token == nil { audioSession.stop() }
+            if token == nil {
+                audioSession.stop()
+                audioPlayerPresented = false
+            }
         }
         .task(id: store.session?.accessToken) {
             if store.session != nil { audioSession.restoreFromRoot(store: store) }
@@ -127,7 +149,8 @@ public struct TVRootView: View {
                             .background(LuminaTheme.theater)
                     }
                     NativeNowPlayingBar(store: store, isPlayerPresented: $audioPlayerPresented) {
-                        if path.isEmpty { pageFocusRequest += 1 } else { tvResetFocus() }
+                        tvResetFocus()
+                        pageFocusRequest += 1
                     }
                 }
             }

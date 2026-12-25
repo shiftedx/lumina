@@ -7,6 +7,7 @@ from __future__ import annotations
 import bisect
 import contextlib
 import functools
+import itertools
 import json
 import logging
 import math
@@ -98,6 +99,7 @@ class PlaybackSession:
     bandwidth: int = 8_000_000  # advertised in a Jellyfin master playlist
     max_requested: int = -1  # highest segment index the player asked for
     prune_history: bool = False  # a growing web playlist whose player restarts at a pruned segment (hls.js)
+    pruned: int = 0  # how many of its first segments are gone for good; no other player may join it then
     throttled: bool = False
     hw: str = "none"  # none | qsv | vaapi: what encoded the video, for the admin Activity page
     info: dict = field(default_factory=dict)  # {"video": {...}, "audio": {...}} playback decision summary
@@ -695,7 +697,7 @@ class LocalPlaybackSessions:
         )
         with self._lock:
             for session in self._sessions.values():
-                if (session.user_id, session.device, session.item_id, session.start, session.key) == (user_id, device, item_id, start, key) and session.process.poll() in (None, 0):
+                if (session.user_id, session.device, session.item_id, session.start, session.key) == (user_id, device, item_id, start, key) and session.process.poll() in (None, 0) and not session.pruned:
                     session.last_access = time.monotonic()
                     session.play_session_id = play_session_id or session.play_session_id
                     session.prune_history = prune_history
@@ -991,12 +993,13 @@ class LocalPlaybackSessions:
 
     @staticmethod
     def _prune_web_history(session: PlaybackSession) -> None:
-        """Keep RETAIN_BEHIND_SECONDS of a growing playlist behind the player; its segments last at least SEGMENT_SECONDS."""
-        cutoff = session.max_requested - RETAIN_BEHIND_SECONDS // SEGMENT_SECONDS
-        for path in session.directory.glob("*seg*.m4s"):
-            if (match := BUFFER_SEGMENT.fullmatch(path.name)) and int(match[1]) < cutoff:
-                with contextlib.suppress(OSError):
-                    path.unlink()
+        """Keep RETAIN_BEHIND_SECONDS of a growing playlist behind the player, by its listed lengths: a copy is cut at source keyframes."""
+        with contextlib.suppress(OSError):
+            lengths = map(float, re.findall(r"#EXTINF:([\d.]+)", (session.directory / "index.m3u8").read_text()))
+            starts = [0.0, *itertools.accumulate(lengths)][:max(0, session.max_requested) + 1]
+            for index in range(session.pruned, bisect.bisect_left(starts, starts[-1] - RETAIN_BEHIND_SECONDS) - 1):
+                session.pruned = index + 1  # before the file goes: start() must not reuse a session with a hole
+                (session.directory / f"seg{index}.m4s").unlink(missing_ok=True)
 
     def stop(self, session_id: str, user_id: str | None = None) -> bool:
         with self._lock:

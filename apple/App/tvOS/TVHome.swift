@@ -159,8 +159,16 @@ struct TVHomeView<Header: View>: View {
                     } else if store.isHomeBusy || (!feed.hasLoaded && feed.isLoading) {
                         ProgressView("Loading Home…").frame(maxWidth: .infinity, minHeight: 650)
                     } else {
-                        TVMessageView(title: "Your next great watch starts here", message: store.errorMessage ?? "Add media to Lumina to fill Home with your household library.", actionTitle: "Refresh") {
-                            Task { await reloadHome() }
+                        TVMessageView(
+                            title: store.isOffline ? "Can't reach your server" : "Your next great watch starts here",
+                            message: store.isOffline ? "Check that it's on, then try again."
+                                : store.errorMessage ?? "Add media to Lumina to fill Home with your household library.",
+                            actionTitle: "Refresh"
+                        ) {
+                            Task {
+                                if store.isOffline { await store.refreshConnectivity() }
+                                else { await reloadHome() }
+                            }
                         }
                         .padding(.top, geometry.safeAreaInsets.top + 112)
                     }

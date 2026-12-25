@@ -80,6 +80,8 @@ public struct TVRootView: View {
                 store.setCatalogBackgrounded(false)
                 audioSession.resumeAfterActivation()
                 Task {
+                    // Only while offline: the check ends in a full refresh that loses the viewer's place.
+                    if store.isOffline { await store.refreshConnectivity() }
                     await store.refreshNavigationCategories()
                     await audioSession.refreshSharedQueue()
                 }
@@ -94,7 +96,22 @@ public struct TVRootView: View {
             ArtworkImageCache.shared.trimMemory()
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            if store.session != nil { NativeNowPlayingBar(store: store) }
+            if store.session != nil {
+                VStack(spacing: 0) {
+                    if isSignedInOffline {
+                        Text(Self.offlineStatus)
+                            .font(TVTypography.body)
+                            .foregroundStyle(LuminaTheme.ink)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 12)
+                            .background(LuminaTheme.theater)
+                    }
+                    NativeNowPlayingBar(store: store)
+                }
+            }
+        }
+        .onChange(of: isSignedInOffline) { _, offline in
+            if offline { AccessibilityNotification.Announcement(Self.offlineStatus).post() }
         }
         .nativeVideoResumeChoice(request: $playbackRequest, store: store, onReady: { presentedPlaybackRequest = $0 })
         .fullScreenCover(item: $presentedPlaybackRequest, onDismiss: {
@@ -120,6 +137,10 @@ public struct TVRootView: View {
         .environment(audioSession)
         .tint(LuminaTheme.ink)
     }
+
+    private static let offlineStatus = "Can't reach your server. Trying again…"
+
+    private var isSignedInOffline: Bool { store.session != nil && store.isOffline }
 
     private func toggleAudioPlayback() {
         // Keep background music reachable without intercepting a music detail's

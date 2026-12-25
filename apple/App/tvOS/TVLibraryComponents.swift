@@ -4,6 +4,9 @@ import CoreImage.CIFilterBuiltins
 import LuminaCore
 
 
+/// What every Play button says while the server does not answer.
+let tvUnreachablePlaybackMessage = "Can't reach your server. Check that it's on, then try again."
+
 struct TVFeaturedView: View {
     let store: LuminaStore
     var items: [MediaItem]? = nil
@@ -79,7 +82,7 @@ struct TVFeaturedView: View {
             Task {
                 defer { preparing = false }
                 do { onPlayback(try await store.preparePlayback(for: item)) }
-                catch { playbackError = "Playback could not start. Try again." }
+                catch { playbackError = store.isOffline ? tvUnreachablePlaybackMessage : "Playback could not start. Try again." }
             }
         } label: {
             Label(preparing ? "Preparing…" : item.resumeSeconds > 0 ? "Resume" : "Play",

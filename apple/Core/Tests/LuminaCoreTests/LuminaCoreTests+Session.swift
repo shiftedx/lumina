@@ -219,6 +219,27 @@ extension LuminaCoreTests {
         XCTAssertEqual(requests.all.filter { $0.url?.path == "/Users/Me" }.count, 2)
     }
 
+    func testCancelledConnectivityCheckKeepsAHealthyAppOnline() async throws {
+        MockURLProtocol.handler = { request in
+            switch request.url!.path {
+            case "/Users/Me": return coreResponse(request, json: ["Id": "user-1", "Name": "member"])
+            case "/Items", "/UserItems/Resume", "/Shows/NextUp": return coreResponse(request, json: page(items: []))
+            default: return coreResponse(request, status: 404)
+            }
+        }
+        let store = LuminaStore(client: LuminaClient(configuration: mockConfiguration()),
+                                credentials: TestCredentials(session: syntheticKeychainSession()),
+                                connectivity: LuminaConnectivity(status: .online, monitoringEnabled: false))
+        await store.restore()
+
+        // The test holds the main actor, so the check cannot start before it is cancelled.
+        let check = Task { await store.refreshConnectivity() }
+        check.cancel()
+        await check.value
+
+        XCTAssertFalse(store.isOffline)
+    }
+
     func testOneTimedOutRequestKeepsTheLibraryWhenTheServerStillAnswers() async throws {
         let paths = PathCounter()
         let itemsTimeOut = Flag()

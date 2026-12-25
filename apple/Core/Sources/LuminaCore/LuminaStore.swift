@@ -403,7 +403,8 @@ public enum NavigationLoadState: Equatable, Sendable {
             connectivityStatus = .online
             await refresh()
         } catch {
-            guard isCurrent(active) else { return }
+            // A cancelled check says nothing about the server.
+            guard !Task.isCancelled, isCurrent(active) else { return }
             handleServerCheckFailure(error)
         }
     }

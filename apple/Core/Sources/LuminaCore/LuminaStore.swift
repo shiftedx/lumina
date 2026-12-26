@@ -1056,19 +1056,20 @@ public struct PlaybackRefresh: Equatable, Sendable {
     /// Returns compatibility shelves that still need their legacy endpoint after
     /// a rich Home request. Retained rich rows are intentionally not treated as
     /// fresh completion facts when that request failed.
-    @discardableResult public func reconcileRichHomeRows(_ rows: [HomeFeedRow], completedShelfIDs: Set<HomeShelfID>?,
-                                                         loadSucceeded: Bool, expectedCompatibilityShelves: Set<HomeShelfID>) async -> Set<HomeShelfID> {
+    @discardableResult public func reconcileRichHomeRows(from feed: LuminaHomeFeed,
+                                                         expectedCompatibilityShelves: Set<HomeShelfID>) async -> Set<HomeShelfID> {
         let expected = expectedCompatibilityShelves.intersection(Self.compatibilityHomeShelves)
-        guard loadSucceeded else { return expected }
-        return await adoptRichHomeRows(rows, completedShelfIDs: completedShelfIDs,
+        guard feed.lastLoadSucceeded else { return expected }
+        return await adoptRichHomeRows(feed.rows, completedShelfIDs: feed.completedShelfIDs, requestedAt: feed.requestedAt,
                                        expectedCompatibilityShelves: expected)
     }
 
     /// Accepts compatibility shelves the rich, member-scoped Home response has
     /// explicitly completed. The balanced rich `new_in_library` title row is
     /// deliberately not substituted for legacy `recentItems`.
-    @discardableResult public func adoptRichHomeRows(_ rows: [HomeFeedRow], completedShelfIDs: Set<HomeShelfID>?,
-                                                     expectedCompatibilityShelves: Set<HomeShelfID>) async -> Set<HomeShelfID> {
+    @discardableResult func adoptRichHomeRows(_ rows: [HomeFeedRow], completedShelfIDs: Set<HomeShelfID>?,
+                                              requestedAt: ContinuousClock.Instant,
+                                              expectedCompatibilityShelves: Set<HomeShelfID>) async -> Set<HomeShelfID> {
         let expected = expectedCompatibilityShelves.intersection(Self.compatibilityHomeShelves)
         guard !Task.isCancelled, let active = session, !isOffline else { return expected }
         homeGeneration += 1
@@ -1087,13 +1088,15 @@ public struct PlaybackRefresh: Equatable, Sendable {
         if completed.contains(.continueWatching) {
             resumeItems = (rowsByShelf[.continueWatching]?.first?.items ?? []).filter { $0.isPlayable && !$0.isAudio }
             missing.remove(.continueWatching)
-            await metadataCache?.store(resumeItems, for: MediaMetadataCache.key("home/resumeItems", session: active), lifetime: 24 * 60 * 60)
+            let key = MediaMetadataCache.key("home/resumeItems", session: active, asked: requestedAt)
+            await metadataCache?.store(resumeItems, for: key, lifetime: 24 * 60 * 60)
             guard !Task.isCancelled, generation == homeGeneration, isCurrent(active) else { return expected }
         }
         if completed.contains(.nextUp) {
             nextUpItems = (rowsByShelf[.nextUp]?.first?.items ?? []).filter { $0.type == "Episode" }
             missing.remove(.nextUp)
-            await metadataCache?.store(nextUpItems, for: MediaMetadataCache.key("home/nextUpItems", session: active), lifetime: 24 * 60 * 60)
+            let key = MediaMetadataCache.key("home/nextUpItems", session: active, asked: requestedAt)
+            await metadataCache?.store(nextUpItems, for: key, lifetime: 24 * 60 * 60)
             guard !Task.isCancelled, generation == homeGeneration, isCurrent(active) else { return expected }
         }
         if completed.contains(.newInLibrary) { missing.remove(.newInLibrary) }

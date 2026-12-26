@@ -80,7 +80,7 @@ extension LuminaCoreTests {
         ]))
         let expected: Set<HomeShelfID> = [.continueWatching, .nextUp]
         let beforeAdoption = requests.all.count
-        let missing = await store.adoptRichHomeRows(richRows, completedShelfIDs: expected,
+        let missing = await store.adoptRichHomeRows(richRows, completedShelfIDs: expected, requestedAt: .now,
                                                     expectedCompatibilityShelves: expected)
 
         XCTAssertTrue(missing.isEmpty)
@@ -93,7 +93,7 @@ extension LuminaCoreTests {
                        "A completed warm rich Home response must not reissue compatibility reads.")
 
         let missingNext = await store.adoptRichHomeRows(
-            [richRows[0]], completedShelfIDs: [.continueWatching], expectedCompatibilityShelves: expected
+            [richRows[0]], completedShelfIDs: [.continueWatching], requestedAt: .now, expectedCompatibilityShelves: expected
         )
         XCTAssertEqual(missingNext, [.nextUp])
         let beforeFallback = requests.all.count
@@ -106,7 +106,7 @@ extension LuminaCoreTests {
 
         let beforeFailedRefreshFallback = requests.all.count
         let missingAfterFailedRichRefresh = await store.reconcileRichHomeRows(
-            richRows, completedShelfIDs: expected, loadSucceeded: false, expectedCompatibilityShelves: expected
+            from: LuminaHomeFeed(), expectedCompatibilityShelves: expected
         )
         XCTAssertEqual(missingAfterFailedRichRefresh, expected,
                        "A retained rich snapshot must not suppress warm compatibility refresh after its request failed.")
@@ -117,6 +117,54 @@ extension LuminaCoreTests {
         }
         XCTAssertEqual(Set(failedRefreshPaths), ["/UserItems/Resume", "/Shows/NextUp"])
         XCTAssertFalse(failedRefreshPaths.contains("/Lumina/Settings/navigation"))
+    }
+
+    func testRichHomeRowsAskedForBeforeAMarkAreNotKeptOnDevice() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let saved = LuminaSession(serverURL: URL(string: "http://127.0.0.1:8765")!, accessToken: "test-token",
+                                  userID: "user-1", username: "member", serverName: "Lumina", deviceID: "test-device")
+        let started = expectation(description: "The first rich Home request is in flight")
+        let release = DispatchSemaphore(value: 0)
+        let calls = PathCounter()
+        HomeDelayedURLProtocol.handler = { request in
+            switch request.url!.path {
+            case "/Users/Me": return coreResponse(request, json: ["Id": "user-1", "Name": "member"])
+            case "/Items", "/UserItems/Resume", "/Shows/NextUp": return coreResponse(request, json: page(items: []))
+            case "/Users/user-1/Items/movie-1": return coreResponse(request, json: movie())
+            case "/Lumina/Home/rows":
+                let first = calls.next(request.url!.path) == 1
+                if first {
+                    started.fulfill()
+                    _ = release.wait(timeout: .now() + 5)
+                }
+                return coreResponse(request, json: ["completed_shelf_ids": ["continue"], "rows": [
+                    ["id": "continue", "shelf_id": "continue", "title": "Continue watching", "shape": "still",
+                     "items": [["Id": first ? "before-mark" : "after-mark", "Name": "Film", "Type": "Movie"]]]]])
+            default: return coreResponse(request)
+            }
+        }
+        let cache = MediaMetadataCache(directory: directory)
+        let client = LuminaClient(configuration: homeConfiguration())
+        let store = LuminaStore(client: client, credentials: TestCredentials(session: saved), metadataCache: cache)
+        await store.restore()
+        let feed = LuminaHomeFeed(session: saved, client: client)
+        let item = try JSONDecoder().decode(MediaItem.self, from: json(movie()))
+        let key = MediaMetadataCache.key("home/resumeItems", session: saved)
+        let early = Task { await feed.load() }
+        await fulfillment(of: [started], timeout: 2)
+        _ = try await store.updateItemState(item: item, played: true)
+        release.signal()
+        await early.value
+
+        _ = await store.reconcileRichHomeRows(from: feed, expectedCompatibilityShelves: [.continueWatching])
+
+        let stale = await cache.items(for: key)
+        XCTAssertNil(stale, "Rows asked for before the mark must not be kept after it.")
+        await feed.load()
+        _ = await store.reconcileRichHomeRows(from: feed, expectedCompatibilityShelves: [.continueWatching])
+        let fresh = await cache.items(for: key)
+        XCTAssertEqual(fresh?.map(\.id), ["after-mark"], "Rows asked for after the mark are still kept.")
     }
 
     func testHomeFallbackJoinsAnInFlightHomeLoadInsteadOfRestartingIt() async throws {

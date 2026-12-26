@@ -314,12 +314,7 @@ struct TVHomeView<Header: View>: View {
         }
         await rows
         guard !Task.isCancelled else { return }
-        let missing = await store.reconcileRichHomeRows(
-            feed.rows,
-            completedShelfIDs: feed.completedShelfIDs,
-            loadSucceeded: feed.lastLoadSucceeded,
-            expectedCompatibilityShelves: richCompatibility
-        )
+        let missing = await store.reconcileRichHomeRows(from: feed, expectedCompatibilityShelves: richCompatibility)
         let fallback = missing.union(legacyRecent)
         if !coldCompatibility, !fallback.isEmpty {
             await store.loadHomeFallback(for: fallback)

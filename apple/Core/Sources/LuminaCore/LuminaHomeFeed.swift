@@ -117,6 +117,8 @@ public struct HomeExternalItem: Codable, Identifiable, Sendable {
     /// `nil` denotes an older server which does not distinguish an intentionally
     /// empty shelf from one it could not populate.
     public private(set) var completedShelfIDs: Set<HomeShelfID>?
+    /// When the request that brought `rows` was made, so the store can tell that a mark came later.
+    private(set) var requestedAt = ContinuousClock.now
     /// Whether the immediately preceding request produced the current rich-row
     /// response. A retained snapshot remains renderable after a refresh failure,
     /// but must not suppress compatibility fallback for that failed refresh.
@@ -222,9 +224,11 @@ public struct HomeExternalItem: Codable, Identifiable, Sendable {
         errorMessage = nil
         defer { if operation == operationGeneration, currentSession == sessionGeneration { isLoading = false } }
         do {
+            let asked = ContinuousClock.now
             let response: Response = try await request(session: session)
             guard !Task.isCancelled, operation == operationGeneration, currentSession == sessionGeneration else { return }
             rows = withoutHiddenTitles(response.rows)
+            requestedAt = asked
             completedShelfIDs = response.completedShelfIDs.map { ids in
                 Set(ids.compactMap(HomeShelfID.init(rawValue:)))
             }

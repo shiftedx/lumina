@@ -204,7 +204,7 @@ export function GalleryWall({ wall, state, lenses, header, onWallChange, onOpen,
     const anchor = store.letters.find((entry) => entry.letter === letter);
     if (anchor) grid.current?.jumpTo(anchor.index, behavior);
   };
-  /** Keyboards and TV remotes: Down from the masthead, a toolbar button or the Find field reaches the grid. */
+  /** Down from the masthead, a toolbar button or the Find field reaches the grid. */
   const downToGrid = (event: KeyboardEvent<HTMLElement>) => {
     if (event.key !== 'ArrowDown' || (event.target as HTMLElement).matches('textarea, [role="combobox"]')) return;
     event.preventDefault();

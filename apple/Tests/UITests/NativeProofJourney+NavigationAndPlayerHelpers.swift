@@ -25,13 +25,23 @@ extension NativeProofJourney {
             .matching(NSPredicate(format: "label == %@", "Not Now"))
             .firstMatch
 
+        func destinationIsReady() -> Bool {
+            // In portrait the iPad puts Account inside Home’s Browse menu.
+            if waitsForAccount, UIDevice.current.userInterfaceIdiom == .pad {
+                let browse = element("homeBrowseMenu")
+                // The floating menu is opened by its visible frame in openMobileHomeBrowseMenu().
+                if hasVisibleFrame(element("homeScreen")), hasVisibleFrame(browse), browse.isEnabled { return true }
+            }
+            let control = waitsForAccount ? destinationControl("Account") : element("homeScreen")
+            return hasVisibleFrame(control) && control.isEnabled && (!waitsForAccount || control.isHittable)
+        }
+
         // Saving a password is an OS-owned interruption. A direct tap can wait
         // for the sheet's dismissal before returning, so it must not share the
         // same predicate deadline as the destination assertion.
         guard waitUntil(timeout: 25, condition: {
             if prompt.exists || promptTitle.exists { return true }
-            let control = waitsForAccount ? self.destinationControl("Account") : self.element("homeScreen")
-            return self.hasVisibleFrame(control) && control.isEnabled && (!waitsForAccount || control.isHittable)
+            return destinationIsReady()
         }) else {
             throw ProofFailure.timeout("Timed out waiting for password storage or post-login navigation.")
         }
@@ -50,8 +60,7 @@ extension NativeProofJourney {
         // The system sheet replaces the accessibility snapshot. Resolve the
         // destination only after it is gone instead of retaining a stale row.
         guard waitUntil(timeout: 25, condition: {
-            let control = waitsForAccount ? self.destinationControl("Account") : self.element("homeScreen")
-            return self.hasVisibleFrame(control) && control.isEnabled && (!waitsForAccount || control.isHittable)
+            return destinationIsReady()
         }) else {
             throw ProofFailure.timeout("Timed out waiting for post-login navigation after declining password storage.")
         }
@@ -806,13 +815,17 @@ extension NativeProofJourney {
         #if os(tvOS)
         let playbackScreen = element("playbackScreen")
         try waitForExistence(playbackScreen, timeout: 10, named: "playback screen before close")
-        XCUIRemote.shared.press(.menu)
-        if !disappears(playbackScreen, timeout: 8) {
+        // "Skip intro" and AVKit's controls can each take one press.
+        for _ in 0..<3 {
             XCUIRemote.shared.press(.menu)
+            let closed = disappears(playbackScreen, timeout: 8)
+            // The player is gone from a suspended app too.
+            guard application!.state == .runningForeground else {
+                throw ProofFailure.ui("Back left the app instead of closing the native player.")
+            }
+            if closed { return }
         }
-        guard disappears(playbackScreen, timeout: 8) else {
-            throw ProofFailure.ui("The tvOS menu button did not close the native player.")
-        }
+        throw ProofFailure.ui("The tvOS menu button did not close the native player.")
         #else
         let audioPlayer = element("audioPlayerStage")
         let wideAudioClose = element("closePlayerButton")
@@ -1029,6 +1042,8 @@ extension NativeProofJourney {
         #endif
         #if os(tvOS)
         XCUIRemote.shared.press(.select)
+        // Letters typed while the keyboard is still opening are lost.
+        try waitForExistence(application!.keyboards.firstMatch, timeout: 10, named: "tvOS keyboard")
         application!.typeText(text)
         XCUIRemote.shared.press(.menu)
         #else

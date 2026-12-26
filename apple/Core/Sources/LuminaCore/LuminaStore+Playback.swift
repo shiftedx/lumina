@@ -7,89 +7,102 @@ extension LuminaStore {
                                 mediaSourceID: String? = nil, startPositionSeconds: Double? = nil,
                                 forceCompatibleVideo: Bool = false,
                                 usesServerVideoRecovery: Bool = false) async throws -> PlaybackRequest {
+        let owner = playbackOwnerID
+        func owned(_ request: PlaybackRequest) -> PlaybackRequest {
+            var request = request
+            request.playbackOwnerID = owner
+            return request
+        }
         if let local = offline.localURL(for: item.id) {
-            return PlaybackRequest(id: UUID().uuidString, item: item, url: local,
+            return owned(PlaybackRequest(id: UUID().uuidString, item: item, url: local,
                                    startPositionSeconds: startPositionSeconds ?? (item.isAudio ? 0 : offline.resumeSeconds(for: item.id)),
                                    mediaSourceID: item.id, isTranscoding: false,
                                    methodLabel: item.isAudio ? "Downloaded audio" : "Downloaded video",
                                    usesClientDemux: !item.isAudio && local.pathExtension.lowercased() == "mkv",
-                                   sourceContainer: local.pathExtension.isEmpty ? nil : local.pathExtension)
+                                   sourceContainer: local.pathExtension.isEmpty ? nil : local.pathExtension))
         }
         guard !isOffline, let active = session else { throw LuminaError.notSignedIn }
-        let current = try await client.item(origin: active.serverURL, token: active.accessToken, deviceID: active.deviceID, id: item.id, userID: active.userID)
-        guard isCurrent(active) else { throw LuminaError.notSignedIn }
-        if current.isAudio { return try client.audioRequest(origin: active.serverURL, token: active.accessToken, item: current, forceCompatible: forceTranscode) }
-        let resolvedQuality = quality ?? playbackPreferences.quality
-        let result = try await client.playbackInfo(origin: active.serverURL, token: active.accessToken,
-                                                    deviceID: active.deviceID, item: current,
-                                                    forceTranscode: forceTranscode,
-                                                    quality: resolvedQuality,
-                                                    audioStreamIndex: audioStreamIndex,
-                                                    subtitleStreamIndex: subtitleStreamIndex,
-                                                    mediaSourceID: mediaSourceID,
-                                                    startPositionSeconds: startPositionSeconds,
-                                                    forceCompatibleVideo: forceCompatibleVideo)
-        guard isCurrent(active) else { throw LuminaError.notSignedIn }
-        let source = try client.preferredSource(in: result, mediaSourceID: mediaSourceID)
-        let streams = try client.playbackStreams(for: source, origin: active.serverURL)
-        let preferredAudio = audioStreamIndex ?? playbackPreferences.preferredAudioStreamIndex(in: streams)
-        let preferredSubtitle = subtitleStreamIndex ?? playbackPreferences.preferredSubtitleStreamIndex(in: streams)
-        let selectedExternalSubtitle = preferredSubtitle.flatMap { index in
-            index >= 0 ? streams.first { $0.index == index && $0.hasExternalSubtitle } : nil
-        }
-        // AVFoundation cannot append a sidecar legible group to a progressive MP4. Preserve
-        // the qualified local packaging route, but ask the server for its compatible HLS decision
-        // before handing a direct MP4 sidecar to the playback layer.
-        let usesClientPackaging = ["mkv", "matroska"].contains((source.container ?? current.container ?? "").lowercased())
-            || (source.container?.lowercased() == "m2ts" && source.clientPackaging == "p7_m2ts_to_p81_drop_el")
-        let requiresServerHLS = selectedExternalSubtitle != nil && source.supportsDirectPlay && !usesClientPackaging
-        let needsSelectionRequest = (audioStreamIndex == nil && preferredAudio != nil && preferredAudio != source.defaultAudioStreamIndex)
-            || (subtitleStreamIndex == nil && preferredSubtitle != nil && preferredSubtitle != source.defaultSubtitleStreamIndex)
-            || requiresServerHLS
-
-        if needsSelectionRequest {
-            let selected = try await client.playbackInfo(origin: active.serverURL, token: active.accessToken,
-                                                          deviceID: active.deviceID, item: current,
-                                                          forceTranscode: forceTranscode || requiresServerHLS,
-                                                          quality: resolvedQuality,
-                                                          audioStreamIndex: preferredAudio,
-                                                          subtitleStreamIndex: preferredSubtitle,
-                                                          mediaSourceID: source.id,
-                                                          startPositionSeconds: startPositionSeconds,
-                                                          forceCompatibleVideo: forceCompatibleVideo)
+        do {
+            let current = try await client.item(origin: active.serverURL, token: active.accessToken, deviceID: active.deviceID, id: item.id, userID: active.userID)
             guard isCurrent(active) else { throw LuminaError.notSignedIn }
-            let selectedSource = try client.preferredSource(in: selected, mediaSourceID: source.id)
+            if current.isAudio { return owned(try client.audioRequest(origin: active.serverURL, token: active.accessToken, item: current, forceCompatible: forceTranscode)) }
+            let resolvedQuality = quality ?? playbackPreferences.quality
+            let result = try await client.playbackInfo(origin: active.serverURL, token: active.accessToken,
+                                                        deviceID: active.deviceID, item: current,
+                                                        forceTranscode: forceTranscode,
+                                                        quality: resolvedQuality,
+                                                        audioStreamIndex: audioStreamIndex,
+                                                        subtitleStreamIndex: subtitleStreamIndex,
+                                                        mediaSourceID: mediaSourceID,
+                                                        startPositionSeconds: startPositionSeconds,
+                                                        forceCompatibleVideo: forceCompatibleVideo)
+            guard isCurrent(active) else { throw LuminaError.notSignedIn }
+            let source = try client.preferredSource(in: result, mediaSourceID: mediaSourceID)
+            let streams = try client.playbackStreams(for: source, origin: active.serverURL)
+            let preferredAudio = audioStreamIndex ?? playbackPreferences.preferredAudioStreamIndex(in: streams)
+            let preferredSubtitle = subtitleStreamIndex ?? playbackPreferences.preferredSubtitleStreamIndex(in: streams)
+            let selectedExternalSubtitle = preferredSubtitle.flatMap { index in
+                index >= 0 ? streams.first { $0.index == index && $0.hasExternalSubtitle } : nil
+            }
+            // AVFoundation cannot append a sidecar legible group to a progressive MP4. Preserve
+            // the qualified local packaging route, but ask the server for its compatible HLS decision
+            // before handing a direct MP4 sidecar to the playback layer.
+            let usesClientPackaging = ["mkv", "matroska"].contains((source.container ?? current.container ?? "").lowercased())
+                || (source.container?.lowercased() == "m2ts" && source.clientPackaging == "p7_m2ts_to_p81_drop_el")
+            let requiresServerHLS = selectedExternalSubtitle != nil && source.supportsDirectPlay && !usesClientPackaging
+            let needsSelectionRequest = (audioStreamIndex == nil && preferredAudio != nil && preferredAudio != source.defaultAudioStreamIndex)
+                || (subtitleStreamIndex == nil && preferredSubtitle != nil && preferredSubtitle != source.defaultSubtitleStreamIndex)
+                || requiresServerHLS
+
+            if needsSelectionRequest {
+                let selected = try await client.playbackInfo(origin: active.serverURL, token: active.accessToken,
+                                                              deviceID: active.deviceID, item: current,
+                                                              forceTranscode: forceTranscode || requiresServerHLS,
+                                                              quality: resolvedQuality,
+                                                              audioStreamIndex: preferredAudio,
+                                                              subtitleStreamIndex: preferredSubtitle,
+                                                              mediaSourceID: source.id,
+                                                              startPositionSeconds: startPositionSeconds,
+                                                              forceCompatibleVideo: forceCompatibleVideo)
+                guard isCurrent(active) else { throw LuminaError.notSignedIn }
+                let selectedSource = try client.preferredSource(in: selected, mediaSourceID: source.id)
+                let selectedSourceChapters = try await chaptersForSelectedPlaybackSource(
+                    selectedSource, loadedItem: current, active: active
+                )
+                let request = try client.playbackRequest(origin: active.serverURL, token: active.accessToken, item: current,
+                                                          result: selected, quality: resolvedQuality,
+                                                          audioStreamIndex: preferredAudio, subtitleStreamIndex: preferredSubtitle,
+                                                          mediaSourceID: source.id, startPositionSeconds: startPositionSeconds,
+                                                          selectedSourceChapters: selectedSourceChapters,
+                                                          usesCompatibleVideo: forceCompatibleVideo,
+                                                          usesServerVideoRecovery: usesServerVideoRecovery)
+                guard !requiresServerHLS || request.isTranscoding else { throw LuminaError.malformedResponse }
+                return owned(request)
+            }
             let selectedSourceChapters = try await chaptersForSelectedPlaybackSource(
-                selectedSource, loadedItem: current, active: active
+                source, loadedItem: current, active: active
             )
-            let request = try client.playbackRequest(origin: active.serverURL, token: active.accessToken, item: current,
-                                                      result: selected, quality: resolvedQuality,
-                                                      audioStreamIndex: preferredAudio, subtitleStreamIndex: preferredSubtitle,
-                                                      mediaSourceID: source.id, startPositionSeconds: startPositionSeconds,
-                                                      selectedSourceChapters: selectedSourceChapters,
-                                                      usesCompatibleVideo: forceCompatibleVideo,
-                                                      usesServerVideoRecovery: usesServerVideoRecovery)
-            guard !requiresServerHLS || request.isTranscoding else { throw LuminaError.malformedResponse }
-            return request
+            return owned(try client.playbackRequest(origin: active.serverURL, token: active.accessToken, item: current,
+                                              result: result, quality: resolvedQuality,
+                                              audioStreamIndex: preferredAudio, subtitleStreamIndex: preferredSubtitle,
+                                              mediaSourceID: source.id, startPositionSeconds: startPositionSeconds,
+                                              selectedSourceChapters: selectedSourceChapters,
+                                              usesCompatibleVideo: forceCompatibleVideo,
+                                              usesServerVideoRecovery: usesServerVideoRecovery))
+        } catch {
+            // The page shows its own message. This only finds out whether the server is gone.
+            if !Task.isCancelled, isCurrent(active), Self.isConnectionFailure(error) { checkServer(for: active) }
+            throw error
         }
-        let selectedSourceChapters = try await chaptersForSelectedPlaybackSource(
-            source, loadedItem: current, active: active
-        )
-        return try client.playbackRequest(origin: active.serverURL, token: active.accessToken, item: current,
-                                          result: result, quality: resolvedQuality,
-                                          audioStreamIndex: preferredAudio, subtitleStreamIndex: preferredSubtitle,
-                                          mediaSourceID: source.id, startPositionSeconds: startPositionSeconds,
-                                          selectedSourceChapters: selectedSourceChapters,
-                                          usesCompatibleVideo: forceCompatibleVideo,
-                                          usesServerVideoRecovery: usesServerVideoRecovery)
     }
 
     /// Keeps the source and selections approved by the resume chooser.
     public func preparePlaybackFromBeginning(after request: PlaybackRequest) async throws -> PlaybackRequest {
+        try validatePlaybackOwner(of: request)
         // Original-file URLs have no server-owned start offset. Reuse the decision
         // already made for this chooser instead of repeating potentially slow probes.
         if !request.isTranscoding {
-            return PlaybackRequest(
+            var replacement = PlaybackRequest(
                 id: request.id, item: request.item, url: request.url,
                 startPositionSeconds: 0, mediaSourceID: request.mediaSourceID,
                 isTranscoding: false, methodLabel: request.methodLabel,
@@ -104,6 +117,8 @@ extension LuminaStore {
                 chapters: request.chapters, resolvedQuality: request.resolvedQuality,
                 negotiationDiagnostics: request.negotiationDiagnostics
             )
+            replacement.playbackOwnerID = playbackOwnerID
+            return replacement
         }
         // HLS sessions carry the original offset and must be negotiated at zero.
         return try await preparePlayback(
@@ -123,6 +138,7 @@ extension LuminaStore {
     public func prepareCompatiblePlayback(after request: PlaybackRequest, error: Error,
                                           positionSeconds: Double? = nil,
                                           hasAdvanced: Bool = false) async throws -> PlaybackRequest {
+        try validatePlaybackOwner(of: request)
         guard request.canRetryCompatibleVideo(after: error, hasAdvanced: hasAdvanced) else {
             throw LuminaError.malformedResponse
         }
@@ -144,15 +160,17 @@ extension LuminaStore {
     /// Retry a rejected one-variant HLS master through its already selected
     /// media playlist, retaining the existing server session and negotiation.
     public func prepareServerMediaRecovery(after request: PlaybackRequest, error: Error) async throws -> PlaybackRequest? {
+        try validatePlaybackOwner(of: request)
         guard request.isTranscoding, !request.usesClientDemux,
               !request.usesCompatibleVideo, !request.usesServerMediaRecovery,
               request.canRetryCompatibleVideo(after: error),
               request.mediaStreams.first(where: { $0.index == request.subtitleStreamIndex })?.hasExternalSubtitle != true else {
             return nil
         }
+        let owner = playbackOwnerID
         let mediaURL = try await hlsMediaVariant(for: request)
         guard mediaURL != request.url else { return nil }
-        return PlaybackRequest(
+        var replacement = PlaybackRequest(
             id: request.id, item: request.item, url: mediaURL,
             startPositionSeconds: request.startPositionSeconds, mediaSourceID: request.mediaSourceID,
             isTranscoding: true, methodLabel: request.methodLabel,
@@ -165,6 +183,8 @@ extension LuminaStore {
             chapters: request.chapters, resolvedQuality: request.resolvedQuality,
             negotiationDiagnostics: request.negotiationDiagnostics
         )
+        replacement.playbackOwnerID = owner
+        return replacement
     }
 
     /// Mints a brief, receiver-scoped Chromecast capability. The returned media URL is safe to
@@ -284,21 +304,45 @@ extension LuminaStore {
         return episode
     }
 
-    public func reportPlayback(event: PlaybackEvent, request: PlaybackRequest, positionSeconds: Double, isPaused: Bool) async throws {
+    private func validatePlaybackOwner(of request: PlaybackRequest) throws {
+        if let owner = request.playbackOwnerID, owner != playbackOwnerID { throw LuminaError.notSignedIn }
+    }
+
+    public struct SupersededPlaybackStop: Error {}
+
+    private struct PlaybackTitle: Hashable {
+        let owner: UUID
+        let item: String
+    }
+
+    // Player queues are independent. Keep a retry token only while a positioned stop is in flight.
+    private static var retryableStops: [PlaybackTitle: UUID] = [:]
+
+    /// Without a position the server ends the session and keeps the saved place.
+    public func reportPlayback(ownerID: UUID, event: PlaybackEvent, request: PlaybackRequest, positionSeconds: Double?, isPaused: Bool) async throws {
+        guard ownerID == playbackOwnerID else { throw LuminaError.notSignedIn }
+        try validatePlaybackOwner(of: request)
+        let title = PlaybackTitle(owner: ownerID, item: request.item.id)
+        let token = event == .stop && positionSeconds != nil ? UUID() : nil
+        if positionSeconds != nil { Self.retryableStops[title] = token }
+        defer {
+            if let token, Self.retryableStops[title] == token { Self.retryableStops[title] = nil }
+        }
         if offline.localURL(for: request.item.id) != nil {
-            offline.recordPlaybackPosition(id: request.item.id, seconds: positionSeconds)
+            if let positionSeconds { offline.recordPlaybackPosition(id: request.item.id, seconds: positionSeconds) }
             // Keep the on-device resume durable first, but still reconcile it
             // with the server whenever the member's server is reachable.
             if isOffline { return }
         }
-        guard !isOffline else { return }
+        // A streamed title has no on-device copy of its position, so try even while offline.
         guard let active = session else { throw LuminaError.notSignedIn }
         do {
             try await client.report(origin: active.serverURL, token: active.accessToken, deviceID: active.deviceID,
                                     event: event, request: request, positionSeconds: positionSeconds, isPaused: isPaused)
         } catch {
-            guard Self.isConnectionFailure(error) else { throw error }
-            handleRequestFailure(error, for: active)
+            if let token, Self.retryableStops[title] != token { throw SupersededPlaybackStop() }
+            throw error
         }
+        guard ownerID == playbackOwnerID else { throw LuminaError.notSignedIn }
     }
 }

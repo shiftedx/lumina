@@ -241,7 +241,7 @@ describe('Home page', () => {
     const follows = await screen.findByRole('region', { name: 'New from your follows' }); // the body is unpainted (and out of the accessibility tree) until the hero is decided
     expect(follows.textContent).toContain('1 followed channel needs attention.');
     const reviewChannels = within(follows).getByRole('button', { name: 'Review channels' });
-    expect(reviewChannels.hasAttribute('data-focus-item')).toBe(true); // E-I3/P-M5: reachable by arrow keys / a TV remote
+    expect(reviewChannels.hasAttribute('data-focus-item')).toBe(true); // E-I3/P-M5: reachable by arrow keys
     fireEvent.click(reviewChannels);
     expect(onOpenRoute).toHaveBeenCalledWith({ surface: 'streaming', view: 'channels' });
     expect(within(follows).getByRole('button', { name: 'Followed x, Creator · 10:10' })).toBeTruthy();

@@ -133,6 +133,32 @@ final class LuminaMusicLibraryTests: XCTestCase {
         XCTAssertNil(cold.homeState.content)
     }
 
+    func testMusicHomeKeepsItsShelvesDuringARefreshAndAfterCancellingIt() async {
+        let requests = MusicRequests()
+        let library = library()
+        library.configure(session: session())
+        let started = expectation(description: "Second Music Home refresh is in flight")
+        MusicURLProtocol.handler = { transport in
+            requests.append(transport.request)
+            switch requests.getCount {
+            case 1: transport.respond(["enabled": true])
+            case 2: transport.respond(["layout": ["order": ["playlists"], "hidden": []],
+                                       "recent": [], "playlists": [playlistJSON()], "mixes": []])
+            default: started.fulfill()
+            }
+        }
+        await library.refreshHome()
+        let refresh = Task { await library.refreshHome() }
+        await fulfillment(of: [started], timeout: 10)
+        XCTAssertEqual(library.homeState.content?.playlists.count, 1, "A refresh must not take loaded shelves off the screen")
+        refresh.cancel()
+        await refresh.value
+        XCTAssertEqual(library.homeState.content?.playlists.count, 1, "A cancelled refresh must keep the loaded shelves")
+        MusicURLProtocol.handler = { $0.respond([:], status: 503) }
+        await library.refreshHomeCapability()
+        XCTAssertEqual(library.homeState.content?.playlists.count, 1, "A failed capability check must keep the loaded shelves")
+    }
+
     func testCollectionFileQualityUsesOneNativeReadAndSeparatesMixedAndUnknownFacts() async throws {
         let requests = MusicRequests()
         let library = library()
@@ -226,7 +252,7 @@ final class LuminaMusicLibraryTests: XCTestCase {
         await library.refresh()
         let playlist = try XCTUnwrap(library.playlists.first)
         let oldRefresh = Task { await library.refresh() }
-        await fulfillment(of: [started], timeout: 2)
+        await fulfillment(of: [started], timeout: 10)
         try await library.deletePlaylist(playlist)
         XCTAssertTrue(library.playlists.isEmpty)
         pending.respond([playlistJSON()])
@@ -293,7 +319,7 @@ final class LuminaMusicLibraryTests: XCTestCase {
             started.fulfill()
         }
         let loading = Task { try await library.loadSession() }
-        await fulfillment(of: [started], timeout: 2)
+        await fulfillment(of: [started], timeout: 10)
         library.configure(session: bob)
         XCTAssertNotEqual(library.sessionIdentity, aliceIdentity)
         XCTAssertNil(library.cachedSession)

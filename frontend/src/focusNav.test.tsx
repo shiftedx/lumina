@@ -5,7 +5,7 @@ import { moveFocus, nearestVertical } from './features/media/focusNav';
 
 const box = (left: number, top: number) => ({ left, top, width: 90, height: 120 });
 
-describe('10-foot focus navigation', () => {
+describe('arrow-key focus navigation', () => {
   it('moves up and down to the nearest card in the next visual line', () => {
     const grid = [box(0, 0), box(100, 0), box(200, 0), box(0, 150), box(100, 150)];
     expect(nearestVertical(grid, 2, 1)).toBe(4);

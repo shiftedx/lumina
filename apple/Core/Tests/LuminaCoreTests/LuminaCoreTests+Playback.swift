@@ -213,7 +213,7 @@ extension LuminaCoreTests {
                     "Id": "source-1", "Container": "mkv", "SupportsDirectPlay": false, "SupportsTranscoding": true,
                     "TranscodingUrl": "/Videos/source-1/master.m3u8?ApiKey=test-token",
                 ]]])
-            case "/Sessions/Playing/Progress":
+            case "/Sessions/Playing/Progress", "/Sessions/Playing/Stopped":
                 return coreResponse(request, status: 204)
             default:
                 return coreResponse(request, status: 404)
@@ -223,6 +223,7 @@ extension LuminaCoreTests {
         let info = try await client.playbackInfo(origin: URL(string: "http://127.0.0.1:8765")!, token: "test-token", deviceID: "test-device", item: item, forceTranscode: true)
         let request = try client.playbackRequest(origin: URL(string: "http://127.0.0.1:8765")!, token: "test-token", item: item, result: info)
         try await client.report(origin: URL(string: "http://127.0.0.1:8765")!, token: "test-token", deviceID: "test-device", event: .progress, request: request, positionSeconds: 12.5, isPaused: true)
+        try await client.report(origin: URL(string: "http://127.0.0.1:8765")!, token: "test-token", deviceID: "test-device", event: .stop, request: request, positionSeconds: nil, isPaused: true)
 
         XCTAssertEqual(request.url.host, "127.0.0.1")
         XCTAssertTrue(request.isTranscoding)
@@ -251,6 +252,147 @@ extension LuminaCoreTests {
         ])
         XCTAssertEqual(try body(requests.all[1])["PositionTicks"] as? Int64, 125_000_000)
         XCTAssertEqual(try body(requests.all[1])["IsPaused"] as? Bool, true)
+        XCTAssertEqual(requests.all[2].url?.path, "/Sessions/Playing/Stopped")
+        let stop = try body(requests.all[2])
+        XCTAssertEqual(stop["PlaySessionId"] as? String, request.id)
+        XCTAssertNil(stop["PositionTicks"], "A video that never started has no position to save.")
+    }
+
+    func testTimedOutProgressReportThrowsWithoutTakingTheAppOffline() async throws {
+        let item = try JSONDecoder().decode(MediaItem.self, from: json(movie()))
+        let paths = PathCounter()
+        MockURLProtocol.handler = { request in
+            let path = request.url!.path
+            let attempt = paths.next(path)
+            switch path {
+            case "/Users/Me": return coreResponse(request, json: ["Id": "user-1", "Name": "member"])
+            case "/Items", "/UserItems/Resume", "/Shows/NextUp": return coreResponse(request, json: page(items: []))
+            case "/Sessions/Playing/Progress":
+                if attempt == 1 { throw URLError(.timedOut) }
+                return coreResponse(request, status: 204)
+            default: return coreResponse(request, status: 404)
+            }
+        }
+        let client = LuminaClient(configuration: mockConfiguration())
+        let session = syntheticKeychainSession()
+        let store = LuminaStore(client: client, credentials: TestCredentials(session: session),
+                                connectivity: LuminaConnectivity(status: .online, monitoringEnabled: false))
+        await store.restore()
+        let info = try JSONDecoder().decode(PlaybackInfo.self, from: json([
+            "PlaySessionId": "session-1",
+            "MediaSources": [["Id": "source-1", "Container": "mp4", "SupportsDirectPlay": true, "SupportsTranscoding": false]],
+        ]))
+        let request = try client.playbackRequest(origin: session.serverURL, token: session.accessToken, item: item, result: info)
+
+        do {
+            try await store.reportPlayback(ownerID: store.playbackOwnerID, event: .progress, request: request, positionSeconds: 5, isPaused: false)
+            XCTFail("A report that did not reach the server must surface the sync warning.")
+        } catch {
+            XCTAssertEqual((error as? URLError)?.code, .timedOut)
+        }
+        XCTAssertFalse(store.isOffline)
+
+        try await store.reportPlayback(ownerID: store.playbackOwnerID, event: .progress, request: request, positionSeconds: 10, isPaused: false)
+
+        XCTAssertEqual(paths.count(for: "/Sessions/Playing/Progress"), 2)
+        XCTAssertEqual(paths.count(for: "/Users/Me"), 1, "A failed report must not start a connection check.")
+    }
+
+    func testTimedOutStopIsSupersededAfterAnotherPlayerSavesTheSameTitle() async throws {
+        let item = try JSONDecoder().decode(MediaItem.self, from: json(movie()))
+        let session = syntheticKeychainSession()
+        let store = LuminaStore(client: LuminaClient(configuration: homeConfiguration()),
+                                credentials: TestCredentials(session: session),
+                                connectivity: LuminaConnectivity(status: .offline, monitoringEnabled: false))
+        await store.restore()
+        let owner = store.playbackOwnerID
+        let started = expectation(description: "First stop reached transport")
+        let release = DispatchSemaphore(value: 0)
+        let paths = PathCounter()
+        HomeDelayedURLProtocol.handler = { request in
+            if request.url?.path == "/Sessions/Playing/Stopped", paths.next("stop") == 1 {
+                started.fulfill()
+                if release.wait(timeout: .now() + 4) == .timedOut { XCTFail("Second stop stalled") }
+                throw URLError(.timedOut)
+            }
+            return coreResponse(request, status: 204)
+        }
+        func player(_ id: String) -> PlaybackRequest {
+            PlaybackRequest(id: id, item: item, url: session.serverURL, startPositionSeconds: 0,
+                            mediaSourceID: item.id, isTranscoding: false, methodLabel: "Direct")
+        }
+        let first = Task {
+            try await store.reportPlayback(ownerID: owner, event: .stop, request: player("first"),
+                                           positionSeconds: 90, isPaused: true)
+        }
+        await fulfillment(of: [started], timeout: 2)
+        try await store.reportPlayback(ownerID: owner, event: .stop, request: player("second"),
+                                       positionSeconds: 12, isPaused: true)
+        release.signal()
+        do {
+            try await first.value
+            XCTFail("The first stop timed out")
+        } catch is LuminaStore.SupersededPlaybackStop {}
+        XCTAssertEqual(paths.count(for: "stop"), 2)
+    }
+
+    func testPendingStopCannotRefreshOrRetryAfterAccountSwitch() async throws {
+        let item = try JSONDecoder().decode(MediaItem.self, from: json(movie()))
+        let first = syntheticKeychainSession()
+        let second = LuminaSession(serverURL: first.serverURL, accessToken: "test-other", userID: "user-2",
+                                   username: "other", serverName: first.serverName, deviceID: first.deviceID)
+        let path = "/Sessions/Playing/Stopped"
+        for fails in [true, false] {
+            let started = expectation(description: "First member's stop reached transport")
+            let release = DispatchSemaphore(value: 0)
+            let paths = PathCounter()
+            HomeDelayedURLProtocol.handler = { request in
+                if request.url?.path == path, paths.next(path) == 1 {
+                    started.fulfill()
+                    guard release.wait(timeout: .now() + 4) == .success else {
+                        XCTFail("Account switch did not complete before the stop")
+                        throw URLError(.timedOut)
+                    }
+                    if fails { throw URLError(.timedOut) }
+                }
+                return coreResponse(request, status: 204)
+            }
+            // Offline restore avoids unrelated Home requests. Streamed stops still reach transport.
+            let credentials = TestCredentials(session: first)
+            let store = LuminaStore(client: LuminaClient(configuration: homeConfiguration()), credentials: credentials,
+                                    connectivity: LuminaConnectivity(status: .offline, monitoringEnabled: false))
+            await store.restore()
+            let original = PlaybackRequest(id: "play-1", item: item, url: first.serverURL,
+                                           startPositionSeconds: 5, mediaSourceID: item.id,
+                                           isTranscoding: false, methodLabel: "Direct")
+            let request = try await store.preparePlaybackFromBeginning(after: original)
+            let owner = try XCTUnwrap(request.playbackOwnerID)
+            let stop = Task {
+                try await store.reportPlayback(ownerID: owner, event: .stop, request: request, positionSeconds: 12, isPaused: true)
+            }
+            await fulfillment(of: [started], timeout: 2)
+            await store.signOut()
+            credentials.stored = second
+            await store.restore()
+            release.signal()
+            XCTAssertEqual(store.session?.userID, second.userID)
+            do {
+                try await stop.value
+                XCTFail("A stale acknowledgement must not trigger a library refresh")
+            } catch LuminaError.notSignedIn {
+                XCTAssertFalse(fails)
+            } catch {
+                XCTAssertTrue(fails)
+                XCTAssertEqual((error as? URLError)?.code, .timedOut)
+            }
+            for candidate in [owner, store.playbackOwnerID] {
+                do {
+                    try await store.reportPlayback(ownerID: candidate, event: .stop, request: request, positionSeconds: 12, isPaused: true)
+                    XCTFail("The old stop cannot be retried or rebound to the new account")
+                } catch LuminaError.notSignedIn {}
+            }
+            XCTAssertEqual(paths.count(for: path), 1)
+        }
     }
 
     func testPlaybackInfoUsesInjectedNativeCodecAndRangeCapabilities() async throws {

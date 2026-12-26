@@ -295,12 +295,6 @@ final class LuminaOfflineLibraryTests: XCTestCase {
         request.setValue("discard-token", forHTTPHeaderField: "X-Emby-Token")
         return request
     }
-
-    private func waitUntil(_ condition: () -> Bool) async throws {
-        let deadline = Date().addingTimeInterval(3)
-        while !condition() && Date() < deadline { try await Task.sleep(for: .milliseconds(10)) }
-        XCTAssertTrue(condition())
-    }
 }
 
 private final class OfflineStub: @unchecked Sendable {

@@ -81,7 +81,7 @@ describe('Watch history from Jellyfin', () => {
     expect(screen.queryByRole('dialog')).toBeNull();
   });
 
-  it('Esc and the TV Back key cancel without importing, clear the password and return focus to Preview', async () => {
+  it('Esc and GoBack cancel without importing, clear the password and return focus to Preview', async () => {
     setup();
     api.previewJellyfinImport.mockResolvedValue(summary);
     fireEvent(await preview(), new Event('cancel', { cancelable: true }));

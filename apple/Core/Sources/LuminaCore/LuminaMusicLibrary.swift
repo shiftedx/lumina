@@ -118,7 +118,7 @@ import Observation
         } catch {
             // A transport or authentication failure does not establish server support.
             guard owner == generation, !Task.isCancelled else { return }
-            if homeCapability == .available { homeState = .failed(error.localizedDescription) }
+            if homeCapability == .available, homeState.content == nil { homeState = .failed(error.localizedDescription) }
         }
     }
 
@@ -128,16 +128,21 @@ import Observation
         let owner = generation
         homeGeneration += 1
         let operation = homeGeneration
-        homeState = .loading
+        // Loaded shelves stay up: removing them loses the focused control on Apple TV.
+        if homeState.content == nil { homeState = .loading }
         do {
             let home: MusicHome = try await request("home")
+            try Task.checkCancellation()
             guard owner == generation, operation == homeGeneration else { return }
-            guard !Task.isCancelled else { homeState = .idle; return }
             homeState = home.isEmpty ? .empty(home) : .ready(home)
             retainHomeLayout(home.layout)
         } catch {
             guard owner == generation, operation == homeGeneration else { return }
-            homeState = Task.isCancelled ? .idle : .failed(error.localizedDescription)
+            guard !Task.isCancelled else {
+                if homeState.content == nil { homeState = .idle }
+                return
+            }
+            homeState = .failed(error.localizedDescription)
             if case MusicAPIError.http(404) = error { await refreshHomeCapability() }
         }
     }

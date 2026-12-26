@@ -172,7 +172,6 @@ struct TVConnectionView: View {
                 manualSignIn
             }
         }
-        .foregroundStyle(.white)
         .focusSection()
     }
 
@@ -335,7 +334,7 @@ struct TVConnectionView: View {
                 }
                 .frame(maxWidth: .infinity)
             }
-            .buttonStyle(LuminaQuietActionStyle())
+            .buttonStyle(LuminaQuietActionStyle(primary: true))
             .controlSize(.large)
             .accessibilityIdentifier("connectButton")
             .focused($focusedField, equals: .connect)

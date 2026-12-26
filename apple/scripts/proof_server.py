@@ -186,20 +186,15 @@ def provision(state_root: Path, username: str, password: str) -> dict[str, Any]:
         run_id = run.id
 
     drive(run_id)
-    if os.environ.get("LUMINA_NATIVE_LONG_SERIES") == "1" or os.environ.get("LUMINA_NATIVE_MUSIC_CATALOGUE") == "1":
-        # This fixture exceeds the startup probe batch; finish its generated files
-        # before API verification instead of racing the background warmer.
-        from app.services.media_probe import MediaProbeService
-        with session_scope() as db:
-            for item in db.query(LibraryItem).all():
-                MediaProbeService(db).facts(item)
-    if performance_catalogue_count(PERFORMANCE_SERIES_COUNT_ENV):
-        # The background probe queue may still be working through thousands of
-        # synthetic videos when the fixture verifies its known audio tracks.
-        from app.services.media_probe import MediaProbeService
-        with session_scope() as db:
-            for item in db.query(LibraryItem).filter(LibraryItem.kind.in_(("track", "audio"))):
-                MediaProbeService(db).facts(item)
+    # Verification reads the advertised duration before the background probe queue
+    # is guaranteed to reach the two generated tracks, even in a small catalog.
+    from app.services.media_probe import MediaProbeService
+    with session_scope() as db:
+        items_to_probe = db.query(LibraryItem)
+        if os.environ.get("LUMINA_NATIVE_LONG_SERIES") != "1" and os.environ.get("LUMINA_NATIVE_MUSIC_CATALOGUE") != "1":
+            items_to_probe = items_to_probe.filter(LibraryItem.title.in_((AUDIO_TRACK, AUDIO_SECOND_TRACK)))
+        for item in items_to_probe:
+            MediaProbeService(db).facts(item)
     with session_scope() as db:
         items = {item.title: item.id for item in db.query(LibraryItem).all()}
         titles = {(title.type, title.name): title.id for title in db.query(MediaTitle).all()}
@@ -640,7 +635,8 @@ def verify_api(expected: dict[str, Any], username: str, password: str) -> dict[s
     if track.get("Type") != "Audio" or track.get("Id") != expected["audioTrackID"]:
         raise RuntimeError("The authenticated fresh-item route did not expose the synthetic audio track.")
     if track.get("RunTimeTicks") != expected["audioTrackDurationSeconds"] * 10_000_000:
-        raise RuntimeError("The synthetic audio track did not retain its advertised duration.")
+        raise RuntimeError(f"Expected {expected['audioTrackDurationSeconds']} seconds for the synthetic track, "
+                           f"received {track.get('RunTimeTicks')} ticks.")
     native_track = request_json(f"/Lumina/Music/tracks/{expected['audioTrackID']}", token=token)
     if native_track.get("gain_db") != -6 or native_track.get("album_gain_db") != -4:
         raise RuntimeError("The production music import did not preserve synthetic ReplayGain metadata.")
@@ -863,7 +859,7 @@ def main() -> None:
             install_request_quota_failure(app)
         if os.environ.get("LUMINA_NATIVE_STREAMING_PROOF") == "1":
             install_streaming_fixture(app, provisioned)
-        if "NativeServerNavigationTests" in str(FIXTURE_PATH):
+        if any(name in str(FIXTURE_PATH) for name in ("NativeServerNavigationTests", "NativeTVHomeNavigationPreservesSelectionTests")):
             install_navigation_fixture_controls(app)
         install_playback_info_delay(app, playback_info_delay)
         if os.environ.get("LUMINA_NATIVE_AUDIO_FORMAT_FAILURE") == "1":
@@ -903,6 +899,8 @@ def main() -> None:
             client_demux_target = os.environ.get(CLIENT_DEMUX_VIDEO_FORMAT_RECOVERY_ENV) == "1"
             target = verified["convertedItemID"] if client_demux_target else verified["directItemID"]
             source = verified["convertedMediaSourceID"] if client_demux_target else verified["directMediaSourceID"]
+            if "NativeNextEpisodeFailureTests" in str(FIXTURE_PATH):
+                target, source = verified["secondEpisodeID"], None
             activate_video_format_failure(target, source)
         if activate_restore_failure is not None:
             activate_restore_failure()

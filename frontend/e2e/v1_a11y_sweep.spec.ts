@@ -946,7 +946,7 @@ test('walk 3: Switch member by keyboard signs in with remember_on_device', async
   expect((await login).postDataJSON()).toEqual({ username: 'alexandria', password: 'synthetic-passphrase', remember_on_device: true });
 });
 
-test('walk 4: the Settings D-pad moves between the sections and the pane', async ({ page }) => {
+test('walk 4: Settings arrow keys move between the sections and the pane', async ({ page }) => {
   await walkSetup(page);
   await page.goto('/settings/playback'); await signIn(page);
   await settle(page);

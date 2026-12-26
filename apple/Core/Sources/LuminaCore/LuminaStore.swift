@@ -9,10 +9,20 @@ public enum NavigationLoadState: Equatable, Sendable {
     case failed
 }
 
+/// The last title whose lists were brought up to date after it was played. `revision` tells two plays of it apart.
+public struct PlaybackRefresh: Equatable, Sendable {
+    public let itemID: String
+    public let seriesID: String?
+    public let revision: Int
+}
+
 @MainActor @Observable public final class LuminaStore {
+    public private(set) var playbackOwnerID = UUID()
     public private(set) var session: LuminaSession? {
         didSet {
             if oldValue?.serverURL != session?.serverURL || oldValue?.accessToken != session?.accessToken || oldValue?.userID != session?.userID {
+                playbackOwnerID = UUID()
+                stopServerChecks()
                 ArtworkImageCache.shared.removeAll(includingDisk: oldValue != nil)
                 if oldValue != nil { metadataCache?.clear() }
                 readyArtworkFramings.removeAll()
@@ -76,6 +86,7 @@ public enum NavigationLoadState: Equatable, Sendable {
     public private(set) var isHomeBusy = false
     public private(set) var nextUpItems = [MediaItem]()
     public private(set) var resumeItems = [MediaItem]()
+    public private(set) var lastPlayback: PlaybackRefresh?
     public private(set) var isBusy = false
     public private(set) var errorMessage: String?
     public private(set) var hasMore = false
@@ -123,18 +134,28 @@ public enum NavigationLoadState: Equatable, Sendable {
 
     private struct LibrarySnapshot {
         let query: LibraryQuery
-        let items: [MediaItem]
+        var items: [MediaItem]
         let householdCollections: [MediaItem]
         let householdCollectionsError: String?
-        let nextIndex: Int
+        var nextIndex: Int
         let hasMore: Bool
         let parentID: String?
         let sourceProvider: String?
         let category: String?
-        let alphabet: [LibraryAlphabetAnchor]
+        var alphabet: [LibraryAlphabetAnchor]
     }
 
-    private var loadedLibraryQuery: LibraryQuery?
+    private var loadedLibraryQuery: LibraryQuery? {
+        didSet {
+            if var query = loadedLibraryQuery {
+                query.preloadCatalog = false
+                wallQuery = query
+                wallIsOutOfDate = false
+            }
+        }
+    }
+    /// The query the wall's titles came from. It outlives `loadedLibraryQuery`, which an outage clears.
+    @ObservationIgnored private var wallQuery: LibraryQuery?
     private var librarySnapshots: [LibrarySnapshot] = []
     private var currentSearch = ""
     private var videoKind = VideoBrowseKind.all
@@ -155,8 +176,16 @@ public enum NavigationLoadState: Equatable, Sendable {
     private var libraryAlphabetTask: Task<Void, Never>?
     private var catalogTask: Task<Void, Never>?
     private var catalogBackgrounded = false
+    @ObservationIgnored private var backgroundedAt: Date?
+    /// Set after a long absence. The wall stays on screen, but its next load asks the server.
+    @ObservationIgnored private var wallIsOutOfDate = false
     private var catalogEnabled = false
     private var isConnectivityRefreshInFlight = false
+    @ObservationIgnored private var serverCheck: Task<Void, Never>?
+    @ObservationIgnored private var serverRetry: Task<Void, Never>?
+    @ObservationIgnored private var serverRetryAttempt = 0
+    /// The last delay repeats until the server answers.
+    @ObservationIgnored var serverRetryDelays: [Duration] = [.seconds(5), .seconds(10), .seconds(20), .seconds(30)]
     private var nextIndex = 0
     private var libraryGeneration = 0
     private var readyArtworkFramings = [URL: HeroFraming]()
@@ -164,8 +193,8 @@ public enum NavigationLoadState: Equatable, Sendable {
     private let maximumReadyArtworkFramings = 80
     /// Tickets are scoped to this native session only. They are never persisted or shared with
     /// other app instances, so signing out cannot revoke another member's Cast session.
-    private var issuedChromecastTicketIDs = Set<UUID>()
-    private var issuedMusicReceiverTicketIDs = Set<UUID>()
+    var issuedChromecastTicketIDs = Set<UUID>()
+    var issuedMusicReceiverTicketIDs = Set<UUID>()
 
     public init(playbackPreferences: NativePlaybackPreferences = NativePlaybackPreferences(),
                 connectivity: LuminaConnectivity = LuminaConnectivity(),
@@ -231,8 +260,17 @@ public enum NavigationLoadState: Equatable, Sendable {
         let checked = try await client.me(origin: returnedOrigin, token: signedIn.token, deviceID: deviceID)
         let saved = LuminaSession(serverURL: returnedOrigin, accessToken: signedIn.token, userID: checked.id,
                                   username: checked.name, serverName: signedIn.serverName, deviceID: deviceID)
+        try await finishSignIn(saved)
+    }
+
+    private func finishSignIn(_ saved: LuminaSession) async throws {
         try credentials.save(session: saved)
         session = saved
+        connectivityStatus = .online
+        // The first path callback must not repeat the load below.
+        isConnectivityRefreshInFlight = true
+        defer { isConnectivityRefreshInFlight = false }
+        startConnectivityMonitoring()
         await refresh()
     }
 
@@ -270,9 +308,7 @@ public enum NavigationLoadState: Equatable, Sendable {
         guard session == nil else { throw LuminaError.notSignedIn }
         let saved = LuminaSession(serverURL: origin, accessToken: signedIn.token, userID: checked.id,
                                   username: checked.name, serverName: signedIn.serverName, deviceID: deviceID)
-        try credentials.save(session: saved)
-        session = saved
-        await refresh()
+        try await finishSignIn(saved)
     }
 
     public func inspectTVPairing(code: String) async throws -> TVPairingInspection {
@@ -305,8 +341,8 @@ public enum NavigationLoadState: Equatable, Sendable {
 
     private func didChangeConnectivity(_ status: LuminaConnectivity.Status) {
         guard status == .online else {
-            connectivityStatus = .offline
-            presentOfflineItems()
+            stopServerChecks()
+            goOffline()
             return
         }
         guard session != nil else {
@@ -318,9 +354,62 @@ public enum NavigationLoadState: Equatable, Sendable {
         Task { [weak self] in await self?.refreshConnectivity() }
     }
 
+    private func goOffline() {
+        connectivityStatus = .offline
+        presentOfflineItems()
+        scheduleServerRetry()
+    }
+
+    /// Queues the next check while the route is usable but the server is not. Each failed
+    /// check queues the one after it, and only one can be waiting.
+    private func scheduleServerRetry() {
+        guard isOffline, connectivity.status != .offline, session != nil, serverRetry == nil else { return }
+        let delay = serverRetryDelays[min(serverRetryAttempt, serverRetryDelays.count - 1)]
+        serverRetryAttempt += 1
+        serverRetry = Task { [weak self] in
+            try? await Task.sleep(for: delay)
+            guard !Task.isCancelled, let self else { return }
+            self.serverRetry = nil
+            await self.refreshConnectivity()
+        }
+    }
+
+    private func stopServerChecks() {
+        serverCheck?.cancel()
+        serverCheck = nil
+        serverRetry?.cancel()
+        serverRetry = nil
+        serverRetryAttempt = 0
+    }
+
+    /// Asks the server once whether a failed request was an outage. The library stays put if it answers.
+    func checkServer(for active: LuminaSession) {
+        guard serverCheck == nil else { return }
+        serverCheck = Task { [weak self, client] in
+            var failure: Error?
+            do {
+                _ = try await client.me(origin: active.serverURL, token: active.accessToken, deviceID: active.deviceID)
+            } catch { failure = error }
+            guard !Task.isCancelled, let self else { return }
+            self.serverCheck = nil
+            if let failure { self.handleServerCheckFailure(failure) }
+        }
+    }
+
+    private func handleServerCheckFailure(_ error: Error) {
+        if Self.isAuthenticationFailure(error) {
+            clearSession()
+            errorMessage = Self.message(for: error, signingIn: false)
+        } else {
+            goOffline()
+        }
+    }
+
     /// Revalidates the retained session when the app returns or a route becomes usable.
     /// An unreachable server becomes offline; authentication failures still clear the session.
     public func refreshConnectivity() async {
+        // Every way out, including the early returns, keeps an offline store retrying.
+        defer { scheduleServerRetry() }
         guard connectivity.status != .offline,
               !isConnectivityRefreshInFlight,
               let active = session else { return }
@@ -329,25 +418,17 @@ public enum NavigationLoadState: Equatable, Sendable {
         do {
             let checked = try await client.me(origin: active.serverURL, token: active.accessToken, deviceID: active.deviceID)
             guard isCurrent(active) else { return }
-            guard connectivity.status != .offline else {
-                connectivityStatus = .offline
-                presentOfflineItems()
-                return
-            }
+            guard connectivity.status != .offline else { goOffline(); return }
             session = LuminaSession(serverURL: active.serverURL, accessToken: active.accessToken,
                                     userID: checked.id, username: checked.name, serverName: active.serverName,
                                     deviceID: active.deviceID)
+            stopServerChecks()
             connectivityStatus = .online
             await refresh()
         } catch {
-            guard isCurrent(active) else { return }
-            if let failure = error as? LuminaError, failure == .http(401) || failure == .http(403) {
-                clearSession()
-                errorMessage = Self.message(for: error, signingIn: false)
-            } else {
-                connectivityStatus = .offline
-                presentOfflineItems()
-            }
+            // A cancelled check says nothing about the server.
+            guard !Task.isCancelled, isCurrent(active) else { return }
+            handleServerCheckFailure(error)
         }
     }
 
@@ -368,9 +449,7 @@ public enum NavigationLoadState: Equatable, Sendable {
             let signedIn = try await client.authenticate(origin: origin.url, username: username, password: password, deviceID: deviceID)
             let checked = try await client.me(origin: origin.url, token: signedIn.token, deviceID: deviceID)
             let saved = LuminaSession(serverURL: origin.url, accessToken: signedIn.token, userID: checked.id, username: checked.name, serverName: signedIn.serverName, deviceID: deviceID)
-            try credentials.save(session: saved)
-            session = saved
-            await refresh()
+            try await finishSignIn(saved)
         } catch {
             errorMessage = Self.message(for: error, signingIn: true)
         }
@@ -382,11 +461,7 @@ public enum NavigationLoadState: Equatable, Sendable {
         // initial path callback or server validation completes.
         session = saved
         startConnectivityMonitoring()
-        guard connectivity.status != .offline else {
-            connectivityStatus = .offline
-            presentOfflineItems()
-            return
-        }
+        guard connectivity.status != .offline else { goOffline(); return }
         // Do not launch a second `/Users/Me` validation if the initial path
         // callback arrives while this retained-session validation is pending.
         isConnectivityRefreshInFlight = true
@@ -399,11 +474,7 @@ public enum NavigationLoadState: Equatable, Sendable {
         do {
             let checked = try await client.me(origin: saved.serverURL, token: saved.accessToken, deviceID: saved.deviceID)
             guard isCurrent(saved) else { return }
-            guard connectivity.status != .offline else {
-                connectivityStatus = .offline
-                presentOfflineItems()
-                return
-            }
+            guard connectivity.status != .offline else { goOffline(); return }
             session = LuminaSession(serverURL: saved.serverURL, accessToken: saved.accessToken, userID: checked.id, username: checked.name, serverName: saved.serverName, deviceID: saved.deviceID)
             await refresh()
         } catch {
@@ -416,8 +487,7 @@ public enum NavigationLoadState: Equatable, Sendable {
                 credentials.deleteSession()
                 session = nil
             } else {
-                connectivityStatus = .offline
-                presentOfflineItems()
+                goOffline()
             }
             errorMessage = Self.message(for: error, signingIn: false)
         }
@@ -490,12 +560,15 @@ public enum NavigationLoadState: Equatable, Sendable {
             await loading.value
             return
         }
-        if !forceRefresh, !isOffline, loadedLibraryQuery == query, errorMessage == nil {
+        if !forceRefresh, !isOffline, !wallIsOutOfDate, loadedLibraryQuery == query {
+            errorMessage = nil
             startCatalogPreload()
             return
         }
-        if !isOffline { retainLibrarySnapshot() }
-        if !forceRefresh, !isOffline, errorMessage == nil,
+        if !isOffline, !wallIsOutOfDate { retainLibrarySnapshot() }
+        // If this refresh fails, the next visit must ask the server again rather than restore the old copy.
+        if forceRefresh { librarySnapshots.removeAll { $0.query == query } }
+        if !forceRefresh, !isOffline,
            let snapshot = librarySnapshots.last(where: { $0.query == query }) {
             cancelCatalogPreload()
             libraryTask?.cancel()
@@ -603,72 +676,6 @@ public enum NavigationLoadState: Equatable, Sendable {
         )
     }
 
-    /// A bounded, independent sample that leaves the current Library wall intact.
-    public func loadStandbyArtwork() async throws -> [MediaItem] {
-        guard let active = session else { throw LuminaError.notSignedIn }
-        do {
-            try Task.checkCancellation()
-            let page = try await client.items(origin: active.serverURL, token: active.accessToken,
-                deviceID: active.deviceID, search: "", start: 0, types: "Movie,Series", sort: .recentlyAdded, limit: 50)
-            try Task.checkCancellation()
-            guard isCurrent(active) else { throw LuminaError.notSignedIn }
-            return page.items.filter {
-                ["Movie", "Series"].contains($0.type) && (backdropURL(for: $0) != nil || imageURL(for: $0) != nil)
-            }
-        } catch {
-            if isCurrent(active), let failure = error as? LuminaError,
-               failure == .http(401) || failure == .http(403) { clearSession() }
-            throw error
-        }
-    }
-
-    /// Actor-scoped catalog reads keep the current Library wall and its navigation state intact.
-    public func titles(featuring person: MediaPerson) async throws -> [MediaItem] {
-        guard let active = session else { throw LuminaError.notSignedIn }
-        var result: [MediaItem] = []
-        var start = 0
-        do {
-            while true {
-                try Task.checkCancellation()
-                let page = try await client.items(origin: active.serverURL, token: active.accessToken,
-                    deviceID: active.deviceID, search: "", start: start, types: "Movie,Series", person: person)
-                guard isCurrent(active) else { throw LuminaError.notSignedIn }
-                result.append(contentsOf: page.items)
-                start += page.items.count
-                if page.items.isEmpty || start >= page.total { return result }
-            }
-        } catch {
-            if isCurrent(active), let failure = error as? LuminaError,
-               failure == .http(401) || failure == .http(403) { clearSession() }
-            throw error
-        }
-    }
-
-    /// Searches without replacing the current Library wall, filters, or alphabet anchors.
-    public func searchHome(query: String) async throws -> [MediaItem] {
-        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return [] }
-        guard let active = session else { throw LuminaError.notSignedIn }
-        do {
-            let page = try await client.items(
-                origin: active.serverURL,
-                token: active.accessToken,
-                deviceID: active.deviceID,
-                search: trimmed,
-                start: 0,
-                types: "Movie,Series,Episode,MusicAlbum,MusicArtist,Audio"
-            )
-            guard !Task.isCancelled, isCurrent(active) else { throw LuminaError.notSignedIn }
-            return page.items.prefix(50).map { $0 }
-        } catch {
-            if isCurrent(active), let failure = error as? LuminaError,
-               failure == .http(401) || failure == .http(403) {
-                clearSession()
-            }
-            throw error
-        }
-    }
-
     private func loadLibrary(search: String, kind: VideoBrowseKind, sort: VideoSort, filters: VideoFilters, clearsError: Bool, preloadCatalog: Bool = false) async {
         guard !Task.isCancelled, session != nil else { return }
         cancelCatalogPreload()
@@ -701,13 +708,15 @@ public enum NavigationLoadState: Equatable, Sendable {
 
     private func performLibraryLoad(search: String, kind: VideoBrowseKind, sort: VideoSort, filters: VideoFilters, generation: Int) async {
         guard !Task.isCancelled, generation == libraryGeneration, let active = session else { return }
+        var query = LibraryQuery(search: search, kind: kind, sort: sort, filters: filters)
+        // Kept while offline too, so reconnecting loads what the viewer last asked for.
+        currentSearch = search
+        videoKind = kind
+        videoSort = sort
+        videoFilters = filters
         guard !isOffline else { presentOfflineItems(); return }
         loadedLibraryQuery = nil
         do {
-            currentSearch = search
-            videoKind = kind
-            videoSort = sort
-            videoFilters = filters
             videoParentID = nil
             videoSourceProvider = nil
             videoLuminaCategory = kind.luminaCategory
@@ -748,6 +757,7 @@ public enum NavigationLoadState: Equatable, Sendable {
                 householdCollectionsError = household.errorMessage
                 switch franchises {
                 case let .success(page):
+                    loadedLibraryQuery = query
                     items = page.items.filter { $0.type == "BoxSet" }
                     nextIndex = (page.startIndex ?? 0) + page.items.count
                     hasMore = !page.items.isEmpty && nextIndex < page.total
@@ -757,17 +767,26 @@ public enum NavigationLoadState: Equatable, Sendable {
                     hasMore = false
                     errorMessage = Self.message(for: error, signingIn: false)
                 }
-                loadedLibraryQuery = LibraryQuery(search: search, kind: kind, sort: sort, filters: filters, preloadCatalog: false)
                 return
             }
-            let page = try await client.items(origin: active.serverURL, token: active.accessToken, deviceID: active.deviceID, search: search, start: 0, types: kind.itemTypes, sort: sort, parentID: videoParentID, sourceProvider: videoSourceProvider, luminaCategory: videoLuminaCategory, filters: filters, catalog: catalogEnabled)
+            // The same video wall is replaced as far as it had loaded, so the title the viewer left is still on it.
+            // Collections returned above, with their first page only.
+            let shown = wallQuery == query ? nextIndex : 0
+            var titles = [MediaItem]()
+            var page: ItemPage
+            repeat {
+                page = try await client.items(origin: active.serverURL, token: active.accessToken, deviceID: active.deviceID, search: search, start: titles.count, types: kind.itemTypes, sort: sort, parentID: videoParentID, sourceProvider: videoSourceProvider, luminaCategory: videoLuminaCategory, filters: filters, catalog: catalogEnabled, limit: min(500, shown - titles.count + 50))
+                guard !Task.isCancelled, generation == libraryGeneration, isCurrent(active) else { return }
+                titles += page.items
+            } while !page.items.isEmpty && titles.count < min(shown, page.total)
             let household = await householdTask
             guard !Task.isCancelled, generation == libraryGeneration, isCurrent(active) else { return }
-            items = page.items.filter { ($0.isPlayable || $0.isCollection) && !$0.isAudio }
+            items = titles.filter { ($0.isPlayable || $0.isCollection) && !$0.isAudio }
             householdCollections = household.items
             householdCollectionsError = household.errorMessage
-            loadedLibraryQuery = LibraryQuery(search: search, kind: kind, sort: sort, filters: filters, preloadCatalog: catalogEnabled)
-            nextIndex = (page.startIndex ?? 0) + page.items.count
+            query.preloadCatalog = catalogEnabled
+            loadedLibraryQuery = query
+            nextIndex = titles.count
             hasMore = !page.items.isEmpty && nextIndex < page.total
             if supportsLibraryAlphabet {
                 let types = kind.itemTypes
@@ -790,6 +809,8 @@ public enum NavigationLoadState: Equatable, Sendable {
             }
         } catch {
             guard !Task.isCancelled, generation == libraryGeneration, isCurrent(active) else { return }
+            // The wall and its offset still belong to the previous query. Paging would mix the two.
+            hasMore = false
             handleRequestFailure(error, for: active)
         }
     }
@@ -856,8 +877,14 @@ public enum NavigationLoadState: Equatable, Sendable {
 
     public func loadMore() async {
         if let catalogTask { await catalogTask.value; return }
-        if catalogEnabled { errorMessage = nil }
-        await loadMoreLibraryPage()
+        errorMessage = nil
+        let generation = libraryGeneration
+        var start: Int
+        repeat {
+            start = nextIndex
+            await loadMoreLibraryPage()
+            // Lower means a watched title left meanwhile and the page was discarded.
+        } while nextIndex < start && generation == libraryGeneration
         startCatalogPreload()
     }
 
@@ -868,10 +895,20 @@ public enum NavigationLoadState: Equatable, Sendable {
     }
 
     /// Catalog work belongs to the query, survives pushing a detail, and stops at suspension.
-    public func setCatalogBackgrounded(_ backgrounded: Bool) {
+    /// Ten minutes away puts every wall out of date, so titles added meanwhile appear without a manual refresh.
+    public func setCatalogBackgrounded(_ backgrounded: Bool, now: Date = .now) {
         catalogBackgrounded = backgrounded
-        if backgrounded { cancelCatalogPreload() }
-        else { startCatalogPreload() }
+        if backgrounded {
+            backgroundedAt = backgroundedAt ?? now
+            cancelCatalogPreload()
+        } else {
+            if let backgroundedAt, now.timeIntervalSince(backgroundedAt) >= 10 * 60 {
+                wallIsOutOfDate = true
+                forgetOtherWalls()
+            }
+            backgroundedAt = nil
+            startCatalogPreload()
+        }
     }
 
     private func startCatalogPreload() {
@@ -890,7 +927,7 @@ public enum NavigationLoadState: Equatable, Sendable {
             while !Task.isCancelled, generation == self.libraryGeneration, self.hasMore {
                 let start = self.nextIndex
                 await self.loadMoreLibraryPage()
-                guard self.nextIndex > start else { return }
+                guard self.nextIndex != start else { return }
             }
         }
     }
@@ -908,7 +945,8 @@ public enum NavigationLoadState: Equatable, Sendable {
         }
         do {
             let page = try await client.items(origin: active.serverURL, token: active.accessToken, deviceID: active.deviceID, search: currentSearch, start: start, types: videoKind.itemTypes, sort: videoSort, parentID: videoParentID, sourceProvider: videoSourceProvider, luminaCategory: videoLuminaCategory, filters: videoFilters, catalog: catalogEnabled, limit: 500)
-            guard !Task.isCancelled, generation == libraryGeneration, isCurrent(active) else { return }
+            // A title that left meanwhile moved the offset, so this page may skip or repeat one. Ask again from there.
+            guard !Task.isCancelled, generation == libraryGeneration, isCurrent(active), nextIndex == start else { return }
             let playable = page.items.filter { ($0.isPlayable || $0.isCollection) && !$0.isAudio }
             items.append(contentsOf: playable)
             nextIndex = (page.startIndex ?? start) + page.items.count
@@ -981,6 +1019,40 @@ public enum NavigationLoadState: Equatable, Sendable {
         await home
     }
 
+    /// Shows what was just played without moving the viewer: no wall is cleared, reloaded or paged.
+    /// Silent when the title cannot be refetched. Audio has no shelf on the video Home, so it reloads none.
+    public func refreshAfterPlayback(of item: MediaItem) async {
+        guard !isOffline else { presentOfflineItems(); return }
+        guard let active = session else { return }
+        // Home's saved shelves hold video only, and nothing reloads them after a track.
+        if !item.isAudio { metadataCache?.clear() }
+        let seriesID = item.type == "Episode" ? item.seriesID : nil
+        // A wall load that began before the progress was saved would bring the old progress back.
+        // Waiting for the same load twice would never end: its caller clears `libraryTask` a moment later.
+        var wallLoad: Task<Void, Never>?
+        while wallLoad != libraryTask {
+            wallLoad = libraryTask
+            await wallLoad?.value
+            guard isCurrent(active) else { return }
+        }
+        async let played = refetch(item.id, for: active)
+        async let playedSeries = refetch(seriesID, for: active)
+        let (fresh, freshSeries) = await (played, playedSeries)
+        guard let fresh, isCurrent(active) else { return }
+        replaceCachedItem(fresh)
+        if let freshSeries { replaceCachedItem(freshSeries) }
+        if !item.isAudio {
+            await loadHome(clearsError: false, includesNavigation: false)
+            guard isCurrent(active) else { return }
+        }
+        lastPlayback = PlaybackRefresh(itemID: item.id, seriesID: seriesID, revision: (lastPlayback?.revision ?? 0) + 1)
+    }
+
+    private func refetch(_ id: String?, for active: LuminaSession) async -> MediaItem? {
+        guard let id else { return nil }
+        return try? await client.item(origin: active.serverURL, token: active.accessToken, deviceID: active.deviceID, id: id, userID: active.userID)
+    }
+
     public func loadHome() async {
         await loadHome(clearsError: true)
     }
@@ -988,19 +1060,20 @@ public enum NavigationLoadState: Equatable, Sendable {
     /// Returns compatibility shelves that still need their legacy endpoint after
     /// a rich Home request. Retained rich rows are intentionally not treated as
     /// fresh completion facts when that request failed.
-    @discardableResult public func reconcileRichHomeRows(_ rows: [HomeFeedRow], completedShelfIDs: Set<HomeShelfID>?,
-                                                         loadSucceeded: Bool, expectedCompatibilityShelves: Set<HomeShelfID>) async -> Set<HomeShelfID> {
+    @discardableResult public func reconcileRichHomeRows(from feed: LuminaHomeFeed,
+                                                         expectedCompatibilityShelves: Set<HomeShelfID>) async -> Set<HomeShelfID> {
         let expected = expectedCompatibilityShelves.intersection(Self.compatibilityHomeShelves)
-        guard loadSucceeded else { return expected }
-        return await adoptRichHomeRows(rows, completedShelfIDs: completedShelfIDs,
+        guard feed.lastLoadSucceeded else { return expected }
+        return await adoptRichHomeRows(feed.rows, completedShelfIDs: feed.completedShelfIDs, requestedAt: feed.requestedAt,
                                        expectedCompatibilityShelves: expected)
     }
 
     /// Accepts compatibility shelves the rich, member-scoped Home response has
     /// explicitly completed. The balanced rich `new_in_library` title row is
     /// deliberately not substituted for legacy `recentItems`.
-    @discardableResult public func adoptRichHomeRows(_ rows: [HomeFeedRow], completedShelfIDs: Set<HomeShelfID>?,
-                                                     expectedCompatibilityShelves: Set<HomeShelfID>) async -> Set<HomeShelfID> {
+    @discardableResult func adoptRichHomeRows(_ rows: [HomeFeedRow], completedShelfIDs: Set<HomeShelfID>?,
+                                              requestedAt: ContinuousClock.Instant,
+                                              expectedCompatibilityShelves: Set<HomeShelfID>) async -> Set<HomeShelfID> {
         let expected = expectedCompatibilityShelves.intersection(Self.compatibilityHomeShelves)
         guard !Task.isCancelled, let active = session, !isOffline else { return expected }
         homeGeneration += 1
@@ -1019,13 +1092,15 @@ public enum NavigationLoadState: Equatable, Sendable {
         if completed.contains(.continueWatching) {
             resumeItems = (rowsByShelf[.continueWatching]?.first?.items ?? []).filter { $0.isPlayable && !$0.isAudio }
             missing.remove(.continueWatching)
-            await metadataCache?.store(resumeItems, for: MediaMetadataCache.key("home/resumeItems", session: active), lifetime: 24 * 60 * 60)
+            let key = MediaMetadataCache.key("home/resumeItems", session: active, asked: requestedAt)
+            await metadataCache?.store(resumeItems, for: key, lifetime: 24 * 60 * 60)
             guard !Task.isCancelled, generation == homeGeneration, isCurrent(active) else { return expected }
         }
         if completed.contains(.nextUp) {
             nextUpItems = (rowsByShelf[.nextUp]?.first?.items ?? []).filter { $0.type == "Episode" }
             missing.remove(.nextUp)
-            await metadataCache?.store(nextUpItems, for: MediaMetadataCache.key("home/nextUpItems", session: active), lifetime: 24 * 60 * 60)
+            let key = MediaMetadataCache.key("home/nextUpItems", session: active, asked: requestedAt)
+            await metadataCache?.store(nextUpItems, for: key, lifetime: 24 * 60 * 60)
             guard !Task.isCancelled, generation == homeGeneration, isCurrent(active) else { return expected }
         }
         if completed.contains(.newInLibrary) { missing.remove(.newInLibrary) }
@@ -1054,17 +1129,25 @@ public enum NavigationLoadState: Equatable, Sendable {
         await loadHome(clearsError: false, compatibilityShelves: compatible, includesNavigation: false)
     }
 
+    /// Swaps the lists for the downloads. With none there is nothing to swap in, so what is on screen
+    /// stays, unless the wall came from a different query than the one now asked for.
     private func presentOfflineItems() {
         librarySnapshots.removeAll()
         loadedLibraryQuery = nil
         let downloads = offlineVideoItems
-        items = downloads
-        recentItems = downloads
-        resumeItems = downloads.filter { offline.resumeSeconds(for: $0.id) > 0 }
-        nextUpItems = downloads.filter { $0.type == "Episode" }
-        hasMore = false
-        nextIndex = downloads.count
-        libraryAlphabet = []
+        let query = LibraryQuery(search: currentSearch, kind: videoKind, sort: videoSort, filters: videoFilters)
+        if !downloads.isEmpty || query != wallQuery {
+            wallQuery = nil
+            items = downloads
+            hasMore = false
+            nextIndex = downloads.count
+            libraryAlphabet = []
+        }
+        if !downloads.isEmpty {
+            recentItems = downloads
+            resumeItems = downloads.filter { offline.resumeSeconds(for: $0.id) > 0 }
+            nextUpItems = downloads.filter { $0.type == "Episode" }
+        }
         isBusy = false
         isHomeBusy = false
         errorMessage = nil
@@ -1075,7 +1158,7 @@ public enum NavigationLoadState: Equatable, Sendable {
     private func loadHome(clearsError: Bool, compatibilityShelves: Set<HomeShelfID> = [.continueWatching, .nextUp, .newInLibrary],
                           includesNavigation: Bool = true) async {
         guard !Task.isCancelled else { return }
-        if homeGeneration > 0 { metadataCache?.clear() }
+        if homeGeneration > 0 { metadataCache?.clear(afterChange: false) }
         homeGeneration += 1
         let generation = homeGeneration
         homeTask?.cancel()
@@ -1233,18 +1316,35 @@ public enum NavigationLoadState: Equatable, Sendable {
         }
     }
 
+    /// A favourite or watched toggle can add a title to another filtered wall, so those walls load again.
+    func forgetOtherWalls() { librarySnapshots.removeAll() }
+
     func replaceCachedItem(_ fresh: MediaItem) {
-        librarySnapshots.removeAll()
-        items = items.compactMap { cached in
-            guard cached.id == fresh.id else { return cached }
-            if videoFilters.favoritesOnly && fresh.userData?.isFavorite != true { return nil }
-            if videoFilters.unwatchedOnly && !fresh.isCollection && fresh.userData?.played == true { return nil }
-            return fresh
+        Self.replace(fresh, in: &items, filters: videoFilters, nextIndex: &nextIndex, alphabet: &libraryAlphabet)
+        librarySnapshots = librarySnapshots.map { snapshot in
+            var wall = snapshot
+            Self.replace(fresh, in: &wall.items, filters: wall.query.filters, nextIndex: &wall.nextIndex, alphabet: &wall.alphabet)
+            return wall
         }
         recentItems = recentItems.map { $0.id == fresh.id ? fresh : $0 }
         audioItems = audioItems.map { $0.id == fresh.id ? fresh : $0 }
         resumeItems = resumeItems.map { $0.id == fresh.id ? fresh : $0 }.filter { $0.resumeSeconds > 0 && $0.userData?.played != true }
         nextUpItems = nextUpItems.map { $0.id == fresh.id ? fresh : $0 }.filter { $0.userData?.played != true }
+    }
+
+    /// A title the wall's filters no longer allow leaves it. The server's list got shorter too, so every later offset steps back.
+    private static func replace(_ fresh: MediaItem, in items: inout [MediaItem], filters: VideoFilters,
+                                nextIndex: inout Int, alphabet: inout [LibraryAlphabetAnchor]) {
+        guard let index = items.firstIndex(where: { $0.id == fresh.id }) else { return }
+        guard filters.favoritesOnly && fresh.userData?.isFavorite != true
+                || filters.unwatchedOnly && !fresh.isCollection && fresh.userData?.played == true else {
+            items[index] = fresh
+            return
+        }
+        let offset = nextIndex - items.count + index
+        items.remove(at: index)
+        nextIndex -= 1
+        alphabet = alphabet.map { $0.index > offset ? LibraryAlphabetAnchor(letter: $0.letter, index: $0.index - 1) : $0 }
     }
 
     public func loadAudio(kind: MusicBrowseKind = .albums, search: String = "") async {
@@ -1304,78 +1404,16 @@ public enum NavigationLoadState: Equatable, Sendable {
         readyArtworkFramings[source] = framing
     }
 
-    public func prepareChromecast(itemID: String, positionSeconds: Double, audioIndex: Int? = nil,
-                                  subtitle: String? = nil) async throws -> ChromecastTicket {
-        guard !isOffline, let active = session else { throw LuminaError.notSignedIn }
-        let ticket = try await client.prepareChromecast(origin: active.serverURL, token: active.accessToken,
-                                                        deviceID: active.deviceID, itemID: itemID,
-                                                        positionSeconds: positionSeconds, audioIndex: audioIndex,
-                                                        subtitle: subtitle)
-        guard isCurrent(active) else {
-            try? await client.revokeChromecast(origin: active.serverURL, token: active.accessToken,
-                                                deviceID: active.deviceID, ticketID: ticket.ticketID)
-            throw LuminaError.notSignedIn
-        }
-        issuedChromecastTicketIDs.insert(ticket.ticketID)
-        return ticket
-    }
-
-    public func renewChromecast(ticketID: UUID) async throws {
-        guard !isOffline, let active = session else { throw LuminaError.notSignedIn }
-        try await client.renewChromecast(origin: active.serverURL, token: active.accessToken,
-                                         deviceID: active.deviceID, ticketID: ticketID)
-        guard isCurrent(active) else { throw LuminaError.notSignedIn }
-    }
-
-    public func revokeChromecast(ticketID: UUID) async throws {
-        guard !isOffline, let active = session else { throw LuminaError.notSignedIn }
-        try await client.revokeChromecast(origin: active.serverURL, token: active.accessToken,
-                                          deviceID: active.deviceID, ticketID: ticketID)
-        guard isCurrent(active) else { throw LuminaError.notSignedIn }
-        issuedChromecastTicketIDs.remove(ticketID)
-    }
-
-    /// Mints a short-lived receiver capability for an AAC-compatible music track.
-    public func prepareMusicReceiver(itemIDs: [String], currentIndex: Int,
-                                     positionSeconds: Double) async throws -> MusicReceiverTicket {
-        guard !isOffline, let active = session else { throw LuminaError.notSignedIn }
-        let ticket = try await client.prepareMusicReceiver(origin: active.serverURL, token: active.accessToken,
-                                                           deviceID: active.deviceID, itemIDs: itemIDs, currentIndex: currentIndex,
-                                                           positionSeconds: positionSeconds)
-        guard isCurrent(active) else {
-            try? await client.revokeMusicReceiver(origin: active.serverURL, token: active.accessToken,
-                                                   deviceID: active.deviceID, ticketID: ticket.ticket.ticketID)
-            throw LuminaError.notSignedIn
-        }
-        issuedMusicReceiverTicketIDs.insert(ticket.ticket.ticketID)
-        return ticket
-    }
-
-    public func renewMusicReceiver(ticketID: UUID) async throws {
-        guard !isOffline, let active = session else { throw LuminaError.notSignedIn }
-        try await client.renewMusicReceiver(origin: active.serverURL, token: active.accessToken,
-                                            deviceID: active.deviceID, ticketID: ticketID)
-        guard isCurrent(active) else { throw LuminaError.notSignedIn }
-    }
-
-    public func revokeMusicReceiver(ticketID: UUID) async throws {
-        guard !isOffline, let active = session else { throw LuminaError.notSignedIn }
-        try await client.revokeMusicReceiver(origin: active.serverURL, token: active.accessToken,
-                                             deviceID: active.deviceID, ticketID: ticketID)
-        guard isCurrent(active) else { throw LuminaError.notSignedIn }
-        issuedMusicReceiverTicketIDs.remove(ticketID)
-    }
-
     func handleRequestFailure(_ error: Error, for active: LuminaSession) {
         guard isCurrent(active) else { return }
         if Self.isAuthenticationFailure(error) {
             clearSession()
             errorMessage = Self.message(for: error, signingIn: false)
-        } else if Self.isConnectionFailure(error) {
-            connectivityStatus = .offline
+        } else if isOffline {
             presentOfflineItems()
         } else {
             errorMessage = Self.message(for: error, signingIn: false)
+            if Self.isConnectionFailure(error) { checkServer(for: active) }
         }
     }
 
@@ -1384,7 +1422,7 @@ public enum NavigationLoadState: Equatable, Sendable {
         return failure == .http(401) || failure == .http(403)
     }
 
-    static func isConnectionFailure(_ error: Error) -> Bool {
+    public static func isConnectionFailure(_ error: Error) -> Bool {
         let nsError = error as NSError
         guard nsError.domain == NSURLErrorDomain else { return false }
         switch URLError.Code(rawValue: nsError.code) {

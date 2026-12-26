@@ -43,7 +43,7 @@ struct TVStreamingView: View {
                 if savedOnly {
                     savedContent
                 } else {
-                    HStack(spacing: 22) {
+                    HStack(spacing: 28) {
                         streamingTab("Saved", tab: .saved, identifier: "streamingDownloadedTab")
                         if remoteAvailable {
                             streamingTab("For you", tab: .recommendations, identifier: "streamingRecommendationsTab")
@@ -185,17 +185,18 @@ private struct TVStreamingRemoteCard: View {
     var body: some View {
         Button(action: action) {
             VStack(alignment: .leading, spacing: 12) {
-                AsyncImage(url: item.artworkURL) { phase in
-                    switch phase {
-                    case let .success(image):
-                        image.resizable().scaledToFill()
-                    default:
-                        Rectangle().fill(.white.opacity(0.08))
-                            .overlay { LuminaIcon(glyph: .play, size: 42).foregroundStyle(LuminaTheme.muted) }
+                Color.clear.aspectRatio(16 / 9, contentMode: .fit).overlay {
+                    AsyncImage(url: item.artworkURL) { phase in
+                        switch phase {
+                        case let .success(image):
+                            image.resizable().scaledToFill()
+                        default:
+                            Rectangle().fill(.white.opacity(0.08))
+                                .overlay { LuminaIcon(glyph: .play, size: 42).foregroundStyle(LuminaTheme.muted) }
+                        }
                     }
                 }
-                .frame(height: 220)
-                .clipShape(.rect(cornerRadius: 14))
+                .clipShape(.rect(cornerRadius: 4))
 
                 Text(item.title)
                     .font(TVTypography.cardTitle.weight(.semibold))
@@ -220,10 +221,6 @@ struct TVCollectionGrid: View {
     let focusedItemID: FocusState<String?>.Binding
     let onOpen: (MediaItem) -> Void
     let onItemDidAppear: (MediaItem) -> Void
-    let onExitTop: () -> Void
-    @State private var columnCount = 1
-    private let minimumPosterWidth: CGFloat = 220
-    private let columnSpacing: CGFloat = 32
 
     var body: some View {
         if !items.isEmpty {
@@ -234,7 +231,7 @@ struct TVCollectionGrid: View {
                         .foregroundStyle(LuminaTheme.ink)
                         .accessibilityAddTraits(.isHeader)
                 }
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: minimumPosterWidth, maximum: 260), spacing: columnSpacing, alignment: .top)], spacing: 52) {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 220, maximum: 260), spacing: 32, alignment: .top)], spacing: 52) {
                     ForEach(items) { item in
                         TVMediaCard(item: item, store: store, poster: true, showsCaption: false, artworkWidth: 480) { onOpen(item) }
                             .focused(focusedItemID, equals: item.id)
@@ -242,15 +239,6 @@ struct TVCollectionGrid: View {
                             .accessibilityIdentifier("libraryItem-\(item.id)")
                             .onAppear { onItemDidAppear(item) }
                     }
-                }
-                .onGeometryChange(for: Int.self) { geometry in
-                    max(1, Int((geometry.size.width + columnSpacing) / (minimumPosterWidth + columnSpacing)))
-                } action: { columnCount = $0 }
-                .onMoveCommand { direction in
-                    guard direction == .up,
-                          let focusedID = focusedItemID.wrappedValue,
-                          items.prefix(columnCount).contains(where: { $0.id == focusedID }) else { return }
-                    onExitTop()
                 }
             }
         }
@@ -280,10 +268,8 @@ struct TVVideoFiltersView: View {
                     .accessibilityIdentifier("videoYearField")
                 if !validYear { Text("Enter a year, or leave it blank for all years.").foregroundStyle(LuminaTheme.accentInk) }
                 Toggle("Unwatched only", isOn: $unwatchedOnly)
-                    .tint(LuminaTheme.brand)
                     .accessibilityIdentifier("videoUnwatchedToggle")
                 Toggle("Favorites only", isOn: $favoritesOnly)
-                    .tint(LuminaTheme.brand)
                     .accessibilityIdentifier("videoFavoritesToggle")
             }
             Section {

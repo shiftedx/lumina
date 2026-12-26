@@ -27,6 +27,7 @@ struct TVVideoBrowseState {
     var sort: VideoSort = .name
     var filters = VideoFilters()
     var focusedItemID: String?
+    var focusedIndex = 0
 }
 
 /// Audio uses the same root-owned browsing state as Video.
@@ -36,10 +37,11 @@ struct TVAudioBrowseState {
     var focusedItemID: String?
 }
 
+struct TVHomeSearchPage: Hashable {}
+
 struct TVHomeSearchView: View {
     let store: LuminaStore
     let onOpen: (MediaItem) -> Void
-    @Environment(\.dismiss) private var dismiss
     @State private var query = ""
     @State private var results: [MediaItem] = []
     @State private var loading = false
@@ -51,7 +53,8 @@ struct TVHomeSearchView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 32) {
-                HStack {
+                // A button that reaches lower than the field takes Down from the results.
+                HStack(alignment: .bottom) {
                     TextField("Search films, shows, and music", text: $query)
                         .font(TVTypography.body)
                         .focused($searchFocused)
@@ -59,7 +62,6 @@ struct TVHomeSearchView: View {
                         .accessibilityIdentifier("homeSearchField")
                     Button("Search", glyph: .search, size: 24) { search() }
                         .buttonStyle(LuminaUnderlineTabStyle())
-                    Button("Done") { dismiss() }.buttonStyle(LuminaUnderlineTabStyle())
                 }
                 if loading { ProgressView("Searching…") }
                 if let message { Text(message).foregroundStyle(LuminaTheme.muted) }
@@ -77,8 +79,7 @@ struct TVHomeSearchView: View {
             results = []
             message = nil
         }
-        .onDisappear { searchTask?.cancel(); searchGeneration += 1 }
-        .onExitCommand { dismiss() }
+        .onDisappear { searchTask?.cancel(); searchGeneration += 1; loading = false }
     }
 
     private func search() {
@@ -112,6 +113,8 @@ struct TVHomeView<Header: View>: View {
     let onOpen: (MediaItem) -> Void
     let onPlayback: (PlaybackRequest) -> Void
     let focusRequest: Int
+    let isCovered: Bool
+    let pageFocusRequest: Int
     let onRequestHeaderFocus: () -> Void
     @ViewBuilder let header: Header
     @Environment(\.scenePhase) private var scenePhase
@@ -127,6 +130,8 @@ struct TVHomeView<Header: View>: View {
     @State private var needsHomeRefresh = false
     @State private var hiddenRecommendationID: String?
     @State private var showRecommendationUndo = false
+    @FocusState private var focusedRow: String?
+    @State private var lastFocusedRow: String?
     private var shelves: [HomeShelfPreference] {
         layout.shelves
     }
@@ -148,6 +153,7 @@ struct TVHomeView<Header: View>: View {
                             onOpen: onOpen,
                             onPlayback: onPlayback,
                             focusRequest: focusRequest,
+                            isCovered: isCovered,
                             onRequestHeaderFocus: onRequestHeaderFocus,
                             minimumHeight: showsContinueWatching
                                 ? min(560, max(440, geometry.size.height * 0.50))
@@ -156,11 +162,20 @@ struct TVHomeView<Header: View>: View {
                         )
                             .focusedValue(\.tvHeroRegion, true)
                             .focusSection()
+                            .focused($focusedRow, equals: "hero")
                     } else if store.isHomeBusy || (!feed.hasLoaded && feed.isLoading) {
                         ProgressView("Loading Home…").frame(maxWidth: .infinity, minHeight: 650)
                     } else {
-                        TVMessageView(title: "Your next great watch starts here", message: store.errorMessage ?? "Add media to Lumina to fill Home with your household library.", actionTitle: "Refresh") {
-                            Task { await reloadHome() }
+                        TVMessageView(
+                            title: store.isOffline ? "Can't reach your server" : "Your next great watch starts here",
+                            message: store.isOffline ? "Check that it's on, then try again."
+                                : store.errorMessage ?? "Add media to Lumina to fill Home with your household library.",
+                            actionTitle: "Refresh"
+                        ) {
+                            Task {
+                                if store.isOffline { await store.refreshConnectivity() }
+                                else { await reloadHome() }
+                            }
                         }
                         .padding(.top, geometry.safeAreaInsets.top + 112)
                     }
@@ -174,14 +189,15 @@ struct TVHomeView<Header: View>: View {
                                    onOpen: onOpen, feed: feed,
                                    onHide: { hiddenRecommendationID = $0; showRecommendationUndo = true })
                                 .focusSection()
+                                .focused($focusedRow, equals: row.id)
                         }
                         } else if feed.completedShelfIDs?.contains(shelf.id) != true {
-                            homeShelf(shelf.id)
+                            homeShelf(shelf.id).focused($focusedRow, equals: shelf.id.rawValue)
                         }
                         }
                     } else {
                         ForEach(shelves.filter(\.visible)) { shelf in
-                            homeShelf(shelf.id)
+                            homeShelf(shelf.id).focused($focusedRow, equals: shelf.id.rawValue)
                         }
                     }
                     if let error = feed.errorMessage {
@@ -191,6 +207,11 @@ struct TVHomeView<Header: View>: View {
                     }
                 }
                 .padding(.bottom, 80)
+                .defaultFocus($focusedRow, lastFocusedRow)
+                .modifier(TVPageFocus(request: pageFocusRequest))
+                .onChange(of: focusedRow) { _, row in
+                    if let row { lastFocusedRow = row }
+                }
                 .overlay(alignment: .top) {
                     header
                 }
@@ -227,6 +248,10 @@ struct TVHomeView<Header: View>: View {
             } else if phase == .active {
                 refreshAfterForegrounding()
             }
+        }
+        .onChange(of: store.isOffline) { _, offline in
+            // Reconnecting already started a load of every shelf, which adopting the feed cancels.
+            if !offline { Task { await reloadHome(refreshingLegacyRecent: true) } }
         }
         .onChange(of: store.resumeItems) { _, _ in
             let richResume = feed.rows.first(where: { $0.shelfID == .continueWatching })?.items
@@ -289,12 +314,7 @@ struct TVHomeView<Header: View>: View {
         }
         await rows
         guard !Task.isCancelled else { return }
-        let missing = await store.reconcileRichHomeRows(
-            feed.rows,
-            completedShelfIDs: feed.completedShelfIDs,
-            loadSucceeded: feed.lastLoadSucceeded,
-            expectedCompatibilityShelves: richCompatibility
-        )
+        let missing = await store.reconcileRichHomeRows(from: feed, expectedCompatibilityShelves: richCompatibility)
         let fallback = missing.union(legacyRecent)
         if !coldCompatibility, !fallback.isEmpty {
             await store.loadHomeFallback(for: fallback)

@@ -131,13 +131,21 @@ struct VideoPlaybackSettings: View {
                         Text(error).font(.callout).accessibilityIdentifier("videoStreamError")
                     }
                 }
+                #if os(tvOS)
+                .padding(.horizontal, 12)
+                #endif
             }
+            #if os(tvOS)
+            // Room for the white fill of a focused heading, which reaches past its text.
+            .padding(.horizontal, -12)
+            #endif
         }
         .padding()
         .foregroundStyle(.white)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("videoSettingsPanel")
         #if os(tvOS)
+        .buttonStyle(LuminaQuietActionStyle())
         .defaultFocus($focusedTab, tab, priority: .userInitiated)
         #endif
     }
@@ -165,6 +173,7 @@ struct VideoPlaybackSettings: View {
                 }
                 #else
                 ScrollView(.horizontal, showsIndicators: false) { categoryTabs(spread: false) }
+                    .scrollClipDisabled()
                 #endif
             }
             .controlSize(.large)
@@ -183,6 +192,9 @@ struct VideoPlaybackSettings: View {
                     .focused($focusedTab, equals: candidate)
                     .buttonStyle(LuminaUnderlineTabStyle(selected: isSelected))
                     .fixedSize(horizontal: true, vertical: true)
+                    #if os(tvOS)
+                    .padding(.trailing, 16)
+                    #endif
                     .accessibilityAddTraits(isSelected ? .isSelected : [])
                     .accessibilityValue(isSelected ? "Selected" : "Not selected")
                     .accessibilityIdentifier("videoSettingsTab-\(candidate.rawValue)")

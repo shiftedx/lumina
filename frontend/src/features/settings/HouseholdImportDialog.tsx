@@ -24,7 +24,7 @@ export function HouseholdImportDialog({ provider, members, done, chosen, busy, e
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     if (event.key === 'GoBack' || event.key === 'BrowserBack') { event.preventDefault(); if (!busy) onClose(); }
   };
-  // Keep the modal outside the settings pane and catch TV Back from its header and footer too.
+  // Keep the modal outside the settings pane and catch Back from its header and footer too.
   return createPortal(
     <div onKeyDown={onKeyDown} style={{ display: 'contents' }}>
       <Dialog

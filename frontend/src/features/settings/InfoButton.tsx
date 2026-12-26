@@ -3,7 +3,7 @@ import { Info } from '../../luminaIcons';
 
 /** Closes whichever explanation is open, so only one shows at a time. */
 let closeOpen: (() => void) | null = null;
-/** Esc on keyboards; TV remotes send GoBack or BrowserBack for Back. */
+/** Some remotes and keyboards send GoBack or BrowserBack for Back. */
 const CLOSE_KEYS = new Set(['Escape', 'GoBack', 'BrowserBack']);
 
 /**

@@ -84,8 +84,8 @@ test('keyboard only: arrows move between Home rows, Enter opens, Escape goes bac
   await expect(page.getByRole('heading', { name: 'Northern Lantern', exact: true })).toBeVisible();
 });
 
-// The 10-foot step is for touch screens and TV remotes; a mouse gets the 36px desktop control (tokens.css).
-test.describe('on a touch screen or TV', () => {
+// A mouse gets the smaller desktop control (tokens.css).
+test.describe('on a touch screen', () => {
   test.use({ hasTouch: true });
   test('Try again, New smart collection and Visit TMDB are 48px targets at the 1600px step', async ({ page }) => {
     await page.emulateMedia({ reducedMotion: 'reduce' });

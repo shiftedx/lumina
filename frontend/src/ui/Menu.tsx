@@ -23,7 +23,7 @@ export interface MenuProps {
   align?: 'start' | 'end';
   label?: string;
   variant?: 'paper' | 'overlay';
-  /** Default true: ArrowDown/ArrowUp on the trigger open the menu (APG). A trigger inside a surface's own arrow/TV-remote grid (the recommendation `…` button) passes false, so it stays a plain focus stop that Enter or OK opens. */
+  /** Default true: ArrowDown/ArrowUp on the trigger open the menu (APG). A trigger inside a surface's own arrow-key grid (the recommendation `…` button) passes false, so it stays a plain focus stop that Enter or Space opens. */
   arrowOpens?: boolean;
 }
 
@@ -86,7 +86,7 @@ export function Menu({ trigger, items, align = 'start', label, variant = 'paper'
 
   // Enter and Space reach onClick natively (Enter on keydown, Space on keyup), so only the arrows are handled here.
   function onTriggerKeyDown(event: KeyboardEvent<HTMLButtonElement>) {
-    if (!arrowOpens) return; // a trigger inside a surface's own arrow / TV-remote grid is a plain focus stop
+    if (!arrowOpens) return; // a trigger inside a surface's own arrow-key grid is a plain focus stop
     if (event.key === 'ArrowDown') { event.preventDefault(); openAt('first'); }
     else if (event.key === 'ArrowUp') { event.preventDefault(); openAt('last'); }
   }

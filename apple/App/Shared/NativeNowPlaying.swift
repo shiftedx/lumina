@@ -194,6 +194,12 @@ struct NativeNowPlayingBar: View {
     let store: LuminaStore
     @Environment(NativeAudioSession.self) private var audioSession
     #if os(tvOS)
+    var isPlayerPresented: Binding<Bool> = .constant(false)
+    /// Gives the focus back to the page above the bar.
+    var returnFocus: @MainActor () -> Void = tvResetFocus
+    @FocusState private var hasFocus: Bool
+    /// A page that finishes loading leaves the focus alone while the viewer is on the bar.
+    static var holdsFocus = false
     @State private var presentedPlayback: PlaybackModel?
     #else
     @State private var expanded = false
@@ -272,6 +278,13 @@ struct NativeNowPlayingBar: View {
             .padding(.horizontal, 80)
             .padding(.vertical, 12)
             .focusSection()
+            .focused($hasFocus)
+            .onExitCommand(perform: returnFocus)
+            .onChange(of: hasFocus) { Self.holdsFocus = hasFocus }
+            .onDisappear {
+                Self.holdsFocus = false
+                if hasFocus { returnFocus() }
+            }
             #else
             .buttonStyle(.plain)
             .padding(.horizontal, 16)
@@ -283,6 +296,7 @@ struct NativeNowPlayingBar: View {
         }
         #if os(tvOS)
         .nativeAudioPlayer(playback: $presentedPlayback, store: store)
+        .onChange(of: presentedPlayback != nil) { _, presented in isPlayerPresented.wrappedValue = presented }
         .onChange(of: audioSession.snapshot.queue.isEmpty) { _, empty in
             if empty { presentedPlayback = nil }
         }

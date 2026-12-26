@@ -664,6 +664,7 @@ final class PlaybackModel {
 
     var request: PlaybackRequest
     let store: LuminaStore
+    let playbackOwnerID: UUID
     weak var audioOwner: NativeAudioSession?
     var audioTransport: NativeMusicTransport?
     var reportedAudioStart = false
@@ -778,7 +779,7 @@ final class PlaybackModel {
     var subtitlesExplicitlyOff = false
     var isCommittingVideoStream = false
     var reportQueue: Task<Void, Never>?
-    var pendingReports: [(event: PlaybackEvent, request: PlaybackRequest, seconds: Double, paused: Bool)] = []
+    var pendingReports: [(event: PlaybackEvent, request: PlaybackRequest, seconds: Double?, paused: Bool)] = []
     var didSeek = false
     var compatibilityRetryRequestID: String?
     var videoAdvancedRequestID: String?
@@ -828,6 +829,7 @@ final class PlaybackModel {
     init(request: PlaybackRequest, store: LuminaStore, queue: [MediaItem], queueIndex: Int? = nil, initiallyPaused: Bool = false) {
         self.request = request
         self.store = store
+        playbackOwnerID = request.playbackOwnerID ?? store.playbackOwnerID
         let resolvedQueue = request.item.isAudio && queue.isEmpty ? [request.item] : queue
         let resolvedOccurrences = resolvedQueue.map { _ in UUID() }
         self.queue = resolvedQueue
@@ -1046,7 +1048,7 @@ final class PlaybackModel {
         var adoptedSessionID: String?
         defer {
             for candidate in pendingSessions.values where candidate.id != failed.id && candidate.id != adoptedSessionID {
-                enqueue(.stop, paused: true, for: candidate, position: failed.startPositionSeconds)
+                enqueue(.stop, paused: true, for: candidate)
             }
         }
         while true {
@@ -1066,7 +1068,7 @@ final class PlaybackModel {
                     // but release a failed candidate before opening another encode.
                     if let superseded = pendingSessions.removeValue(forKey: recoveryRequest.id),
                        superseded.id != failed.id {
-                        enqueue(.stop, paused: true, for: superseded, position: failed.startPositionSeconds)
+                        enqueue(.stop, paused: true, for: superseded)
                     }
                     next = try await store.prepareCompatiblePlayback(after: recoveryRequest, error: recoveryError)
                 }
@@ -1084,9 +1086,7 @@ final class PlaybackModel {
                 try Task.checkCancellation()
                 guard !closed, request.id == failed.id else { throw CancellationError() }
                 let previousSource = videoSource
-                if next.id != failed.id {
-                    enqueue(.stop, paused: true, for: failed, position: failed.startPositionSeconds)
-                }
+                if next.id != failed.id { enqueue(.stop, paused: true, for: failed) }
                 adoptedSessionID = next.id
                 request = next
                 if next.usesServerMediaRecovery { compatibilityRetryRequestID = nil }

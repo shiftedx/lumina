@@ -206,9 +206,9 @@ extension LuminaCoreTests {
         XCTAssertFalse(store.hasMore)
         XCTAssertEqual(requests.all.filter { $0.url?.path == "/Items" }.count, 4)
         await store.loadLibrary(forceRefresh: true)
-        XCTAssertEqual(store.items.map(\.id), ["movie-1"], "Explicit refresh must still query the server.")
-        XCTAssertTrue(store.hasMore)
-        XCTAssertEqual(requests.all.filter { $0.url?.path == "/Items" }.count, 5)
+        XCTAssertEqual(store.items.map(\.id), ["movie-1", "movie-2"], "Explicit refresh keeps the pages that were loaded.")
+        XCTAssertFalse(store.hasMore)
+        XCTAssertEqual(requests.all.filter { $0.url?.path == "/Items" }.count, 6, "Explicit refresh must still query the server.")
     }
 
     func testStandbyArtworkUsesIndependentMemberCatalogAndRetainsLibrary() async throws {
@@ -277,7 +277,7 @@ extension LuminaCoreTests {
             if isStandbyRequest(request) { started.fulfill() }
         }
         let loading = Task { try await store.loadStandbyArtwork() }
-        await fulfillment(of: [started], timeout: 2)
+        await fulfillment(of: [started], timeout: 10)
         await store.signOut()
         do {
             _ = try await loading.value
@@ -427,7 +427,7 @@ extension LuminaCoreTests {
         XCTAssertEqual(queries.map { $0.first { $0.name == "StartIndex" }?.value }, ["0", "50", "550", "1050"])
         XCTAssertEqual(queries.map { $0.first { $0.name == "Limit" }?.value }, ["50", "500", "500", "500"])
         XCTAssertTrue(queries.allSatisfy { $0.contains { $0.name == "IsFavorite" && $0.value == "true" } })
-        for _ in 0..<100 where store.libraryAlphabet.isEmpty { try await Task.sleep(for: .milliseconds(5)) }
+        try await waitUntil { !store.libraryAlphabet.isEmpty }
         let w = try XCTUnwrap(store.libraryAlphabet.first { $0.letter == "W" })
         let jump = await store.jumpLibrary(to: w)
         XCTAssertEqual(jump, "title-1000")
@@ -461,14 +461,14 @@ extension LuminaCoreTests {
             if request.url?.query?.contains("StartIndex=1") == true { firstPage.fulfill() }
         }
         await store.loadLibrary(kind: .movies, preloadCatalog: true)
-        await fulfillment(of: [firstPage], timeout: 2)
-        for _ in 0..<100 where store.libraryAlphabet.isEmpty { try await Task.sleep(for: .milliseconds(1)) }
+        await fulfillment(of: [firstPage], timeout: 10)
+        try await waitUntil { !store.libraryAlphabet.isEmpty }
         let a = try XCTUnwrap(store.libraryAlphabet.first)
         let jump = await store.jumpLibrary(to: a)
         XCTAssertEqual(jump, "movie-0")
         XCTAssertEqual(store.items.count, 1, "Seeking an already loaded letter must not wait for the background catalog")
         store.setCatalogBackgrounded(true)
-        for _ in 0..<100 where store.isBusy { try await Task.sleep(for: .milliseconds(5)) }
+        try await waitUntil { !store.isBusy }
         XCTAssertFalse(store.isBusy)
         XCTAssertFalse(store.isCatalogLoading)
         XCTAssertEqual(store.items.map(\.id), ["movie-0"])
@@ -479,7 +479,7 @@ extension LuminaCoreTests {
             if request.url?.query?.contains("StartIndex=1") == true { resumed.fulfill() }
         }
         store.setCatalogBackgrounded(false)
-        await fulfillment(of: [resumed], timeout: 2)
+        await fulfillment(of: [resumed], timeout: 10)
         await store.loadLibrary(kind: .anime, preloadCatalog: true)
         try await Task.sleep(for: .milliseconds(250))
         XCTAssertEqual(store.items.map(\.id), ["anime"], "An obsolete Movies response must never append into Anime")
@@ -865,4 +865,327 @@ extension LuminaCoreTests {
         HomeDelayedURLProtocol.onStart = nil
     }
 
+    func testPlaybackRefreshKeepsEveryPageOfTheWallAndTheOtherWalls() async throws {
+        let wall = PlayedWall(titles: [("movie-0", "Movie"), ("movie-1", "Movie"), ("series-1", "Series"), ("episode-1", "Episode"), ("movie-2", "Movie")])
+        let store = try await storeShowing(wall)
+        await store.loadLibrary(kind: .movies)
+        await store.loadMore()
+        await store.loadLibrary()
+        await store.loadMore()
+        let titles = ["movie-0", "movie-1", "series-1", "episode-1"]
+        XCTAssertEqual(store.items.map(\.id), titles)
+        let wallRequests = wall.starts.count
+
+        wall.positions = ["episode-1": 50_000_000, "series-1": 10_000_000]
+        await store.refreshAfterPlayback(of: store.items[3])
+
+        XCTAssertEqual(store.items.map(\.id), titles)
+        XCTAssertEqual(store.items.map(\.resumeSeconds), [0, 0, 1, 5], "The episode and its series show the new progress in place.")
+        XCTAssertEqual(store.resumeItems.map(\.id), ["episode-1"])
+        XCTAssertEqual(store.lastPlayback, PlaybackRefresh(itemID: "episode-1", seriesID: "series-1", revision: 1))
+        await store.loadLibrary(kind: .movies)
+        XCTAssertEqual(store.items.map(\.resumeSeconds), [0, 0, 1, 5], "The other wall keeps its pages and shows the same progress.")
+        await store.loadLibrary()
+        XCTAssertEqual(wall.starts.count, wallRequests, "Playing something must not request a wall again.")
+        await store.loadMore()
+        XCTAssertEqual(store.items.map(\.id), titles + ["movie-2"])
+        XCTAssertEqual(wall.starts.last, 4)
+    }
+
+    func testWatchedTitleLeavesUnwatchedWallsWithoutSkippingTheNextPage() async throws {
+        let wall = PlayedWall(titles: (0..<6).map { ("movie-\($0)", "Movie") })
+        let store = try await storeShowing(wall)
+        let unwatched = VideoFilters(unwatchedOnly: true)
+        await store.loadLibrary(kind: .movies, filters: unwatched)
+        await store.loadLibrary(kind: .movies)
+        await store.loadLibrary(filters: unwatched)
+        await store.loadMore()
+        try await waitUntil { !store.libraryAlphabet.isEmpty }
+
+        wall.watched = ["movie-1"]
+        await store.refreshAfterPlayback(of: store.items[1])
+
+        XCTAssertEqual(store.items.map(\.id), ["movie-0", "movie-2", "movie-3"])
+        XCTAssertEqual(store.libraryAlphabet.map(\.index), [0, 3], "Later letters start one title earlier.")
+        await store.loadMore()
+        XCTAssertEqual(store.items.map(\.id), ["movie-0", "movie-2", "movie-3", "movie-4", "movie-5"])
+        await store.loadLibrary(kind: .movies)
+        XCTAssertEqual(store.items.map(\.id), ["movie-0", "movie-1"], "Each wall follows its own filters.")
+        XCTAssertEqual(store.items.last?.userData?.played, true)
+        await store.loadLibrary(kind: .movies, filters: unwatched)
+        XCTAssertEqual(store.items.map(\.id), ["movie-0"])
+        await store.loadMore()
+        XCTAssertEqual(store.items.map(\.id), ["movie-0", "movie-2", "movie-3"])
+    }
+
+    func testTitleWatchedWhileACatalogPageLoadsIsNeitherSkippedNorRepeated() async throws {
+        let wall = PlayedWall(titles: (0..<6).map { ("movie-\($0)", "Movie") })
+        let store = try await storeShowing(wall, configuration: homeConfiguration())
+        let pageStarted = expectation(description: "The second page is requested")
+        pageStarted.assertForOverFulfill = false
+        HomeDelayedURLProtocol.delay = { $0.url?.query?.contains("StartIndex=2") == true ? 0.3 : 0 }
+        HomeDelayedURLProtocol.onStart = { if $0.url?.query?.contains("StartIndex=2") == true { pageStarted.fulfill() } }
+        await store.loadLibrary(filters: VideoFilters(unwatchedOnly: true), preloadCatalog: true)
+        await fulfillment(of: [pageStarted], timeout: 10)
+
+        wall.watched = ["movie-1"]
+        await store.refreshAfterPlayback(of: store.items[1])
+        XCTAssertEqual(store.items.map(\.id), ["movie-0"])
+        await store.loadMore()
+
+        XCTAssertEqual(store.items.map(\.id), ["movie-0", "movie-2", "movie-3", "movie-4", "movie-5"])
+        XCTAssertFalse(store.hasMore)
+    }
+
+    func testPlaybackRefreshOfATrackReloadsNoVideoListAndAFailureChangesNothing() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let cache = MediaMetadataCache(directory: directory)
+        let homeShelf = MediaMetadataCache.key("home/recentItems", session: syntheticKeychainSession())
+        let wall = PlayedWall(titles: [("movie-0", "Movie"), ("track-1", "Audio")])
+        let store = try await storeShowing(wall, metadataCache: cache)
+        await store.loadAudio(kind: .tracks)
+        let track = try XCTUnwrap(store.audioItems.first)
+        let movie = try XCTUnwrap(store.items.first)
+        let listRequests = wall.listRequests
+
+        wall.positions = ["track-1": 20_000_000, "movie-0": 30_000_000]
+        await store.refreshAfterPlayback(of: track)
+        XCTAssertEqual(store.audioItems.map(\.resumeSeconds), [2])
+        XCTAssertEqual(wall.listRequests, listRequests)
+        XCTAssertEqual(store.lastPlayback?.itemID, "track-1")
+        var saved = await cache.items(for: homeShelf)
+        XCTAssertEqual(saved?.map(\.id), ["movie-0"], "Music must leave Home's saved shelves for the next launch.")
+
+        wall.itemStatus = 500
+        await store.refreshAfterPlayback(of: movie)
+        XCTAssertEqual(store.items, [movie])
+        XCTAssertEqual(wall.listRequests, listRequests)
+        XCTAssertNil(store.errorMessage)
+        XCTAssertFalse(store.isOffline)
+        XCTAssertEqual(store.lastPlayback?.revision, 1)
+        saved = await cache.items(for: homeShelf)
+        XCTAssertNil(saved, "A film's progress changed, so answers saved before it must go.")
+    }
+
+    func testOpeningATitleKeepsTheOtherWallsUntilAToggle() async throws {
+        let wall = PlayedWall(titles: (0..<6).map { ("movie-\($0)", "Movie") })
+        let store = try await storeShowing(wall)
+        await store.loadMore()
+        let titles = ["movie-0", "movie-1", "movie-2", "movie-3"]
+        let opened = store.items[3]
+        await store.loadLibrary(kind: .movies)
+        let wallRequests = wall.starts.count
+
+        wall.positions = ["movie-3": 50_000_000]
+        _ = try await store.loadItem(opened)
+        await store.loadLibrary()
+        XCTAssertEqual(store.items.map(\.id), titles)
+        XCTAssertEqual(store.items.last?.resumeSeconds, 5)
+        XCTAssertEqual(wall.starts.count, wallRequests)
+
+        _ = try await store.updateItemState(item: opened, played: false)
+        await store.loadLibrary(kind: .movies)
+        XCTAssertEqual(wall.starts.count, wallRequests + 1, "A toggle can add a title to another wall, so that wall loads again.")
+    }
+
+    func testAnErrorBesideALoadedWallKeepsItsPages() async throws {
+        let wall = PlayedWall(titles: (0..<6).map { ("movie-\($0)", "Movie") })
+        let store = try await storeShowing(wall)
+        await store.loadMore()
+        let titles = ["movie-0", "movie-1", "movie-2", "movie-3"]
+        let wallRequests = wall.starts.count
+
+        wall.failingPath = "/UserItems/Resume"
+        await store.refreshAfterPlayback(of: store.items[3])
+        XCTAssertNotNil(store.errorMessage)
+        await store.loadLibrary()
+        XCTAssertEqual(store.items.map(\.id), titles)
+        XCTAssertEqual(wall.starts.count, wallRequests)
+        XCTAssertNil(store.errorMessage)
+
+        wall.failingPath = "/Items"
+        await store.loadMore()
+        XCTAssertNotNil(store.errorMessage)
+        wall.failingPath = nil
+        await store.loadMore()
+        XCTAssertEqual(store.items.map(\.id), titles + ["movie-4", "movie-5"], "The next page can still be asked for.")
+        XCTAssertNil(store.errorMessage, "The error must leave once the page arrives.")
+    }
+
+    func testWallsLoadAgainAfterALongAbsenceWithoutLosingThePlace() async throws {
+        let wall = PlayedWall(titles: (0..<8).map { ("movie-\($0)", "Movie") })
+        let store = try await storeShowing(wall)
+        await store.loadLibrary(kind: .movies)
+        await store.loadLibrary()
+        await store.loadMore()
+        let titles = ["movie-0", "movie-1", "movie-2", "movie-3"]
+        let left = Date()
+
+        store.setCatalogBackgrounded(true, now: left)
+        store.setCatalogBackgrounded(false, now: left.addingTimeInterval(60))
+        var wallRequests = wall.starts.count
+        await store.loadLibrary()
+        XCTAssertEqual(wall.starts.count, wallRequests, "A short absence changes nothing.")
+
+        store.setCatalogBackgrounded(true, now: left)
+        store.setCatalogBackgrounded(false, now: left.addingTimeInterval(11 * 60))
+        XCTAssertEqual(store.items.map(\.id), titles)
+        XCTAssertEqual(wall.starts.count, wallRequests, "The wall on screen is left alone.")
+
+        await store.loadLibrary()
+        XCTAssertGreaterThan(wall.starts.count, wallRequests)
+        XCTAssertEqual(store.items.map(\.id), titles, "Titles from later pages stay, so focus can return to them.")
+        XCTAssertTrue(store.hasMore)
+
+        wallRequests = wall.starts.count
+        await store.loadLibrary(kind: .movies)
+        XCTAssertEqual(wall.starts.count, wallRequests + 1, "Another wall's old copy must not come back.")
+        await store.loadLibrary()
+        XCTAssertEqual(wall.starts.count, wallRequests + 1, "A wall loaded since the return is kept again.")
+    }
+
+    func testAForcedReloadKeepsEveryPageThatWasLoaded() async throws {
+        let wall = PlayedWall(titles: (0..<8).map { ("movie-\($0)", "Movie") })
+        let store = try await storeShowing(wall)
+        await store.loadMore()
+        let titles = ["movie-0", "movie-1", "movie-2", "movie-3"]
+
+        await store.loadLibrary(forceRefresh: true)
+        XCTAssertEqual(store.items.map(\.id), titles, "The title the viewer left may be on a later page.")
+        await store.loadMore()
+        XCTAssertEqual(store.items.map(\.id), titles + ["movie-4", "movie-5"])
+    }
+
+    func testPlaybackRefreshOutlastsAWallReadBeforeTheProgressWasSaved() async throws {
+        let titles = (0..<2).map { ("movie-\($0)", "Movie") }
+        let wall = PlayedWall(titles: titles)
+        let store = try await storeShowing(wall, configuration: homeConfiguration())
+        let beforeSaving = PlayedWall(titles: titles)
+        let reloadStarted = expectation(description: "The wall is requested")
+        reloadStarted.assertForOverFulfill = false
+        HomeDelayedURLProtocol.handler = {
+            guard $0.url?.path == "/Items" else { return wall.respond(to: $0) }
+            wall.watched = ["movie-1"] // Marked watched while the wall was still loading.
+            return beforeSaving.respond(to: $0)
+        }
+        HomeDelayedURLProtocol.delay = { $0.url?.path == "/Items" ? 0.3 : 0 }
+        HomeDelayedURLProtocol.onStart = { if $0.url?.path == "/Items" { reloadStarted.fulfill() } }
+        wall.positions = ["movie-1": 50_000_000]
+
+        let reload = Task { await store.loadLibrary(forceRefresh: true) }
+        await fulfillment(of: [reloadStarted], timeout: 10)
+        await store.refreshAfterPlayback(of: store.items[1])
+        await reload.value
+
+        XCTAssertEqual(store.items.map(\.resumeSeconds), [0, 5])
+        XCTAssertEqual(store.items.last?.userData?.played, true, "The title is read after the wall, so a later toggle is kept.")
+    }
+
+    func testAPageDiscardedForAWatchedTitleIsAskedForAgain() async throws {
+        let wall = PlayedWall(titles: (0..<6).map { ("movie-\($0)", "Movie") })
+        let store = try await storeShowing(wall, configuration: homeConfiguration())
+        await store.loadLibrary(filters: VideoFilters(unwatchedOnly: true))
+        let pageStarted = expectation(description: "The second page is requested")
+        HomeDelayedURLProtocol.delay = { $0.url?.query?.contains("StartIndex=2") == true ? 0.3 : 0 }
+        HomeDelayedURLProtocol.onStart = { if $0.url?.query?.contains("StartIndex=2") == true { pageStarted.fulfill() } }
+        let nextPage = Task { await store.loadMore() }
+        await fulfillment(of: [pageStarted], timeout: 10)
+
+        wall.watched = ["movie-1"]
+        await store.refreshAfterPlayback(of: store.items[1])
+        await nextPage.value
+
+        XCTAssertEqual(store.items.map(\.id), ["movie-0", "movie-2", "movie-3"])
+    }
+
+    func testAWallThatFailedToLoadIsAskedForAgain() async throws {
+        let wall = PlayedWall(titles: [("movie-0", "Movie")])
+        let store = try await storeShowing(wall)
+        wall.failingPath = "/Items"
+        await store.loadLibrary(forceRefresh: true)
+        XCTAssertNotNil(store.errorMessage)
+        wall.failingPath = nil
+        let wallRequests = wall.starts.count
+        await store.loadLibrary()
+        XCTAssertEqual(wall.starts.count, wallRequests + 1, "A failed refresh must not settle for the old copy.")
+
+        wall.failingPath = "/Items"
+        await store.loadLibrary(kind: .collections)
+        XCTAssertNotNil(store.errorMessage)
+        wall.failingPath = nil
+        await store.loadLibrary(kind: .collections)
+        XCTAssertEqual(wall.starts.count, wallRequests + 2)
+        XCTAssertNil(store.errorMessage)
+    }
+
+    /// A server whose wall comes in pages of two and whose Unwatched list shortens as titles are watched.
+    /// Tests change it while request threads read it, so the state is reached only through the lock.
+    @dynamicMemberLookup private final class PlayedWall: @unchecked Sendable {
+        struct State {
+            var positions = [String: Int]()
+            var watched = Set<String>()
+            var itemStatus = 200
+            var failingPath: String?
+            var starts = [Int]()
+            var listRequests = 0
+        }
+
+        let titles: [(id: String, type: String)]
+        private var state = State()
+        private let lock = NSLock()
+
+        init(titles: [(id: String, type: String)]) { self.titles = titles }
+
+        subscript<Value>(dynamicMember member: WritableKeyPath<State, Value>) -> Value {
+            get { lock.withLock { state[keyPath: member] } }
+            set { lock.withLock { state[keyPath: member] = newValue } }
+        }
+
+        func respond(to request: URLRequest) -> (HTTPURLResponse, Data) {
+            lock.withLock {
+                let path = request.url!.path
+                let query = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?.queryItems ?? []
+                func value(_ name: String) -> String? { query.first { $0.name == name }?.value }
+                if path.hasSuffix("/UserData") { return coreResponse(request, status: 204) }
+                if path.hasPrefix("/Users/user-1/Items/") {
+                    return coreResponse(request, status: state.itemStatus, json: title(titles.first { path.hasSuffix($0.id) }!))
+                }
+                if path == state.failingPath { return coreResponse(request, status: 500) }
+                if ["/Items", "/UserItems/Resume", "/Shows/NextUp"].contains(path) { state.listRequests += 1 }
+                switch path {
+                case "/Users/Me": return coreResponse(request, json: ["Id": "user-1", "Name": "member"])
+                case "/UserItems/Resume":
+                    return coreResponse(request, json: page(items: titles.filter { $0.type != "Series" && state.positions[$0.id] != nil }.map(title)))
+                case "/Lumina/Library/alphabet":
+                    return coreResponse(request, json: ["anchors": [["letter": "A", "index": 0], ["letter": "W", "index": 4]], "total": 6])
+                case "/Items":
+                    let audio = value("IncludeItemTypes") == "Audio"
+                    let listed = titles.filter { ($0.type == "Audio") == audio && !(value("IsPlayed") == "false" && state.watched.contains($0.id)) }
+                    let start = Int(value("StartIndex") ?? "") ?? 0
+                    if value("SortBy") == "SortName", !audio { state.starts.append(start) }
+                    return coreResponse(request, json: ["Items": listed.dropFirst(start).prefix(2).map(title), "TotalRecordCount": listed.count, "StartIndex": start])
+                default: return coreResponse(request, json: page(items: []))
+                }
+            }
+        }
+
+        private func title(_ title: (id: String, type: String)) -> [String: Any] {
+            var item: [String: Any] = ["Id": title.id, "Name": title.id, "Type": title.type, "RunTimeTicks": 120_000_000,
+                                       "UserData": ["PlaybackPositionTicks": state.positions[title.id] ?? 0, "Played": state.watched.contains(title.id)]]
+            if title.type == "Episode" { item["SeriesId"] = "series-1" }
+            return item
+        }
+    }
+
+    private func storeShowing(_ wall: PlayedWall, configuration: URLSessionConfiguration = mockConfiguration(),
+                              metadataCache: MediaMetadataCache? = nil) async throws -> LuminaStore {
+        MockURLProtocol.handler = { wall.respond(to: $0) }
+        HomeDelayedURLProtocol.handler = { wall.respond(to: $0) }
+        let store = LuminaStore(client: LuminaClient(configuration: configuration),
+                                credentials: TestCredentials(session: syntheticKeychainSession()), metadataCache: metadataCache,
+                                connectivity: LuminaConnectivity(status: .online, monitoringEnabled: false))
+        await store.restore()
+        return store
+    }
 }

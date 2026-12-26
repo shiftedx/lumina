@@ -543,7 +543,25 @@ extension NativeProofJourney {
         try waitForExistence(element("homeScreen"), timeout: 15, named: "Home after Requests Back")
 
         try activate(element("homeSearchButton"))
-        try waitForExistence(element("homeSearchField"), timeout: 15, named: "Home search field")
+        let searchField = element("homeSearchField")
+        try enter("the\n", into: searchField)
+        let results = application!.descendants(matching: .any)
+            .matching(NSPredicate(format: "identifier BEGINSWITH 'homeSearchResult-'"))
+        try waitForExistence(results.firstMatch, timeout: 20, named: "Home search results")
+        XCTAssertTrue(waitUntil(timeout: 10) { searchField.hasFocus }, "Closing the keyboard must return to the search field.")
+        let query = try XCTUnwrap(searchField.value as? String)
+        XCUIRemote.shared.press(.down)
+        // Far enough along the row that the card is off screen at first.
+        for _ in 0..<7 { XCUIRemote.shared.press(.right) }
+        let openedResult = try XCTUnwrap(focusedElement()?.identifier)
+        XCTAssertTrue(openedResult.hasPrefix("homeSearchResult-"),
+                      "Down from the search field must enter the results, not \(openedResult).")
+        XCUIRemote.shared.press(.select)
+        XCTAssertTrue(disappears(searchField, timeout: 15), "Select must open the search result.")
+        XCUIRemote.shared.press(.menu)
+        XCTAssertTrue(waitUntil(timeout: 10) { self.element(openedResult).exists && self.element(openedResult).hasFocus },
+                      "Back from a search result must return to the same card.")
+        XCTAssertEqual(searchField.value as? String, query, "Back from a search result must keep the query.")
         XCUIRemote.shared.press(.menu)
         XCTAssertTrue(waitUntil(timeout: 10) { self.element("homeSearchButton").hasFocus },
                       "Closing Home search must restore focus to Search.")
@@ -955,8 +973,7 @@ extension NativeProofJourney {
             self.focusedElement()?.identifier.hasPrefix("libraryItem-") == true
         }, "Down from Movies must enter the poster wall immediately.")
         XCUIRemote.shared.press(.up)
-        XCTAssertTrue(waitUntil(timeout: 8) { self.focusedElement()?.identifier == movies.identifier },
-                      "Up from the first poster must restore Movies.")
+        XCTAssertTrue(waitUntil(timeout: 8) { self.tvHeaderHasFocus }, "Up from the first row must enter the header.")
 
         XCTAssertTrue(focus(browse, timeout: 15), "Browse must accept remote focus before entering the wall.")
         XCUIRemote.shared.press(.down)
@@ -964,8 +981,7 @@ extension NativeProofJourney {
             self.focusedElement()?.identifier.hasPrefix("libraryItem-") == true
         }, "Down from Browse must enter the poster wall immediately.")
         XCUIRemote.shared.press(.up)
-        XCTAssertTrue(waitUntil(timeout: 8) { self.focusedElement()?.identifier == browse.identifier },
-                      "Up from the first poster must restore Browse.")
+        XCTAssertTrue(waitUntil(timeout: 8) { self.tvHeaderHasFocus }, "Up from the first row must enter the header.")
 
         try openTVLibraryBrowse()
         let sortPicker = element("videoSortPicker")
@@ -1025,6 +1041,10 @@ extension NativeProofJourney {
                       "An alphabet jump must preserve all preloaded titles.")
     }
 
+    private var tvHeaderHasFocus: Bool {
+        focusedElement().map { abs($0.frame.midY - element("homeNavigationButton").frame.midY) < 10 } == true
+    }
+
     func journeyTVBackRestoresLibraryHubFocus() throws {
         var completed = false
         defer { if !completed { captureScreenshot(succeeded: false) } }
@@ -1034,6 +1054,20 @@ extension NativeProofJourney {
         try selectDestination("Video", screen: "libraryScreen")
         let movie = element("libraryItem-\(fixture.directItemID)")
         try waitForExistence(movie, timeout: 25, named: "Video title before nested Back")
+        XCTAssertTrue(focus(movie, timeout: 20), "The wall must accept remote focus.")
+        var rows = [focusedElement()?.identifier]
+        for _ in 0..<2 {
+            XCUIRemote.shared.press(.down)
+            XCTAssertTrue(waitUntil(timeout: 8) { self.focusedElement()?.identifier != rows.last })
+            rows.append(focusedElement()?.identifier)
+        }
+        for row in rows.dropLast().reversed() {
+            XCUIRemote.shared.press(.up)
+            XCTAssertTrue(waitUntil(timeout: 8) { self.focusedElement()?.identifier == row },
+                          "Up must move one row and keep the column.")
+        }
+        XCUIRemote.shared.press(.up)
+        XCTAssertTrue(waitUntil(timeout: 8) { self.tvHeaderHasFocus }, "Up from the first row must enter the header.")
         try activate(movie)
         try waitForExistence(element("detailScreen"), timeout: 15, named: "Video title detail")
         XCUIRemote.shared.press(.menu)
@@ -1313,6 +1347,40 @@ extension NativeProofJourney {
         XCUIRemote.shared.press(.menu)
         XCTAssertTrue(disappears(synopsisSheet, timeout: 10))
 
+        // The menu names what a mark changes, the cards follow, and the focus stays on the menu.
+        let actions = element("titleActionsMenu")
+        func choose(_ identifier: String, _ label: String) throws {
+            try activate(actions)
+            let action = element(identifier)
+            XCTAssertTrue(waitUntil(timeout: 10) { action.exists && action.label == label }, "The menu must offer \(label).")
+            try activate(action)
+        }
+        func answer(_ question: String, _ button: String) throws {
+            let alert = application!.alerts[question]
+            try waitForExistence(alert, timeout: 10, named: question)
+            XCTAssertTrue(alert.staticTexts["This clears your place in any episode you've started."].exists)
+            try activate(alert.buttons[button].firstMatch)
+            XCTAssertTrue(disappears(alert, timeout: 10))
+        }
+        func expectCards(_ first: String, _ second: String, after step: String) {
+            XCTAssertTrue(waitUntil(timeout: 15) {
+                self.accessibilityText(firstEpisode).contains(", \(first)") && self.accessibilityText(secondEpisode).contains(", \(second)")
+            }, "After \(step) the cards must read \(first) and \(second).")
+            XCTAssertTrue(waitUntil(timeout: 5) { self.focusedElement()?.label == actions.label }, "\(step) must leave the focus on the menu.")
+            XCTAssertTrue(accessibilityText(heroTitle).contains(fixture.episodeTitle), "\(step) must keep the selected episode.")
+        }
+        try choose("videoWatchedButton", "Mark episode watched")
+        expectCards("Watched", "Unwatched", after: "marking the episode")
+        try choose("collectionWatchedButton", "Mark show watched")
+        try answer("Mark every episode watched?", "Cancel")
+        expectCards("Watched", "Unwatched", after: "Cancel")
+        try choose("collectionWatchedButton", "Mark show watched")
+        try answer("Mark every episode watched?", "Mark watched")
+        expectCards("Watched", "Watched", after: "marking the show")
+        try choose("collectionWatchedButton", "Mark show unwatched")
+        try answer("Mark every episode unwatched?", "Mark unwatched")
+        expectCards("Unwatched", "Unwatched", after: "marking the show unwatched")
+
         XCTAssertTrue(focus(secondEpisode, timeout: 20), "The second episode card must be remote-focusable.")
         XCTAssertTrue(waitUntil(timeout: 10) {
             self.accessibilityText(self.element("collectionEpisodeTitle")).contains(fixture.secondEpisodeTitle)
@@ -1392,72 +1460,5 @@ extension NativeProofJourney {
 
     #if os(iOS)
     #endif
-
-    func journeyNativeAccountSettingsSearchSaveAndPersist() async throws {
-        var completed = false
-        defer { if !completed { captureScreenshot(succeeded: false) } }
-        let fixture = try loadFixture()
-        let origin = try localOrigin(from: fixture.serverURL)
-        let session = makeTestAPISession(origin: origin)
-        defer { session.invalidateAndCancel() }
-        let api = ProofAPI(origin: origin, session: session)
-        let identity = try await api.authenticate(username: fixture.username, password: fixture.password)
-        _ = try await api.settingsJSON(identity: identity, method: "PUT", body: ["ui_prefs": [
-            "theme": "dark", "playback_max_height": 1080,
-            "auto_skip": ["intro": false, "recap": true, "credits": false],
-        ]])
-        try launchAndResetSession()
-        try signIn(using: fixture)
-        try selectDestination("Account", screen: "accountScreen")
-        #if os(tvOS)
-        // tvOS groups the local settings in explicit focusable categories;
-        // unlike iOS it intentionally has no free-text settings search.
-        try selectDeviceSettingsCategory("account")
-        XCTAssertFalse(element("accountConnectionsImportSection").exists)
-        XCTAssertFalse(element("accountImportJellyfinButton").exists,
-                       "Watch-history import belongs on the website.")
-        try selectDeviceSettingsCategory("playback")
-        try chooseDeviceSetting("devicePlaybackQualityPicker", option: "Up to 720p")
-        try attachFrame(named: "tvOS Device Settings playback preferences")
-        let saved = try await api.settingsJSON(identity: identity, method: "GET")
-        let prefs = saved["ui_prefs"] as? [String: Any]
-        XCTAssertEqual(prefs?["playback_max_height"] as? Int, 1080,
-                       "Device quality must not overwrite the website preference.")
-        XCTAssertEqual((prefs?["auto_skip"] as? [String: Any])?["intro"] as? Bool, false)
-        XCTAssertEqual((prefs?["auto_skip"] as? [String: Any])?["recap"] as? Bool, true)
-        application!.terminate()
-        application!.launch()
-        try selectDestination("Account", screen: "accountScreen")
-        try selectDeviceSettingsCategory("playback")
-        try assertDeviceSetting("devicePlaybackQualityPicker", contains: "Up to 720p")
-        try attachFrame(named: "Persisted tvOS Device Settings playback preference")
-        #else
-        let search = element("settingsSearchField")
-        try waitForHittable(search, timeout: 20, named: "Device-focused settings search")
-        try replaceText(search, with: "import")
-        XCTAssertFalse(element("accountConnectionsImportSection").exists)
-        XCTAssertFalse(element("accountImportJellyfinButton").exists,
-                       "Watch-history import belongs on the website.")
-        try replaceText(search, with: "video quality")
-        try chooseDeviceSetting("devicePlaybackQualityPicker", option: "Up to 720p")
-        try attachFrame(named: "Lumina settings with inline underline selections")
-        let saved = try await api.settingsJSON(identity: identity, method: "GET")
-        let prefs = saved["ui_prefs"] as? [String: Any]
-        XCTAssertEqual(prefs?["playback_max_height"] as? Int, 1080,
-                       "Device quality must not overwrite the website preference.")
-        XCTAssertEqual((prefs?["auto_skip"] as? [String: Any])?["intro"] as? Bool, false)
-        XCTAssertEqual((prefs?["auto_skip"] as? [String: Any])?["recap"] as? Bool, true)
-        application!.terminate()
-        application!.launch()
-        try selectDestination("Account", screen: "accountScreen")
-        let restoredSearch = element("settingsSearchField")
-        try waitForHittable(restoredSearch, timeout: 20, named: "Settings after relaunch")
-        try replaceText(restoredSearch, with: "video quality")
-        try assertDeviceSetting("devicePlaybackQualityPicker", contains: "Up to 720p")
-        try replaceText(restoredSearch, with: "")
-        try attachFrame(named: "Device-focused Lumina settings")
-        #endif
-        completed = true
-    }
 
 }

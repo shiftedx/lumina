@@ -157,8 +157,7 @@ extension PlaybackModel {
             return
         }
         guard !closed, !Task.isCancelled else {
-            try? await store.reportPlayback(event: .stop, request: newRequest,
-                                            positionSeconds: newRequest.startPositionSeconds, isPaused: true)
+            try? await store.reportPlayback(ownerID: playbackOwnerID, event: .stop, request: newRequest, positionSeconds: nil, isPaused: true)
             return
         }
         request = newRequest
@@ -219,7 +218,7 @@ extension PlaybackModel {
         guard !closed, !Task.isCancelled else { return }
         updatePosition()
         hasFinished = false
-        enqueue(.start, paused: !autoplayWhenReady)
+        enqueue(.start, paused: !autoplayWhenReady, position: elapsedSeconds)
         if autoplayWhenReady { playNativePlayer() }
     }
 
@@ -571,11 +570,15 @@ extension PlaybackModel {
 
     func enqueue(_ event: PlaybackEvent, paused: Bool,
                          for requestOverride: PlaybackRequest? = nil, position: Double? = nil) {
+        guard playbackOwnerID == store.playbackOwnerID else { return }
         traceContinuity("report-enqueue=\(event)")
-        recordPlaybackDiagnostic(.reportQueued, requestedPosition: position ?? elapsedSeconds,
-                                 nativeReason: diagnosticReportCode(event), includeNegotiation: event == .start)
         let reportedRequest = requestOverride ?? request
-        let reportedPosition = position ?? elapsedSeconds
+        // Only the title on screen has the player's position, and a video has none until it is ready.
+        // Sending one anyway would overwrite the saved place.
+        let isReady = request.item.isAudio || (didSeek && !isReplaying)
+        let reportedPosition = position ?? (requestOverride == nil && isReady ? elapsedSeconds : nil)
+        recordPlaybackDiagnostic(.reportQueued, requestedPosition: reportedPosition,
+                                 nativeReason: diagnosticReportCode(event), includeNegotiation: event == .start)
         if requestOverride == nil { lastReport = elapsedSeconds }
         // Keep one pending progress snapshot. Stop follows the in-flight request,
         // so an old progress response cannot overwrite the final saved position.
@@ -593,21 +596,33 @@ extension PlaybackModel {
         pendingReports.append((event, reportedRequest, reportedPosition, paused))
         guard reportQueue == nil else { return }
         reportQueue = Task { [self] in
-            while !pendingReports.isEmpty {
+            var isRetryingStop = false
+            defer { pendingReports.removeAll(); reportQueue = nil }
+            while !pendingReports.isEmpty, playbackOwnerID == store.playbackOwnerID {
                 let report = pendingReports.removeFirst()
                 do {
                     traceContinuity("report-send=\(report.event)")
-                    try await store.reportPlayback(event: report.event, request: report.request,
+                    try await store.reportPlayback(ownerID: playbackOwnerID, event: report.event, request: report.request,
                                                    positionSeconds: report.seconds, isPaused: report.paused)
+                    guard playbackOwnerID == store.playbackOwnerID else { return }
                     recordPlaybackDiagnostic(.reportAcknowledged, requestedPosition: report.seconds, nativeReason: diagnosticReportCode(report.event))
                     syncError = nil
-                    if case .stop = report.event { await store.refresh() }
+                    isRetryingStop = false
+                    // A stop without a position ends a stream that never played, so there is nothing new to show.
+                    if case .stop = report.event, report.seconds != nil {
+                        await store.refreshAfterPlayback(of: report.request.item)
+                    }
                 } catch {
+                    guard playbackOwnerID == store.playbackOwnerID else { return }
                     recordPlaybackDiagnostic(.reportFailed, requestedPosition: report.seconds, nativeReason: diagnosticReportCode(report.event))
                     syncError = report.request.item.isAudio ? "Listening progress could not sync. Check the server connection." : "Watch progress could not sync. Check the server connection."
+                    // Reports carry no timestamp. Resend a final position once, next, and only when no newer position is queued for the same title.
+                    isRetryingStop = report.event == .stop && !isRetryingStop
+                        && !(error is LuminaStore.SupersededPlaybackStop)
+                        && !pendingReports.contains { $0.seconds != nil && $0.request.item.id == report.request.item.id }
+                    if isRetryingStop { pendingReports.insert(report, at: 0) }
                 }
             }
-            reportQueue = nil
         }
     }
 

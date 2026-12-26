@@ -195,7 +195,11 @@ private struct NativeResumeChoiceView: View {
                         Text("Start Over")
                     }.frame(maxWidth: .infinity)
                 }
+                #if os(tvOS)
+                .buttonStyle(LuminaQuietActionStyle())
+                #else
                 .buttonStyle(LuminaQuietActionStyle(selected: true))
+                #endif
                 .focused($focusedAction, equals: .startOver)
                 .disabled(restarting)
                 Button("Cancel", role: .cancel, action: onCancel)

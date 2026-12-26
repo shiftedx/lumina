@@ -51,12 +51,13 @@ enum TVLibraryHeaderFocus: Hashable {
 struct TVLibraryView: View {
     let store: LuminaStore
     let isAtNavigationRoot: Bool
+    /// A player or the resume choice is on screen.
+    let isCovered: Bool
+    let pageFocusRequest: Int
     let onOpen: (MediaItem) -> Void
     let onPlayback: (PlaybackRequest) -> Void
-    let onSignOut: () -> Void
     @State private var destination: TVDestination = .home
     @State private var history: [(destination: TVDestination, category: TVLibraryCategory)] = []
-    @State private var homeSearchPresented = false
     @State private var requestsUnavailable = false
     @State private var homeLayout = LuminaHomeLayout()
     @State private var homeFeed = LuminaHomeFeed()
@@ -94,6 +95,8 @@ struct TVLibraryView: View {
                                 onOpen: onOpen,
                                 onPlayback: onPlayback,
                                 focusRequest: contentFocusRequest,
+                                isCovered: isCovered || !isAtNavigationRoot || deviceSettingsPresented,
+                                pageFocusRequest: pageFocusRequest,
                                 onRequestHeaderFocus: { focusActiveHeader() },
                                 header: { navigationHeader(topInset: max(geometry.safeAreaInsets.top, geometry.frame(in: .global).minY)) }
                             )
@@ -102,6 +105,7 @@ struct TVLibraryView: View {
                         }
                     case .library:
                         libraryContent
+                            .modifier(TVPageFocus(request: pageFocusRequest))
                     case .requests:
                         if store.requestsAvailable, homeSessionScope == TVHomeSessionScope(store.session) {
                             TVRequestsView(
@@ -112,6 +116,7 @@ struct TVLibraryView: View {
                                 onPlayback: onPlayback,
                                 onOpenVault: { id in try await store.libraryItem(id: id) }
                             )
+                            .modifier(TVPageFocus(request: pageFocusRequest))
                         }
                     }
                 }
@@ -134,22 +139,16 @@ struct TVLibraryView: View {
                         onClose: closeLibraryBrowse
                     )
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .modifier(TVPageFocus(request: pageFocusRequest))
                 }
             }
         }
         .background(LuminaTheme.theater.ignoresSafeArea())
-        .sheet(isPresented: $homeSearchPresented, onDismiss: { searchFocused = true }) {
-            TVHomeSearchView(store: store) { item in
-                homeSearchPresented = false
-                onOpen(item)
-            }
-        }
         .fullScreenCover(isPresented: $deviceSettingsPresented) {
             DeviceSettingsView(
                 store: store,
                 onSignOut: {
                     deviceSettingsPresented = false
-                    onSignOut()
                     Task { await store.signOut() }
                 },
                 onClose: {
@@ -279,8 +278,7 @@ struct TVLibraryView: View {
         destination = next
         if next == .library {
             openLibrary(defaultLibrary)
-            // Selecting the global Library icon should retain focus on that icon;
-            // moving into the poster wall will subsequently restore this control.
+            // Selecting the global Library icon should retain focus on that icon.
             lastLibraryHeaderFocus = .destination(.library)
         }
         focusActiveHeader()
@@ -385,11 +383,11 @@ struct TVLibraryView: View {
                 TVStreamingView(store: store, onOpen: onOpen, savedOnly: !store.streamingAvailable)
             case .music:
                 TVAudioView(store: store, onOpen: onOpen, browse: $audioBrowse,
-                            restoreFocusRequest: libraryFocusRequest, isAtNavigationRoot: isAtNavigationRoot)
+                            restoreFocusRequest: libraryFocusRequest)
             case .movies, .tv, .anime:
                 TVVideoView(store: store, onOpen: onOpen, browse: browseState(for: libraryCategory),
                             focusRequest: contentFocusRequest, restoreFocusRequest: libraryFocusRequest,
-                            onRequestHeaderFocus: restoreLastLibraryHeaderFocus)
+                            isAtNavigationRoot: isAtNavigationRoot)
                     .id(libraryCategory)
             }
         }
@@ -400,25 +398,12 @@ struct TVLibraryView: View {
             Button { selectDestination(.home) } label: {
                 LuminaBrandMark()
                     .frame(width: 42, height: 26)
-                    .overlay {
-                        if focusedDestination == .home {
-                            RoundedRectangle(cornerRadius: 7)
-                                .strokeBorder(LuminaTheme.ink, lineWidth: 2)
-                                .padding(-7)
-                                .allowsHitTesting(false)
-                        }
-                    }
-                    .frame(width: 64, height: 64, alignment: .leading)
-                    .overlay(alignment: .bottomLeading) {
-                        if destination == .home {
-                            Rectangle().fill(LuminaTheme.brand)
-                                .frame(width: 42, height: 2)
-                                .allowsHitTesting(false)
-                        }
-                    }
-                    .contentShape(.rect)
+                    // The gold mark is too faint on the white fill.
+                    .colorMultiply(focusedDestination == .home ? LuminaTheme.theater : .white)
             }
-            .buttonStyle(TVNavigationButtonStyle(showsReducedMotionOutline: false))
+            .buttonStyle(LuminaUnderlineTabStyle(selected: destination == .home))
+            // Keeps the mark itself on the page's left edge.
+            .padding(.leading, -11)
             .focusEffectDisabled()
             .focused($focusedDestination, equals: .home)
             .accessibilityLabel("Home")
@@ -433,16 +418,15 @@ struct TVLibraryView: View {
             }
 
             Spacer()
-            HStack(spacing: 10) {
+            HStack(spacing: 28) {
                 destinationIcon(.library, glyph: .library, identifier: "libraryNavigationButton")
                 if store.requestsAvailable {
                     destinationIcon(.requests, glyph: .requests, identifier: "requestsButton")
                 }
-                Button { homeSearchPresented = true } label: {
+                NavigationLink(value: TVHomeSearchPage()) {
                     Label("Search", glyph: .search, size: 28).labelStyle(.iconOnly)
-                        .frame(width: 64, height: 64)
                 }
-                .buttonStyle(TVNavigationButtonStyle())
+                .buttonStyle(LuminaUnderlineTabStyle())
                 .focusEffectDisabled()
                 .focused($searchFocused)
                 .accessibilityIdentifier("homeSearchButton")
@@ -450,10 +434,8 @@ struct TVLibraryView: View {
                 Button { deviceSettingsPresented = true } label: {
                     LuminaIcon(glyph: .userSettings,
                                variant: deviceSettingsPresented ? .solid : .outline, size: 28)
-                        .foregroundStyle(deviceSettingsPresented ? LuminaTheme.accentInk : accountFocused ? LuminaTheme.ink : LuminaTheme.muted)
-                        .frame(width: 64, height: 64)
                 }
-                .buttonStyle(TVNavigationButtonStyle())
+                .buttonStyle(LuminaUnderlineTabStyle(selected: deviceSettingsPresented))
                 .focusEffectDisabled()
                 .focused($accountFocused)
                 .accessibilityLabel("Account")
@@ -469,7 +451,7 @@ struct TVLibraryView: View {
         let available = TVLibraryCategory.available(in: store)
         let categories = available.isEmpty ? [libraryCategory] : available
 
-        return HStack(spacing: 16) {
+        return HStack(spacing: 28) {
             ForEach(categories, id: \.self) { category in
                 Button {
                     openLibrary(category)
@@ -494,7 +476,7 @@ struct TVLibraryView: View {
                         if let libraryBrowseSummary {
                             Text("· \(libraryBrowseSummary)")
                                 .font(TVTypography.metadata)
-                                .foregroundStyle(LuminaTheme.muted)
+                                .opacity(0.75)
                                 .lineLimit(1)
                         }
                     }
@@ -519,8 +501,6 @@ struct TVLibraryView: View {
         return Button { selectDestination(target) } label: {
             Label(target.title, glyph: glyph, variant: isSelected ? .solid : .outline, size: 28)
                 .labelStyle(.iconOnly)
-                .frame(width: 64, height: 64)
-                .contentShape(.rect)
         }
         .buttonStyle(LuminaUnderlineTabStyle(selected: isSelected))
         .focusEffectDisabled()
@@ -528,24 +508,5 @@ struct TVLibraryView: View {
         .accessibilityValue(isSelected ? "Selected" : "")
         .accessibilityAddTraits(isSelected ? .isSelected : [])
         .accessibilityIdentifier(identifier)
-    }
-}
-
-/// Keep remote focus legible without placing a system capsule over the artwork.
-private struct TVNavigationButtonStyle: ButtonStyle {
-    var showsReducedMotionOutline = true
-    @Environment(\.isFocused) private var isFocused
-    @Environment(\.luminaReduceMotion) private var reduceMotion
-
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .opacity(configuration.isPressed ? 0.7 : 1)
-            .scaleEffect(isFocused && !reduceMotion ? 1.04 : 1)
-            .overlay {
-                if showsReducedMotionOutline && reduceMotion && isFocused {
-                    RoundedRectangle(cornerRadius: 8)
-                        .strokeBorder(LuminaTheme.ink, lineWidth: 2)
-                }
-            }
     }
 }

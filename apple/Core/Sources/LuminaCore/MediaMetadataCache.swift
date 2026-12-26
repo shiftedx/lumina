@@ -11,9 +11,16 @@ final class MediaMetadataCache {
         let items: [MediaItem]
     }
 
+    /// Make the key before asking the server: `store` drops an answer asked for before the last change.
+    struct Key {
+        let url: URL
+        let asked: ContinuousClock.Instant
+    }
+
     private let disk: ArtworkDiskCache
     private let memory = NSCache<NSURL, NSData>()
     private var generation: Int
+    private var clearedAt: ContinuousClock.Instant?
     private let now: @Sendable () -> Date
     private static let recordLimit = 1024 * 1024
 
@@ -28,15 +35,16 @@ final class MediaMetadataCache {
         self.now = now
     }
 
-    static func key(_ resource: String, session: LuminaSession) -> URL {
+    static func key(_ resource: String, session: LuminaSession, asked: ContinuousClock.Instant = .now) -> Key {
         let scope = [session.serverURL.absoluteString, session.userID, session.accessToken, resource]
         let digest = SHA256.hash(data: Data(scope.joined(separator: "\u{0}").utf8))
             .map { String(format: "%02x", $0) }.joined()
-        return URL(string: "https://metadata.invalid/\(digest)")!
+        return Key(url: URL(string: "https://metadata.invalid/\(digest)")!, asked: asked)
     }
 
-    func items(for key: URL) async -> [MediaItem]? {
+    func items(for key: Key) async -> [MediaItem]? {
         let owner = generation
+        let key = key.url
         let resident = memory.object(forKey: key as NSURL).map { $0 as Data }
         let data: Data?
         if let resident { data = resident }
@@ -51,9 +59,11 @@ final class MediaMetadataCache {
         return snapshot.items
     }
 
-    func store(_ items: [MediaItem], for key: URL, lifetime: TimeInterval = 120) async {
+    func store(_ items: [MediaItem], for key: Key, lifetime: TimeInterval = 120) async {
+        if let clearedAt, key.asked <= clearedAt { return }
         guard items.count <= 2_000 else { return }
         let owner = generation
+        let key = key.url
         let snapshot = Snapshot(version: 1, expires: now().addingTimeInterval(lifetime), items: items)
         let data = await Task.detached(priority: .utility) { try? JSONEncoder().encode(snapshot) }.value
         guard owner == generation, let data, data.count <= Self.recordLimit else { return }
@@ -61,7 +71,9 @@ final class MediaMetadataCache {
         await disk.store(data, for: key, generation: owner)
     }
 
-    func clear() {
+    /// A change is a mark, a playback or another session. A Home reload is not: answers already asked for stay good.
+    func clear(afterChange: Bool = true) {
+        if afterChange { clearedAt = .now }
         memory.removeAllObjects()
         generation = disk.invalidate()
         disk.scheduleRemoval()

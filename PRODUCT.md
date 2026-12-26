@@ -36,7 +36,7 @@ The established interface uses a gold horizon mark, a serif wordmark and media h
 
 ## Accessibility & Inclusion
 
-Preserve keyboard navigation, screen-reader semantics, visible focus, reduced motion, forced colors, phone touch targets, and television remote navigation. The repository checks WCAG A and AA rules and 44-pixel touch / 48-pixel television targets; these checks are regression evidence, not a conformance claim. Manual visual and cognitive review is also required.
+Preserve keyboard navigation, screen-reader semantics, visible focus, reduced motion, forced colors, phone touch targets, and the Apple TV app's remote navigation. The repository checks WCAG A and AA rules and 44-pixel touch targets; these checks are regression evidence, not a conformance claim. Manual visual and cognitive review is also required.
 
 ## Context Sources
 

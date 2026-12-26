@@ -88,7 +88,7 @@ struct HomeLibraryView<Header: View>: View {
                     InlineErrorView(message: error) { Task { await reloadHome() } }
                 }
                 if let message = store.errorMessage {
-                    InlineErrorView(message: message) { Task { await reloadHome() } }
+                    InlineErrorView(message: message) { Task { await reloadHome(refreshingLegacyRecent: true) } }
                 }
             }
             .padding(.horizontal, 20)
@@ -281,6 +281,8 @@ struct HomeLibraryView<Header: View>: View {
     }
 
     private func reloadHome(refreshingLegacyRecent: Bool = false) async {
+        // The loads below only add a message, so an old one would outlive the reload that worked.
+        store.clearError()
         // Match the established bootstrap behavior: a persisted recent shelf
         // admits layout, rich rows, and navigation without a second legacy Home
         // load. A truly empty first visit still starts all shelves in parallel.
@@ -300,12 +302,7 @@ struct HomeLibraryView<Header: View>: View {
             _ = await (layout, rows, navigation)
         }
         guard !Task.isCancelled else { return }
-        let missing = await store.reconcileRichHomeRows(
-            feed.rows,
-            completedShelfIDs: feed.completedShelfIDs,
-            loadSucceeded: feed.lastLoadSucceeded,
-            expectedCompatibilityShelves: richCompatibility
-        )
+        let missing = await store.reconcileRichHomeRows(from: feed, expectedCompatibilityShelves: richCompatibility)
         let fallback = missing.union(legacyRecent)
         if !coldCompatibility, !fallback.isEmpty {
             await store.loadHomeFallback(for: fallback)

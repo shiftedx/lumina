@@ -37,7 +37,7 @@ def proof_server_environment(test_class: str) -> dict[str, str]:
     """Return class-scoped faults for disposable native journeys."""
     if test_class == "NativeMusicCatalogScrollingTests":
         return {"LUMINA_NATIVE_MUSIC_CATALOGUE": "1"}
-    if test_class in {"NativeLibraryCatalogScrollingTests", "NativeTVLibraryAlphabetTests"}:
+    if test_class in {"NativeLibraryCatalogScrollingTests", "NativeTVBackHistoryTests", "NativeTVLibraryAlphabetTests"}:
         return {"LUMINA_NATIVE_PERF_CATALOGUE_COUNT": "120"}
     if test_class == "NativeTVEpisodeRemoteNavigationTests":
         return {"LUMINA_NATIVE_LONG_SERIES": "1"}
@@ -47,6 +47,8 @@ def proof_server_environment(test_class: str) -> dict[str, str]:
         return {"LUMINA_NATIVE_AUTOPLAY_DISABLED": "1"}
     if test_class == "NativePlaybackResumeChoiceTests":
         return {PLAYBACK_PREPARATION_DELAY_ENV: "5"}
+    if test_class == "NativeNextEpisodeFailureTests":
+        return {"LUMINA_NATIVE_VIDEO_FORMAT_FAILURE": "1", PLAYBACK_PREPARATION_DELAY_ENV: "5"}
     if test_class == PLAYBACK_PREPARATION_DELAY_TEST:
         return {PLAYBACK_PREPARATION_DELAY_ENV: "3"}
     if test_class == "NativeAudioFormatRecoveryTests":

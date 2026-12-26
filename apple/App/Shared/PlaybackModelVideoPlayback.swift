@@ -604,7 +604,7 @@ extension PlaybackModel {
                 }
             }
             candidateSource.stop()
-            if let candidateRequest { enqueue(.stop, paused: true, for: candidateRequest, position: 0) }
+            if let candidateRequest { enqueue(.stop, paused: true, for: candidateRequest) }
             guard !closed else { return }
             if !(error is CancellationError) { videoStreamError = "The next episode could not start. Try again." }
         }
@@ -779,7 +779,7 @@ extension PlaybackModel {
             if !transferredRecovery {
                 for unused in [candidateRequest, failedRecoveryRequest].compactMap({ $0 })
                     where unused.id != request.id && releasedSessions.insert(unused.id).inserted {
-                    enqueue(.stop, paused: true, for: unused, position: commitPosition)
+                    enqueue(.stop, paused: true, for: unused)
                 }
             }
         }
@@ -816,7 +816,7 @@ extension PlaybackModel {
                 } else {
                     if recoveryRequest.id != previousRequest.id,
                        releasedSessions.insert(recoveryRequest.id).inserted {
-                        enqueue(.stop, paused: true, for: recoveryRequest, position: commitPosition)
+                        enqueue(.stop, paused: true, for: recoveryRequest)
                     }
                     next = try await store.prepareCompatiblePlayback(
                         after: recoveryRequest, error: compatibilityError, positionSeconds: commitPosition,

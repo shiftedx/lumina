@@ -308,7 +308,7 @@
 .connected-app dd { overflow-wrap: anywhere; }
 .g-settings .g-tabs [role='tab'] { display: flex; align-items: center; gap: 8px; white-space: nowrap; }
 
-/* TV controls retain the larger target even when a compact row overrides button sizing. */
+/* Controls keep --g-control even when a compact row overrides button sizing. */
 @media (min-width: 1600px) { .g-settings :is(button, .g-button) { min-height: var(--g-control); } }
 
 .g-settings .g-roots { display: block; min-width: 0; }

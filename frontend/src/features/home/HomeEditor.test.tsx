@@ -133,7 +133,7 @@ describe('HomeEditor', () => {
     expect(order()[0]).toBe('recent_music');
     const reset = screen.getByRole('button', { name: 'Reset to default' });
     const done = screen.getByRole('button', { name: 'Done' });
-    expect(reset.hasAttribute('data-focus-item')).toBe(true); // E-I3: reachable below the last row by arrow keys / a TV remote
+    expect(reset.hasAttribute('data-focus-item')).toBe(true); // E-I3: reachable below the last row by arrow keys
     expect(done.hasAttribute('data-focus-item')).toBe(true);
     reset.focus();
     act(() => { fireEvent.click(reset); });

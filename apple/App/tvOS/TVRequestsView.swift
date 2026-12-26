@@ -80,7 +80,6 @@ struct TVRequestsView: View {
             .padding(.bottom, 96)
         }
         .background(LuminaTheme.theater.ignoresSafeArea())
-        .foregroundStyle(LuminaTheme.ink)
         .accessibilityIdentifier("requestsScreen")
         .onChange(of: focusRequest) { _, _ in
             if showingSearch { focusedSearch = true }
@@ -506,10 +505,6 @@ private struct TVRequestHero: View {
                         size: 24
                     )
                         .font(TVTypography.action)
-                        .padding(.horizontal, 20)
-                        .padding(.vertical, 12)
-                        .foregroundStyle(LuminaTheme.onPrimaryControl)
-                        .background(LuminaTheme.primaryControlFill, in: .rect(cornerRadius: 8))
                 }
                 .padding(.horizontal, 82)
                 .padding(.vertical, 28)
@@ -517,7 +512,7 @@ private struct TVRequestHero: View {
             .frame(maxWidth: .infinity, minHeight: 400, maxHeight: 440)
             .contentShape(.rect)
         }
-        .buttonStyle(TVArtworkButtonStyle(aspect: 16 / 7))
+        .buttonStyle(TVArtworkButtonStyle())
         .accessibilityLabel("\(item.title), \(catalogStatus(for: item)), View title")
         .accessibilityIdentifier("requestFeatured-\(item.id)")
     }
@@ -640,6 +635,7 @@ private struct TVRequestDetailView: View {
         .navigationTitle("")
         .accessibilityIdentifier("requestDetailScreen")
         .onExitCommand { dismiss() }
+        .onReceive(NotificationCenter.default.publisher(for: .tvNothingToFocus)) { _ in dismiss() }
         .task(id: item.id) { await load() }
         .task(id: item.id) {
             quotaState = initialQuotaState
@@ -772,7 +768,6 @@ private struct TVRequestDetailView: View {
                             )) {
                                 Text("\(season.name) · \(season.episodeCount) episodes")
                             }
-                            .tint(LuminaTheme.brand)
                             .accessibilityIdentifier("requestSeason-\(season.number)")
                         }
                     }

@@ -28,7 +28,7 @@ describe('StorySoFar', () => {
     expect(screen.getByRole('heading', { level: 2, name: 'The story so far' })).toBeTruthy();
     expect(screen.getByText('From the episodes’ dialogue')).toBeTruthy();
     expect(items()).toEqual(['Point 1', 'Point 2', 'Point 3']);
-    // A TV remote's arrows reach Read all like any other control on the page.
+    // Arrow keys reach Read all like any other control on the page.
     expect(screen.getByRole('button', { name: 'Read all' }).hasAttribute('data-focus-item')).toBe(true);
     fireEvent.click(screen.getByRole('button', { name: 'Read all' }));
     expect(items()).toHaveLength(8);

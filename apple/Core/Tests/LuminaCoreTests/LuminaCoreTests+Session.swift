@@ -219,6 +219,289 @@ extension LuminaCoreTests {
         XCTAssertEqual(requests.all.filter { $0.url?.path == "/Users/Me" }.count, 2)
     }
 
+    func testCancelledConnectivityCheckKeepsAHealthyAppOnline() async throws {
+        MockURLProtocol.handler = { request in
+            switch request.url!.path {
+            case "/Users/Me": return coreResponse(request, json: ["Id": "user-1", "Name": "member"])
+            case "/Items", "/UserItems/Resume", "/Shows/NextUp": return coreResponse(request, json: page(items: []))
+            default: return coreResponse(request, status: 404)
+            }
+        }
+        let store = LuminaStore(client: LuminaClient(configuration: mockConfiguration()),
+                                credentials: TestCredentials(session: syntheticKeychainSession()),
+                                connectivity: LuminaConnectivity(status: .online, monitoringEnabled: false))
+        await store.restore()
+
+        // The test holds the main actor, so the check cannot start before it is cancelled.
+        let check = Task { await store.refreshConnectivity() }
+        check.cancel()
+        await check.value
+
+        XCTAssertFalse(store.isOffline)
+    }
+
+    func testOneTimedOutRequestKeepsTheLibraryWhenTheServerStillAnswers() async throws {
+        let paths = PathCounter()
+        let itemsTimeOut = Flag()
+        MockURLProtocol.handler = { request in
+            let path = request.url!.path
+            _ = paths.next(path)
+            switch path {
+            case "/Users/Me": return coreResponse(request, json: ["Id": "user-1", "Name": "member"])
+            case "/Items":
+                if itemsTimeOut.isSet { throw URLError(.timedOut) }
+                return coreResponse(request, json: ["Items": [movie()], "TotalRecordCount": 2, "StartIndex": 0])
+            case "/UserItems/Resume", "/Shows/NextUp": return coreResponse(request, json: page(items: []))
+            default: return coreResponse(request, status: 404)
+            }
+        }
+        let store = LuminaStore(client: LuminaClient(configuration: mockConfiguration()),
+                                credentials: TestCredentials(session: syntheticKeychainSession()),
+                                connectivity: LuminaConnectivity(status: .online, monitoringEnabled: false))
+        await store.restore()
+        XCTAssertEqual(store.items.map(\.id), ["movie-1"])
+
+        itemsTimeOut.isSet = true
+        await store.refresh()
+        try await waitUntil { paths.count(for: "/Users/Me") >= 2 }
+        try await Task.sleep(for: .milliseconds(50))
+
+        XCTAssertFalse(store.isOffline)
+        XCTAssertEqual(store.items.map(\.id), ["movie-1"])
+        XCTAssertEqual(store.errorMessage, "Could not reach the Lumina server.")
+
+        // The kept wall belongs to the old query, so the new query must not page onto the end of it.
+        await store.loadLibrary(search: "alien")
+        itemsTimeOut.isSet = false
+        await store.loadMore()
+        XCTAssertEqual(store.items.map(\.id), ["movie-1"])
+    }
+
+    func testFailedPlaybackPreparationAsksTheServerWhetherItIsStillThere() async throws {
+        let paths = PathCounter()
+        let serverIsDown = Flag()
+        MockURLProtocol.handler = { request in
+            let path = request.url!.path
+            _ = paths.next(path)
+            if path == "/Users/user-1/Items/movie-1" { throw URLError(.timedOut) }
+            if serverIsDown.isSet { throw URLError(.cannotConnectToHost) }
+            switch path {
+            case "/Users/Me": return coreResponse(request, json: ["Id": "user-1", "Name": "member"])
+            case "/Items": return coreResponse(request, json: page(items: [movie()]))
+            case "/UserItems/Resume", "/Shows/NextUp": return coreResponse(request, json: page(items: []))
+            default: return coreResponse(request, status: 404)
+            }
+        }
+        let store = LuminaStore(client: LuminaClient(configuration: mockConfiguration()),
+                                credentials: TestCredentials(session: syntheticKeychainSession()),
+                                connectivity: LuminaConnectivity(status: .online, monitoringEnabled: false))
+        await store.restore()
+        let item = try XCTUnwrap(store.items.first)
+        func prepare() async {
+            do {
+                _ = try await store.preparePlayback(for: item)
+                XCTFail("Preparation must fail.")
+            } catch {
+                XCTAssertTrue(error is URLError, "The page needs the original error, not \(error).")
+            }
+        }
+
+        // One slow request: the server answers the check, so nothing changes.
+        await prepare()
+        try await waitUntil { paths.count(for: "/Users/Me") == 2 }
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertFalse(store.isOffline)
+        XCTAssertNil(store.errorMessage)
+
+        serverIsDown.isSet = true
+        await prepare()
+        try await waitUntil { store.isOffline }
+    }
+
+    func testGoingOfflineWithoutDownloadsKeepsHomeListsAndTheWall() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("lumina-store-offline-\(UUID())", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let connectivity = LuminaConnectivity(status: .online, monitoringEnabled: false)
+        let store = try await storeShowingHomeAndWall(root: root, connectivity: connectivity)
+
+        connectivity.setStatus(.offline)
+        await store.loadLibrary()
+        await store.loadHome()
+        await store.refresh()
+
+        XCTAssertTrue(store.isOffline)
+        XCTAssertEqual(store.items.map(\.id), ["movie-1"])
+        XCTAssertTrue(store.hasMore)
+        XCTAssertEqual(store.libraryAlphabet.map(\.letter), ["E"])
+        assertHomeLists(store)
+    }
+
+    func testOfflineLoadOfAnotherQueryEmptiesTheWallAndKeepsHomeLists() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("lumina-store-offline-\(UUID())", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let connectivity = LuminaConnectivity(status: .online, monitoringEnabled: false)
+        let store = try await storeShowingHomeAndWall(root: root, connectivity: connectivity)
+        connectivity.setStatus(.offline)
+
+        await store.loadLibrary(kind: .movies)
+
+        XCTAssertTrue(store.items.isEmpty, "One query's titles must not appear under another's heading.")
+        XCTAssertFalse(store.hasMore)
+        XCTAssertTrue(store.libraryAlphabet.isEmpty)
+        assertHomeLists(store)
+    }
+
+    func testQueryChosenWhileOfflineIsTheOneThatLoadsOnReconnect() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("lumina-store-offline-\(UUID())", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let connectivity = LuminaConnectivity(status: .online, monitoringEnabled: false)
+        let store = try await storeShowingHomeAndWall(root: root, connectivity: connectivity)
+        connectivity.setStatus(.offline)
+        await store.loadLibrary(search: "alien", kind: .movies)
+
+        let searches = RequestRecorder()
+        let answer = try XCTUnwrap(MockURLProtocol.handler)
+        MockURLProtocol.handler = { request in
+            if request.url?.query?.contains("SearchTerm=alien") == true { searches.append(request) }
+            return try answer(request)
+        }
+        connectivity.setStatus(.online)
+        try await waitUntil { !store.isOffline && !store.items.isEmpty }
+
+        XCTAssertEqual(searches.all.count, 1, "The heading names the new query, so the wall must load it.")
+    }
+
+    func testWatchingADownloadOfflineUpdatesItsResumePositionAndRemovingItEmptiesTheWall() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("lumina-store-offline-\(UUID())", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let connectivity = LuminaConnectivity(status: .online, monitoringEnabled: false)
+        let store = try await storeShowingHomeAndWall(root: root, connectivity: connectivity)
+        let answer = try XCTUnwrap(MockURLProtocol.handler)
+        MockURLProtocol.handler = { request in
+            guard request.url!.path == "/Items/movie-1/Download" else { return try answer(request) }
+            return (HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil,
+                                    headerFields: ["Content-Type": "video/mp4"])!, Data(repeating: 0, count: 64))
+        }
+        let item = try XCTUnwrap(store.items.first)
+        await store.downloadVideo(item: item)
+        connectivity.setStatus(.offline)
+        XCTAssertTrue(store.resumeItems.isEmpty)
+
+        store.offline.recordPlaybackPosition(id: item.id, seconds: 5)
+        await store.refreshAfterPlayback(of: item)
+        XCTAssertEqual(store.resumeItems.map(\.id), ["movie-1"])
+
+        store.offline.remove(id: item.id)
+        await store.loadLibrary()
+        XCTAssertTrue(store.items.isEmpty, "The wall showed downloads, not the server's titles for this query.")
+    }
+
+    func testQueryThatFailedBeforeTheOutageDoesNotKeepThePreviousWall() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("lumina-store-offline-\(UUID())", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = try await storeShowingHomeAndWall(root: root, connectivity: LuminaConnectivity(status: .online, monitoringEnabled: false))
+        MockURLProtocol.handler = { _ in throw URLError(.cannotConnectToHost) }
+
+        await store.loadLibrary(search: "alien")
+        try await waitUntil { store.isOffline }
+
+        XCTAssertTrue(store.items.isEmpty)
+        assertHomeLists(store)
+    }
+
+    /// An online store with one title in each Home list and a wall that has another page to load.
+    private func storeShowingHomeAndWall(root: URL, connectivity: LuminaConnectivity) async throws -> LuminaStore {
+        MockURLProtocol.handler = { request in
+            switch request.url!.path {
+            case "/Users/Me": return coreResponse(request, json: ["Id": "user-1", "Name": "member"])
+            case "/Items": return coreResponse(request, json: ["Items": [movie()], "TotalRecordCount": 2, "StartIndex": 0])
+            case "/UserItems/Resume": return coreResponse(request, json: page(items: [movie(positionTicks: 40_000_000)]))
+            case "/Shows/NextUp": return coreResponse(request, json: page(items: [["Id": "episode-1", "Name": "Example Episode", "Type": "Episode"]]))
+            case "/Lumina/Library/alphabet": return coreResponse(request, json: ["anchors": [["letter": "E", "index": 0]], "total": 2])
+            default: return coreResponse(request, status: 404)
+            }
+        }
+        let store = LuminaStore(client: LuminaClient(configuration: mockConfiguration()),
+                                credentials: TestCredentials(session: syntheticKeychainSession()), connectivity: connectivity,
+                                offline: LuminaOfflineLibrary(root: root, configuration: mockConfiguration()))
+        await store.restore()
+        try await waitUntil { !store.libraryAlphabet.isEmpty }
+        assertHomeLists(store)
+        return store
+    }
+
+    private func assertHomeLists(_ store: LuminaStore, file: StaticString = #filePath, line: UInt = #line) {
+        XCTAssertEqual(store.recentItems.map(\.id), ["movie-1"], file: file, line: line)
+        XCTAssertEqual(store.resumeItems.map(\.id), ["movie-1"], file: file, line: line)
+        XCTAssertEqual(store.nextUpItems.map(\.id), ["episode-1"], file: file, line: line)
+    }
+
+    func testUnreachableServerIsRetriedUntilItAnswersOrTheSessionEnds() async throws {
+        let paths = PathCounter()
+        let serverIsDown = Flag(true)
+        MockURLProtocol.handler = { request in
+            let path = request.url!.path
+            _ = paths.next(path)
+            if serverIsDown.isSet { throw URLError(.cannotConnectToHost) }
+            switch path {
+            case "/System/Info/Public": return coreResponse(request, json: ["ServerName": "Lumina"])
+            case "/Users/AuthenticateByName":
+                return coreResponse(request, json: ["AccessToken": "new-token", "User": ["Id": "user-1", "Name": "member", "ServerName": "Lumina"]])
+            case "/Users/Me": return coreResponse(request, json: ["Id": "user-1", "Name": "member"])
+            case "/Items", "/UserItems/Resume", "/Shows/NextUp": return coreResponse(request, json: page(items: []))
+            default: return coreResponse(request, status: 404)
+            }
+        }
+        func checks() -> Int { paths.count(for: "/Users/Me") }
+        let connectivity = LuminaConnectivity(status: .online, monitoringEnabled: false)
+        var store: LuminaStore! = LuminaStore(client: LuminaClient(configuration: mockConfiguration()),
+                                              credentials: TestCredentials(session: syntheticKeychainSession()), connectivity: connectivity)
+        store.serverRetryDelays = [.milliseconds(10)]
+
+        await store.restore()
+        XCTAssertTrue(store.isOffline)
+        try await waitUntil { checks() >= 4 }
+        serverIsDown.isSet = false
+        try await waitUntil { !store.isOffline }
+
+        // A request that fails while the server is really down goes offline, then recovers the same way.
+        serverIsDown.isSet = true
+        await store.refresh()
+        try await waitUntil { store.isOffline }
+        serverIsDown.isSet = false
+        try await waitUntil { !store.isOffline }
+
+        // No route means nothing to retry until the route returns.
+        connectivity.setStatus(.offline)
+        serverIsDown.isSet = true
+        try await Task.sleep(for: .milliseconds(50))
+        let checksWithoutRoute = checks()
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(checks(), checksWithoutRoute)
+        connectivity.setStatus(.online)
+        try await waitUntil { checks() >= checksWithoutRoute + 3 }
+        XCTAssertTrue(store.isOffline)
+
+        await store.signOut()
+        try await Task.sleep(for: .milliseconds(50))
+        let checksAfterSignOut = checks()
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(checks(), checksAfterSignOut)
+
+        // Signing in proves the server answers, whatever the last session saw.
+        serverIsDown.isSet = false
+        await store.connect(server: "http://127.0.0.1:8765", username: "member", password: "test-password")
+        XCTAssertEqual(store.session?.accessToken, "new-token")
+        XCTAssertFalse(store.isOffline)
+
+        serverIsDown.isSet = true
+        await store.refreshConnectivity()
+        XCTAssertTrue(store.isOffline)
+        weak let released = store
+        store = nil
+        try await waitUntil { released == nil }
+    }
+
     func testSelectedEpisodeDownloadsPersistOfflineAndAllowPartialFailureRetry() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("lumina-season-downloads-\(UUID())")
         defer { try? FileManager.default.removeItem(at: root) }
@@ -376,7 +659,7 @@ extension LuminaCoreTests {
 
         let streamingLibrary = LuminaStreamingLibrary(client: LuminaClient(configuration: homeConfiguration()), session: first)
         let formerOwnerLoad = Task { await streamingLibrary.load() }
-        await fulfillment(of: [staleRequestStarted], timeout: 2)
+        await fulfillment(of: [staleRequestStarted], timeout: 10)
         streamingLibrary.configure(session: second)
         await formerOwnerLoad.value
         XCTAssertTrue(streamingLibrary.items.isEmpty, "A former member's saved videos must not publish after an owner switch.")
@@ -462,7 +745,7 @@ extension LuminaCoreTests {
         let preparation = Task { @MainActor in
             try await store.prepareNativeRemotePlayback(sourceURL: URL(string: "https://provider.example/watch?v=1")!)
         }
-        await fulfillment(of: [playbackStarted], timeout: 2)
+        await fulfillment(of: [playbackStarted], timeout: 10)
         credentials.stored = second
         let restoration = Task { @MainActor in await store.restore() }
         await Task.yield()

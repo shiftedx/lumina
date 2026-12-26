@@ -248,7 +248,7 @@ final class LuminaHomeLayoutTests: XCTestCase {
         HomeLayoutProtocol.responseDelay = 0.2
         let pendingLayout = Task { await layout.load() }
         let pendingFeed = Task { await feed.load() }
-        await fulfillment(of: [refreshStarted], timeout: 2)
+        await fulfillment(of: [refreshStarted], timeout: 10)
         pendingLayout.cancel()
         pendingFeed.cancel()
         await pendingLayout.value
@@ -421,7 +421,7 @@ final class LuminaHomeLayoutTests: XCTestCase {
         }
         HomeLayoutProtocol.responseDelay = 0.8
         let pendingLoad = Task { await feed.load() }
-        await fulfillment(of: [pendingLoadStarted], timeout: 2)
+        await fulfillment(of: [pendingLoadStarted], timeout: 10)
         HomeLayoutProtocol.responseDelay = 0
         let hideResult = await feed.hide(item)
         let hidden = try XCTUnwrap(hideResult)

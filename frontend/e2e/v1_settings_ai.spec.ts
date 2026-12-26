@@ -58,10 +58,10 @@ async function openAi(page: Page, viewport = { width: 1536, height: 960 }) {
   await mockAdminFixtures(page);
 }
 
-// The 10-foot step is for touch screens and TV remotes; a mouse gets the 36px desktop control (tokens.css).
-test.describe('on a touch screen or TV', () => {
+// A mouse gets the smaller desktop control (tokens.css).
+test.describe('on a touch screen', () => {
   test.use({ hasTouch: true });
-  test('the dialog works from a TV remote: OK opens it, Back cancels, focus returns, 48 px buttons', async ({ page }) => {
+  test('the dialog works by keyboard: Enter opens it, Escape cancels, focus returns, 48 px buttons', async ({ page }) => {
     await openAi(page, { width: 1600, height: 900 });
     await mockModelApi(page, localModels.map((model) => ({ ...model })), ['subtitles_from_speech']);
     await page.goto('/');

@@ -207,7 +207,7 @@ test('arrow keys walk the YouTube wall', async ({ page }) => {
   expect(await page.evaluate(() => document.activeElement?.closest('.g-still-wall') !== null && document.activeElement?.getAttribute('aria-label')?.startsWith('Video '))).toBe(true);
 });
 
-test('keyboard and D-pad walk the Library destinations', async ({ page }) => {
+test('keyboard walks the Library destinations', async ({ page }) => {
   await openLibrary(page);
   const trigger = page.getByRole('button', { name: 'Open navigation' });
   await trigger.press('Enter');

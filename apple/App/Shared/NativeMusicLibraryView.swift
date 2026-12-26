@@ -24,7 +24,6 @@ private struct NativeMusicList<Content: View>: View {
             .padding(.vertical, 24)
         }
         .background(LuminaTheme.paper.ignoresSafeArea())
-        .foregroundStyle(LuminaTheme.ink)
         .buttonStyle(LuminaQuietActionStyle())
         .focusSection()
         #else
@@ -69,6 +68,7 @@ struct NativeMusicLibraryLinks: View {
                     }
                     #if os(tvOS)
                     .buttonStyle(LuminaUnderlineTabStyle())
+                    .padding(.trailing, 18)
                     #else
                     .font(.footnote.weight(.medium))
                     .foregroundStyle(LuminaTheme.ink)
@@ -559,7 +559,12 @@ private struct NativeMusicTrackLabel: View {
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 4) {
                 Text(item.name).font(.headline).lineLimit(2)
-                Text(item.displaySubtitle).font(.caption).foregroundStyle(LuminaTheme.muted).lineLimit(1)
+                Text(item.displaySubtitle).font(.caption).lineLimit(1)
+                    #if os(tvOS)
+                    .opacity(0.7)
+                    #else
+                    .foregroundStyle(LuminaTheme.muted)
+                    #endif
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }

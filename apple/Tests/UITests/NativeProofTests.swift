@@ -607,7 +607,17 @@ final class NativeConnectionFormCenteringTests: NativeProofJourney {
 final class NativePlaybackResumeChoiceTests: NativeProofJourney {
     func testMovieResumeStartOverAndCancel() async throws { try await journeyPlaybackResumeChoice(episode: false) }
     func testEpisodeResumeStartOverAndCancel() async throws { try await journeyPlaybackResumeChoice(episode: true) }
+    #if os(tvOS)
+    func testClosingBeforeTheVideoIsReadyKeepsTheSavedPlace() async throws { try await journeyCloseBeforeVideoIsReady() }
+    func testAbandonedQualityChangeKeepsTheSavedPlace() async throws { try await journeyAbandonedQualityChange() }
+    #endif
 }
+#if os(tvOS)
+@MainActor
+final class NativeNextEpisodeFailureTests: NativeProofJourney {
+    func testFailedNextEpisodeAndClosedReplayKeepWhatWasSaved() async throws { try await journeyFailedNextEpisode() }
+}
+#endif
 @MainActor
 final class NativeVideoSettingsTests: NativeProofJourney { func testNativeVideoDoesNotKeepDuplicateControlsOverPlayback() async throws { try await journeyNativeVideoDoesNotKeepDuplicateControlsOverPlayback() } }
 @MainActor
@@ -1064,6 +1074,14 @@ struct ProofAPI {
     }
 
     func playbackSeconds(identity: APIIdentity, itemID: String) async throws -> Double {
+        Double(try await userData(identity: identity, itemID: itemID)?.playbackPositionTicks ?? 0) / 10_000_000
+    }
+
+    func isPlayed(identity: APIIdentity, itemID: String) async throws -> Bool {
+        try await userData(identity: identity, itemID: itemID)?.played == true
+    }
+
+    private func userData(identity: APIIdentity, itemID: String) async throws -> APIUserData? {
         var request = URLRequest(
             url: origin
                 .appendingPathComponent("Users")
@@ -1076,8 +1094,7 @@ struct ProofAPI {
 
         let data = try await send(request)
         do {
-            let response = try JSONDecoder().decode(ItemResponse.self, from: data)
-            return Double(response.userData?.playbackPositionTicks ?? 0) / 10_000_000
+            return try JSONDecoder().decode(ItemResponse.self, from: data).userData
         } catch {
             throw ProofAPIError.malformedResponse
         }

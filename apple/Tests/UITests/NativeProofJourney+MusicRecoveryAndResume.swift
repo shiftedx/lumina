@@ -495,7 +495,8 @@ extension NativeProofJourney {
         #else
         try browseFromMusicHome()
         try waitForExistence(album, timeout: 25, named: name)
-        return album
+        // SwiftUI can expose the grid item as a group around its actionable button.
+        return album.elementType == .button ? album : album.buttons.firstMatch
         #endif
     }
 
@@ -602,6 +603,127 @@ extension NativeProofJourney {
         XCTAssertTrue(hasVisibleFrame(element("advancedConnectionButton")))
         XCTAssertTrue(hasVisibleFrame(element("connectionHelpButton")))
         try attachFrame(named: "Connection form centered for this device")
+        completed = true
+    }
+    #endif
+
+    #if os(tvOS)
+    /// The slow playback-info service keeps the player from becoming ready while it recovers from the format failure.
+    func journeyCloseBeforeVideoIsReady() async throws {
+        var completed = false
+        defer { captureScreenshot(succeeded: completed) }
+        let fixture = try loadFixture()
+        let origin = try localOrigin(from: fixture.serverURL)
+        let session = makeTestAPISession(origin: origin)
+        defer { session.invalidateAndCancel() }
+        let api = ProofAPI(origin: origin, session: session)
+        let identity = try await api.authenticate(username: fixture.username, password: fixture.password)
+        try await api.seedProgress(identity: identity, itemID: fixture.convertedItemID, seconds: 24)
+        try launchAndResetSession(extraLaunchArguments: ["--ui-testing-client-demux-format-failure"])
+        try signIn(using: fixture, waitsForAccount: false)
+        try openLibraryItem(id: fixture.convertedItemID)
+        try activate(element("playButton"))
+        let choice = element("resumePlaybackChoice")
+        try waitForExistence(choice, timeout: 35, named: "Resume / Start Over choice")
+        try activate(choice.buttons["Start Over"])
+        try waitForExistence(element("playbackScreen"), timeout: 35, named: "player that is not ready yet")
+        // AVKit takes the first presses to hide the skip button and its controls.
+        for _ in 0..<4 where element("playbackScreen").exists { XCUIRemote.shared.press(.menu) }
+        guard disappears(element("playbackScreen"), timeout: 8) else { throw ProofFailure.ui("Back must close a player that is not ready.") }
+        for _ in 0..<12 {
+            let saved = try await api.playbackSeconds(identity: identity, itemID: fixture.convertedItemID)
+            guard saved == 24 else { throw ProofFailure.ui("Closing a video that never started must keep the saved place, not save \(saved).") }
+            try await Task.sleep(for: .milliseconds(500))
+        }
+        completed = true
+    }
+
+    /// The fixture answers slowly, so Back comes while the new quality is still being prepared.
+    func journeyAbandonedQualityChange() async throws {
+        var completed = false
+        defer { captureScreenshot(succeeded: completed) }
+        let fixture = try loadFixture()
+        let origin = try localOrigin(from: fixture.serverURL)
+        let session = makeTestAPISession(origin: origin)
+        defer { session.invalidateAndCancel() }
+        let api = ProofAPI(origin: origin, session: session)
+        let identity = try await api.authenticate(username: fixture.username, password: fixture.password)
+        try await api.seedProgress(identity: identity, itemID: fixture.convertedItemID, seconds: 24)
+        try launchAndResetSession()
+        try signIn(using: fixture, waitsForAccount: false)
+        try openLibraryItem(id: fixture.convertedItemID)
+        let time = try startPlayback(using: "playButton")
+        _ = try waitForPlaybackValue(time, timeout: 35) { $0 >= 25 }
+        try openTVPlaybackSettings()
+        try activate(element("videoSettingsTab-video"))
+        try activate(element("videoQualityPicker"))
+        try activate(menuAction("Up to 480p"))
+        // The shown time stands still during the change, but the video keeps playing.
+        let changedAt = try waitForPlaybackValue(time, timeout: 5) { _ in true }
+        try await Task.sleep(for: .seconds(2))
+        guard element("videoStreamChanging").exists else { throw ProofFailure.ui("The quality change must still be in preparation when Back is pressed.") }
+        // One press closes the settings, and AVKit can take one to hide its controls.
+        for _ in 0..<4 where element("playbackScreen").exists { XCUIRemote.shared.press(.menu) }
+        guard disappears(element("playbackScreen"), timeout: 8) else { throw ProofFailure.ui("Back must close the player during a quality change.") }
+        // The unused stream is released only after the delayed answer.
+        try await Task.sleep(for: .seconds(10))
+        let saved = try await api.playbackSeconds(identity: identity, itemID: fixture.convertedItemID)
+        guard saved >= changedAt + 2 else { throw ProofFailure.ui("The saved place must be where playback stopped, not \(saved): the change began at \(changedAt).") }
+        completed = true
+    }
+    #endif
+
+    #if os(tvOS)
+    /// The fixture serves broken bytes for the second episode, so it cannot start when the first one ends.
+    func journeyFailedNextEpisode() async throws {
+        var completed = false
+        defer { captureScreenshot(succeeded: completed) }
+        let fixture = try loadFixture()
+        let origin = try localOrigin(from: fixture.serverURL)
+        let session = makeTestAPISession(origin: origin)
+        defer { session.invalidateAndCancel() }
+        let api = ProofAPI(origin: origin, session: session)
+        let identity = try await api.authenticate(username: fixture.username, password: fixture.password)
+        try await api.seedProgress(identity: identity, itemID: fixture.episodeID, seconds: Int(fixture.episodeCreditsStartSeconds) - 5)
+        try await api.seedProgress(identity: identity, itemID: fixture.secondEpisodeID, seconds: 24)
+        try launchAndResetSession()
+        try signIn(using: fixture, waitsForAccount: false)
+        try selectTVLibraryCategory("tv", screen: "libraryScreen")
+        try activate(element("libraryItem-\(fixture.showID)"))
+        try waitForExistence(element("videoCollectionScreen"), timeout: 25, named: "show page")
+        try activate(element("videoCollectionItem-\(fixture.episodeID)"))
+        let choice = element("resumePlaybackChoice")
+        try waitForExistence(choice, timeout: 35, named: "Resume / Start Over choice")
+        try activate(choice.buttons.matching(NSPredicate(format: "label == %@", "Resume")).firstMatch)
+
+        var nextEpisodeFailed = false
+        for _ in 0..<60 where !nextEpisodeFailed {
+            try await Task.sleep(for: .seconds(1))
+            nextEpisodeFailed = try await api.initialVideoFormatRecovery().faultedDirectStream
+        }
+        XCTAssertTrue(nextEpisodeFailed, "The second episode must have been tried.")
+        for _ in 0..<12 {
+            let saved = try await api.playbackSeconds(identity: identity, itemID: fixture.secondEpisodeID)
+            guard saved == 24 else { throw ProofFailure.ui("An episode that never started must keep its saved place, not save \(saved).") }
+            try await Task.sleep(for: .milliseconds(500))
+        }
+
+        let finished = try await api.isPlayed(identity: identity, itemID: fixture.episodeID)
+        XCTAssertTrue(finished, "The first episode must have ended.")
+        // The first Back hides AVKit's controls, and Replay appears with the focus.
+        // The slow playback-info service leaves time to close the replay before it is ready.
+        for button in [XCUIRemote.Button.menu, .select] {
+            XCUIRemote.shared.press(button)
+            try await Task.sleep(for: .seconds(1))
+        }
+        for _ in 0..<4 where element("playbackScreen").exists { XCUIRemote.shared.press(.menu) }
+        guard disappears(element("playbackScreen"), timeout: 8) else { throw ProofFailure.ui("Back must close a replay that is not ready.") }
+        for _ in 0..<16 {
+            guard try await api.isPlayed(identity: identity, itemID: fixture.episodeID) else {
+                throw ProofFailure.ui("Closing a replay that never started must leave the episode watched.")
+            }
+            try await Task.sleep(for: .milliseconds(500))
+        }
         completed = true
     }
     #endif

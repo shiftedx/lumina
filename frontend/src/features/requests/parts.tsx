@@ -72,7 +72,7 @@ export function CatalogCard({ item, size = 'normal' }: { item: CatalogItem; size
 
 const POINTER = '(hover: hover) and (pointer: fine)';
 
-/** A horizontally scrolling, snapping rail with arrow buttons on pointer devices and d-pad focus (data-focus-row). */
+/** A horizontally scrolling, snapping rail with arrow buttons on pointer devices and arrow-key focus (data-focus-row). */
 export function Rail({ id, title, kicker, seeAll, children, prominent = false, count }: { id: string; title: string; kicker?: string; seeAll?: () => void; children: ReactNode; prominent?: boolean; count: number }) {
   const row = useRef<HTMLUListElement>(null);
   const [ends, setEnds] = useState({ left: false, right: false });
@@ -123,7 +123,7 @@ export function HeroSkeleton() {
   return <div aria-hidden="true" className="rq-hero rq-hero-skeleton"><span className="rq-bar is-kicker" /><span className="rq-bar is-title" /><span className="rq-bar" /></div>;
 }
 
-/** A poster grid that asks for the next page as its end comes into view, with a Load more button for keyboards and TVs. */
+/** A poster grid that asks for the next page as its end comes into view, with a Load more button for keyboards. */
 export function InfiniteGrid({ queryKey, load, emptyTitle }: { queryKey: string; load: (page: number, signal: AbortSignal) => Promise<CatalogPage>; emptyTitle: string }) {
   const [state, setState] = useState<{ key: string; items: CatalogItem[]; page: number; total: number; error: unknown; loading: boolean }>({ key: '', items: [], page: 0, total: 1, error: null, loading: false });
   const sentinel = useRef<HTMLDivElement>(null);

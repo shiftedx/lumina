@@ -88,7 +88,7 @@ struct TVAudioView: View {
     let onOpen: (MediaItem) -> Void
     @Binding var browse: TVAudioBrowseState
     let restoreFocusRequest: Int?
-    let isAtNavigationRoot: Bool
+    @State private var restoredFocusRequest: Int?
     @State private var pendingRestoredItemID: String?
     @State private var submittedSearch: String?
     @State private var lastVisibleItemID: String?
@@ -167,15 +167,14 @@ struct TVAudioView: View {
                 }
                 .padding(.bottom, 32)
             }
-            .onAppear {
-                guard isAtNavigationRoot, let itemID = browse.focusedItemID else { return }
+            .onChange(of: restoreFocusRequest, initial: true) { _, request in
+                // This also runs when a page above closes. tvOS gives the focus back itself then.
+                guard request != restoredFocusRequest else { return }
+                restoredFocusRequest = request
+                guard let itemID = browse.focusedItemID else { return }
                 pendingRestoredItemID = itemID
                 proxy.scrollTo(itemID, anchor: .center)
-            }
-            .onChange(of: isAtNavigationRoot) { wasRoot, isRoot in
-                guard !wasRoot, isRoot, let itemID = browse.focusedItemID else { return }
-                pendingRestoredItemID = itemID
-                proxy.scrollTo(itemID, anchor: .center)
+                restoreSelection(restorableItemID)
             }
         }
         .ignoresSafeArea(.container, edges: .horizontal)
@@ -196,11 +195,6 @@ struct TVAudioView: View {
         }
         .onChange(of: focusedItemID) { _, itemID in
             if let itemID { browse.focusedItemID = itemID }
-        }
-        .onChange(of: restoreFocusRequest, initial: true) { _, request in
-            guard request != nil else { return }
-            pendingRestoredItemID = browse.focusedItemID
-            restoreSelection(restorableItemID)
         }
         .onChange(of: restorableItemID) { _, itemID in restoreSelection(itemID) }
         .task(id: "\(browse.kind.rawValue)-\(browse.query)") {
@@ -304,6 +298,7 @@ private struct TVMusicHome: View {
                     }
                     if let errorMessage { Text(errorMessage).foregroundStyle(.secondary) }
                 }
+                .buttonStyle(LuminaQuietActionStyle())
                 .padding(.horizontal, 80)
                 .padding(.vertical, 24)
                 .focusSection()
@@ -323,9 +318,6 @@ private struct TVMusicHome: View {
                 }
                 .onChange(of: focusedAction) { _, action in
                     if let action { lastAction = action }
-                }
-                .onAppear {
-                    if let lastAction { focusedAction = lastAction }
                 }
                 .nativeAudioPlayer(playback: $playback, store: store)
             }
@@ -358,6 +350,7 @@ private struct TVMusicHome: View {
                                 Text("\(track.artist ?? "Unknown artist") · Track \((resume.currentIndex ?? 0) + 1) · \(Int(resume.positionSeconds)) seconds")
                                     .font(TVTypography.body)
                             }
+                            .padding(.vertical, 12)
                         }
                         .focused($focusedAction, equals: "resume")
                         .accessibilityIdentifier("tvMusicHomeResume")

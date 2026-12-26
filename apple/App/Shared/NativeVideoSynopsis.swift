@@ -90,7 +90,7 @@ struct NativeVideoSynopsis: View {
                 Label(title, systemImage: isExpanded.wrappedValue ? "chevron.down" : "chevron.right")
                     .font(.headline)
             }
-            .buttonStyle(.borderless)
+            .buttonStyle(LuminaUnderlineTabStyle())
             .accessibilityValue(isExpanded.wrappedValue ? "Expanded" : "Collapsed")
             .accessibilityIdentifier(identifier)
             if isExpanded.wrappedValue { content() }

@@ -14,7 +14,7 @@ function shell() {
   return props;
 }
 
-describe('Settings on a D-pad', () => {
+describe('Settings by arrow keys', () => {
   it('moves from persistent search to category links and between them', () => {
     shell();
     const search = screen.getByRole('searchbox', { name: 'Search settings' });
@@ -39,7 +39,7 @@ describe('Settings on a D-pad', () => {
     fireEvent.keyDown(watching, { key: 'ArrowLeft' }); expect(document.activeElement).toBe(playback);
   });
 
-  it('moves within a row and OK toggles the switch', () => {
+  it('moves within a row and Enter toggles the switch', () => {
     const props = shell();
     const info = screen.getByRole('button', { name: 'About Autoplay next video' });
     info.focus(); fireEvent.keyDown(info, { key: 'ArrowRight' });

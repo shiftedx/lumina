@@ -1266,6 +1266,10 @@ extension NativeProofJourney {
             throw ProofFailure.ui("Back from an artist album must return to the artist without interrupting music.")
         }
 
+        assertBackLeavesNowPlayingBar(bar)
+        XCTAssertTrue(hasVisibleFrame(element("musicItem-\(fixture.audioAlbumID)")),
+                      "Back from the compact bar must keep the artist open.")
+
         try activate(bar)
         let audioStage = element("audioPlayerStage")
         try waitForExistence(audioStage, timeout: 20, named: "TV expanded player from compact bar")
@@ -1293,6 +1297,17 @@ extension NativeProofJourney {
               waitUntil(timeout: 15, condition: { self.hasVisibleFrame(bar) }) else {
             throw ProofFailure.ui("Back from the TV full player must return to the active compact player.")
         }
+
+        // Back twice, from the artist and the album, to Music: a page with a header.
+        assertBackLeavesNowPlayingBar(bar)
+        XCUIRemote.shared.press(.menu)
+        try waitForExistence(firstTrack, timeout: 20, named: "album under the artist")
+        assertBackLeavesNowPlayingBar(bar)
+        XCUIRemote.shared.press(.menu)
+        try waitForExistence(element("libraryNavigationButton"), timeout: 20, named: "Music after closing the artist and album")
+        assertBackLeavesNowPlayingBar(bar)
+        XCTAssertTrue(hasVisibleFrame(element("audioScreen")), "Back from the compact bar must keep Music open.")
+
         try activate(bar)
         try waitForExistence(element("audioPlayerStage"), timeout: 15, named: "reopened TV full player")
         try stopAudioPlayer()
@@ -1302,6 +1317,13 @@ extension NativeProofJourney {
         }
         try await performanceQuietPhase("tv_music_post_stop_idle")
         completed = true
+    }
+
+    private func assertBackLeavesNowPlayingBar(_ bar: XCUIElement) {
+        XCTAssertTrue(focus(bar, timeout: 20), "The compact bar must accept remote focus.")
+        XCUIRemote.shared.press(.menu)
+        XCTAssertTrue(waitUntil(timeout: 8) { self.focusedElement().map { !$0.identifier.hasPrefix("nowPlaying") } ?? false },
+                      "Back from the compact bar must return focus to the page.")
     }
     #endif
 

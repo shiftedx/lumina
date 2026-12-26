@@ -5,9 +5,7 @@ import XCTest
 @MainActor
 final class NativePlaybackPreferencesTests: XCTestCase {
     func testDevicePreferencesPersistTrackChoicesAndReuseExistingSubtitleStyleKey() throws {
-        let name = "LuminaCoreTests.native-playback.\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
-        defer { defaults.removePersistentDomain(forName: name) }
+        let defaults = try emptyDefaults()
         let style = VideoSubtitleStyle(isCustom: true, size: .large, color: .yellow)
         defaults.set(style.encodedString, forKey: "native.video.subtitleAppearance")
 
@@ -49,9 +47,7 @@ final class NativePlaybackPreferencesTests: XCTestCase {
     }
 
     func testGestureDefaultsAreEnabledAndCustomSkipIntervalsSurviveRestore() throws {
-        let name = "LuminaCoreTests.native-playback-gestures.\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
-        defer { defaults.removePersistentDomain(forName: name) }
+        let defaults = try emptyDefaults()
 
         let defaultsPreferences = NativePlaybackPreferences(defaults: defaults)
         XCTAssertTrue(defaultsPreferences.videoGesturesEnabled)
@@ -74,9 +70,7 @@ final class NativePlaybackPreferencesTests: XCTestCase {
     }
 
     func testLanguageMatchingAndSubtitleModesChooseOnlyPermittedTracks() throws {
-        let name = "LuminaCoreTests.native-playback.\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
-        defer { defaults.removePersistentDomain(forName: name) }
+        let defaults = try emptyDefaults()
         let preferences = NativePlaybackPreferences(defaults: defaults)
         let streams = [
             PlaybackStream(index: 1, type: .audio, label: "French", language: "fra", isDefault: true),

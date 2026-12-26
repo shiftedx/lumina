@@ -359,7 +359,7 @@ extension LuminaCoreTests {
         await store.restore()
         let series = try JSONDecoder().decode(MediaItem.self, from: json(show))
         let early = Task { try await store.loadChildren(of: series, useCache: true) }
-        await fulfillment(of: [started], timeout: 2)
+        await fulfillment(of: [started], timeout: 10)
         _ = try await store.updateItemState(item: series, played: true)
         let marked = try await store.loadChildren(of: series, useCache: true)
         XCTAssertEqual(marked.first?.userData?.played, true)

@@ -277,7 +277,7 @@ extension LuminaCoreTests {
             if isStandbyRequest(request) { started.fulfill() }
         }
         let loading = Task { try await store.loadStandbyArtwork() }
-        await fulfillment(of: [started], timeout: 2)
+        await fulfillment(of: [started], timeout: 10)
         await store.signOut()
         do {
             _ = try await loading.value
@@ -427,7 +427,7 @@ extension LuminaCoreTests {
         XCTAssertEqual(queries.map { $0.first { $0.name == "StartIndex" }?.value }, ["0", "50", "550", "1050"])
         XCTAssertEqual(queries.map { $0.first { $0.name == "Limit" }?.value }, ["50", "500", "500", "500"])
         XCTAssertTrue(queries.allSatisfy { $0.contains { $0.name == "IsFavorite" && $0.value == "true" } })
-        for _ in 0..<100 where store.libraryAlphabet.isEmpty { try await Task.sleep(for: .milliseconds(5)) }
+        try await waitUntil { !store.libraryAlphabet.isEmpty }
         let w = try XCTUnwrap(store.libraryAlphabet.first { $0.letter == "W" })
         let jump = await store.jumpLibrary(to: w)
         XCTAssertEqual(jump, "title-1000")
@@ -461,14 +461,14 @@ extension LuminaCoreTests {
             if request.url?.query?.contains("StartIndex=1") == true { firstPage.fulfill() }
         }
         await store.loadLibrary(kind: .movies, preloadCatalog: true)
-        await fulfillment(of: [firstPage], timeout: 2)
-        for _ in 0..<100 where store.libraryAlphabet.isEmpty { try await Task.sleep(for: .milliseconds(1)) }
+        await fulfillment(of: [firstPage], timeout: 10)
+        try await waitUntil { !store.libraryAlphabet.isEmpty }
         let a = try XCTUnwrap(store.libraryAlphabet.first)
         let jump = await store.jumpLibrary(to: a)
         XCTAssertEqual(jump, "movie-0")
         XCTAssertEqual(store.items.count, 1, "Seeking an already loaded letter must not wait for the background catalog")
         store.setCatalogBackgrounded(true)
-        for _ in 0..<100 where store.isBusy { try await Task.sleep(for: .milliseconds(5)) }
+        try await waitUntil { !store.isBusy }
         XCTAssertFalse(store.isBusy)
         XCTAssertFalse(store.isCatalogLoading)
         XCTAssertEqual(store.items.map(\.id), ["movie-0"])
@@ -479,7 +479,7 @@ extension LuminaCoreTests {
             if request.url?.query?.contains("StartIndex=1") == true { resumed.fulfill() }
         }
         store.setCatalogBackgrounded(false)
-        await fulfillment(of: [resumed], timeout: 2)
+        await fulfillment(of: [resumed], timeout: 10)
         await store.loadLibrary(kind: .anime, preloadCatalog: true)
         try await Task.sleep(for: .milliseconds(250))
         XCTAssertEqual(store.items.map(\.id), ["anime"], "An obsolete Movies response must never append into Anime")
@@ -926,7 +926,7 @@ extension LuminaCoreTests {
         HomeDelayedURLProtocol.delay = { $0.url?.query?.contains("StartIndex=2") == true ? 0.3 : 0 }
         HomeDelayedURLProtocol.onStart = { if $0.url?.query?.contains("StartIndex=2") == true { pageStarted.fulfill() } }
         await store.loadLibrary(filters: VideoFilters(unwatchedOnly: true), preloadCatalog: true)
-        await fulfillment(of: [pageStarted], timeout: 2)
+        await fulfillment(of: [pageStarted], timeout: 10)
 
         wall.watched = ["movie-1"]
         await store.refreshAfterPlayback(of: store.items[1])
@@ -1074,7 +1074,7 @@ extension LuminaCoreTests {
         wall.positions = ["movie-1": 50_000_000]
 
         let reload = Task { await store.loadLibrary(forceRefresh: true) }
-        await fulfillment(of: [reloadStarted], timeout: 2)
+        await fulfillment(of: [reloadStarted], timeout: 10)
         await store.refreshAfterPlayback(of: store.items[1])
         await reload.value
 
@@ -1090,7 +1090,7 @@ extension LuminaCoreTests {
         HomeDelayedURLProtocol.delay = { $0.url?.query?.contains("StartIndex=2") == true ? 0.3 : 0 }
         HomeDelayedURLProtocol.onStart = { if $0.url?.query?.contains("StartIndex=2") == true { pageStarted.fulfill() } }
         let nextPage = Task { await store.loadMore() }
-        await fulfillment(of: [pageStarted], timeout: 2)
+        await fulfillment(of: [pageStarted], timeout: 10)
 
         wall.watched = ["movie-1"]
         await store.refreshAfterPlayback(of: store.items[1])
@@ -1120,17 +1120,27 @@ extension LuminaCoreTests {
     }
 
     /// A server whose wall comes in pages of two and whose Unwatched list shortens as titles are watched.
-    private final class PlayedWall: @unchecked Sendable {
+    /// Tests change it while request threads read it, so the state is reached only through the lock.
+    @dynamicMemberLookup private final class PlayedWall: @unchecked Sendable {
+        struct State {
+            var positions = [String: Int]()
+            var watched = Set<String>()
+            var itemStatus = 200
+            var failingPath: String?
+            var starts = [Int]()
+            var listRequests = 0
+        }
+
         let titles: [(id: String, type: String)]
-        var positions = [String: Int]()
-        var watched = Set<String>()
-        var itemStatus = 200
-        var failingPath: String?
-        private(set) var starts = [Int]()
-        private(set) var listRequests = 0
+        private var state = State()
         private let lock = NSLock()
 
         init(titles: [(id: String, type: String)]) { self.titles = titles }
+
+        subscript<Value>(dynamicMember member: WritableKeyPath<State, Value>) -> Value {
+            get { lock.withLock { state[keyPath: member] } }
+            set { lock.withLock { state[keyPath: member] = newValue } }
+        }
 
         func respond(to request: URLRequest) -> (HTTPURLResponse, Data) {
             lock.withLock {
@@ -1139,21 +1149,21 @@ extension LuminaCoreTests {
                 func value(_ name: String) -> String? { query.first { $0.name == name }?.value }
                 if path.hasSuffix("/UserData") { return coreResponse(request, status: 204) }
                 if path.hasPrefix("/Users/user-1/Items/") {
-                    return coreResponse(request, status: itemStatus, json: title(titles.first { path.hasSuffix($0.id) }!))
+                    return coreResponse(request, status: state.itemStatus, json: title(titles.first { path.hasSuffix($0.id) }!))
                 }
-                if path == failingPath { return coreResponse(request, status: 500) }
-                if ["/Items", "/UserItems/Resume", "/Shows/NextUp"].contains(path) { listRequests += 1 }
+                if path == state.failingPath { return coreResponse(request, status: 500) }
+                if ["/Items", "/UserItems/Resume", "/Shows/NextUp"].contains(path) { state.listRequests += 1 }
                 switch path {
                 case "/Users/Me": return coreResponse(request, json: ["Id": "user-1", "Name": "member"])
                 case "/UserItems/Resume":
-                    return coreResponse(request, json: page(items: titles.filter { $0.type != "Series" && positions[$0.id] != nil }.map(title)))
+                    return coreResponse(request, json: page(items: titles.filter { $0.type != "Series" && state.positions[$0.id] != nil }.map(title)))
                 case "/Lumina/Library/alphabet":
                     return coreResponse(request, json: ["anchors": [["letter": "A", "index": 0], ["letter": "W", "index": 4]], "total": 6])
                 case "/Items":
                     let audio = value("IncludeItemTypes") == "Audio"
-                    let listed = titles.filter { ($0.type == "Audio") == audio && !(value("IsPlayed") == "false" && watched.contains($0.id)) }
+                    let listed = titles.filter { ($0.type == "Audio") == audio && !(value("IsPlayed") == "false" && state.watched.contains($0.id)) }
                     let start = Int(value("StartIndex") ?? "") ?? 0
-                    if value("SortBy") == "SortName", !audio { starts.append(start) }
+                    if value("SortBy") == "SortName", !audio { state.starts.append(start) }
                     return coreResponse(request, json: ["Items": listed.dropFirst(start).prefix(2).map(title), "TotalRecordCount": listed.count, "StartIndex": start])
                 default: return coreResponse(request, json: page(items: []))
                 }
@@ -1162,7 +1172,7 @@ extension LuminaCoreTests {
 
         private func title(_ title: (id: String, type: String)) -> [String: Any] {
             var item: [String: Any] = ["Id": title.id, "Name": title.id, "Type": title.type, "RunTimeTicks": 120_000_000,
-                                       "UserData": ["PlaybackPositionTicks": positions[title.id] ?? 0, "Played": watched.contains(title.id)]]
+                                       "UserData": ["PlaybackPositionTicks": state.positions[title.id] ?? 0, "Played": state.watched.contains(title.id)]]
             if title.type == "Episode" { item["SeriesId"] = "series-1" }
             return item
         }

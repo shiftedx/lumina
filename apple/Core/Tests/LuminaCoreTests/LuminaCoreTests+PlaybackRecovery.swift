@@ -359,9 +359,7 @@ extension LuminaCoreTests {
 
     func testPreparePlaybackAppliesDeviceLanguageChoicesToTheSelectedSource() async throws {
         let saved = LuminaSession(serverURL: URL(string: "http://127.0.0.1:8765")!, accessToken: "test-token", userID: "user-1", username: "member", serverName: "Lumina", deviceID: "test-device")
-        let defaultsName = "LuminaCoreTests.playback-preferences.\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: defaultsName))
-        defer { defaults.removePersistentDomain(forName: defaultsName) }
+        let defaults = try emptyDefaults()
         let preferences = NativePlaybackPreferences(defaults: defaults)
         preferences.preferredAudioLanguages = ["en"]
         preferences.preferredSubtitleLanguages = ["es"]
@@ -416,9 +414,7 @@ extension LuminaCoreTests {
 
     func testPreparePlaybackUsesServerHLSForSelectedExternalSubtitleOnDirectMP4() async throws {
         let saved = LuminaSession(serverURL: URL(string: "http://127.0.0.1:8765")!, accessToken: "test-token", userID: "user-1", username: "member", serverName: "Lumina", deviceID: "test-device")
-        let defaultsName = "LuminaCoreTests.external-subtitle-hls.\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: defaultsName))
-        defer { defaults.removePersistentDomain(forName: defaultsName) }
+        let defaults = try emptyDefaults()
         let preferences = NativePlaybackPreferences(defaults: defaults)
         preferences.preferredSubtitleLanguages = ["es"]
         preferences.subtitleMode = .always
@@ -475,9 +471,7 @@ extension LuminaCoreTests {
     func testPreparePlaybackKeepsMarkedM2TSExternalSubtitleDirectAndUnmarkedFallsBackToHLS() async throws {
         let saved = LuminaSession(serverURL: URL(string: "http://127.0.0.1:8765")!, accessToken: "test-token", userID: "user-1", username: "member", serverName: "Lumina", deviceID: "test-device")
         for (marked, expectedRequests) in [(true, 1), (false, 2)] {
-            let defaultsName = "LuminaCoreTests.m2ts-external-subtitle.\(UUID().uuidString)"
-            let defaults = try XCTUnwrap(UserDefaults(suiteName: defaultsName))
-            defer { defaults.removePersistentDomain(forName: defaultsName) }
+            let defaults = try emptyDefaults()
             let preferences = NativePlaybackPreferences(defaults: defaults)
             preferences.preferredSubtitleLanguages = ["es"]
             preferences.subtitleMode = .always

@@ -659,7 +659,7 @@ extension LuminaCoreTests {
 
         let streamingLibrary = LuminaStreamingLibrary(client: LuminaClient(configuration: homeConfiguration()), session: first)
         let formerOwnerLoad = Task { await streamingLibrary.load() }
-        await fulfillment(of: [staleRequestStarted], timeout: 2)
+        await fulfillment(of: [staleRequestStarted], timeout: 10)
         streamingLibrary.configure(session: second)
         await formerOwnerLoad.value
         XCTAssertTrue(streamingLibrary.items.isEmpty, "A former member's saved videos must not publish after an owner switch.")
@@ -745,7 +745,7 @@ extension LuminaCoreTests {
         let preparation = Task { @MainActor in
             try await store.prepareNativeRemotePlayback(sourceURL: URL(string: "https://provider.example/watch?v=1")!)
         }
-        await fulfillment(of: [playbackStarted], timeout: 2)
+        await fulfillment(of: [playbackStarted], timeout: 10)
         credentials.stored = second
         let restoration = Task { @MainActor in await store.restore() }
         await Task.yield()

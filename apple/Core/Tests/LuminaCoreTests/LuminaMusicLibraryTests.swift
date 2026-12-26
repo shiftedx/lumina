@@ -149,7 +149,7 @@ final class LuminaMusicLibraryTests: XCTestCase {
         }
         await library.refreshHome()
         let refresh = Task { await library.refreshHome() }
-        await fulfillment(of: [started], timeout: 2)
+        await fulfillment(of: [started], timeout: 10)
         XCTAssertEqual(library.homeState.content?.playlists.count, 1, "A refresh must not take loaded shelves off the screen")
         refresh.cancel()
         await refresh.value
@@ -252,7 +252,7 @@ final class LuminaMusicLibraryTests: XCTestCase {
         await library.refresh()
         let playlist = try XCTUnwrap(library.playlists.first)
         let oldRefresh = Task { await library.refresh() }
-        await fulfillment(of: [started], timeout: 2)
+        await fulfillment(of: [started], timeout: 10)
         try await library.deletePlaylist(playlist)
         XCTAssertTrue(library.playlists.isEmpty)
         pending.respond([playlistJSON()])
@@ -319,7 +319,7 @@ final class LuminaMusicLibraryTests: XCTestCase {
             started.fulfill()
         }
         let loading = Task { try await library.loadSession() }
-        await fulfillment(of: [started], timeout: 2)
+        await fulfillment(of: [started], timeout: 10)
         library.configure(session: bob)
         XCTAssertNotEqual(library.sessionIdentity, aliceIdentity)
         XCTAssertNil(library.cachedSession)

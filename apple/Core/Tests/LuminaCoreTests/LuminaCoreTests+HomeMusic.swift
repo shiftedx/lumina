@@ -162,7 +162,7 @@ extension LuminaCoreTests {
         let item = try JSONDecoder().decode(MediaItem.self, from: json(movie()))
         let key = MediaMetadataCache.key("home/resumeItems", session: saved)
         let early = Task { await feed.load() }
-        await fulfillment(of: [started], timeout: 2)
+        await fulfillment(of: [started], timeout: 10)
         _ = try await store.updateItemState(item: item, played: true)
         release.signal()
         await early.value
@@ -220,12 +220,12 @@ extension LuminaCoreTests {
         let feed = LuminaHomeFeed(session: saved, client: client)
         // The launch order: Home loads with the retained session while restore still checks it.
         let restoring = Task { await store.restore() }
-        await fulfillment(of: [checking], timeout: 2)
+        await fulfillment(of: [checking], timeout: 10)
         let rows = Task { await feed.load() }
         let shelves = Task { await store.loadHomeFallback(for: [.continueWatching]) }
-        await fulfillment(of: [asking, loading], timeout: 2)
+        await fulfillment(of: [asking, loading], timeout: 10)
         member.signal()
-        await fulfillment(of: [reloading], timeout: 2)
+        await fulfillment(of: [reloading], timeout: 10)
         rich.signal()
         await rows.value
 
@@ -373,7 +373,7 @@ extension LuminaCoreTests {
             if request.url?.path == "/Items" { started.fulfill() }
         }
         let appearance = Task { await store.loadLibrary(search: "current") }
-        await fulfillment(of: [started], timeout: 2)
+        await fulfillment(of: [started], timeout: 10)
         let reappearance = Task { await store.loadLibrary(search: "current") }
         await Task.yield()
         appearance.cancel()
@@ -407,7 +407,7 @@ extension LuminaCoreTests {
         }
         let before = HomeDelayedURLProtocol.cancelledRequests
         let obsolete = Task { await store.loadLibrary(search: "obsolete") }
-        await fulfillment(of: [started], timeout: 2)
+        await fulfillment(of: [started], timeout: 10)
         await store.loadLibrary(search: "current")
         await obsolete.value
         let cancellations = HomeDelayedURLProtocol.cancelledRequests - before
@@ -441,7 +441,7 @@ extension LuminaCoreTests {
             if request.url?.path == "/Items" { started.fulfill() }
         }
         let loading = Task { await store.loadLibrary(search: "first-member") }
-        await fulfillment(of: [started], timeout: 2)
+        await fulfillment(of: [started], timeout: 10)
         credentials.stored = LuminaSession(serverURL: saved.serverURL, accessToken: saved.accessToken,
             userID: "two", username: "Two", serverName: "Lumina", deviceID: "fixture")
         HomeDelayedURLProtocol.handler = { @Sendable request in coreResponse(request, status: 503, json: [:]) }

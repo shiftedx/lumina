@@ -577,6 +577,8 @@ struct TVVideoCollectionView: View {
         guard selectedSeasonID != season.id || episodes.isEmpty else { return }
         seasonTask?.cancel()
         returnEpisodeID = nil
+        errorMessage = nil
+        actionError = nil
         cancelPlaybackPreparation()
         if let cached = seasonEpisodes[season.id] {
             isLoadingSeason = false
@@ -588,8 +590,6 @@ struct TVVideoCollectionView: View {
         let generation = UUID()
         seasonGeneration = generation
         isLoadingSeason = true
-        errorMessage = nil
-        actionError = nil
         seasonTask = Task {
             defer { if seasonGeneration == generation { isLoadingSeason = false; seasonTask = nil } }
             do {
@@ -623,7 +623,7 @@ struct TVVideoCollectionView: View {
             }
             guard var season = seasons.first(where: { $0.id == target.seasonID }),
                   var loaded = try? await store.loadChildren(of: season, useCache: true), !Task.isCancelled else { return }
-            let keepsChoice = selectedEpisodeID != playerEpisodeID
+            let keepsChoice = playerEpisodeID == nil || selectedEpisodeID != playerEpisodeID
             if keepsChoice, season.id != selectedSeasonID {
                 // The season on screen holds the episode just played. Picking another season cancels this task.
                 guard let shown = seasons.first(where: { $0.id == selectedSeasonID }),

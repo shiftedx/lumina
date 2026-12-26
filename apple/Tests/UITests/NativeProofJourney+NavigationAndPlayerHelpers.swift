@@ -25,13 +25,22 @@ extension NativeProofJourney {
             .matching(NSPredicate(format: "label == %@", "Not Now"))
             .firstMatch
 
+        func destinationIsReady() -> Bool {
+            // In portrait the iPad puts Account inside Home’s Browse menu.
+            if waitsForAccount, UIDevice.current.userInterfaceIdiom == .pad {
+                let browse = element("homeBrowseMenu")
+                if hasVisibleFrame(browse), browse.isEnabled, browse.isHittable { return true }
+            }
+            let control = waitsForAccount ? destinationControl("Account") : element("homeScreen")
+            return hasVisibleFrame(control) && control.isEnabled && (!waitsForAccount || control.isHittable)
+        }
+
         // Saving a password is an OS-owned interruption. A direct tap can wait
         // for the sheet's dismissal before returning, so it must not share the
         // same predicate deadline as the destination assertion.
         guard waitUntil(timeout: 25, condition: {
             if prompt.exists || promptTitle.exists { return true }
-            let control = waitsForAccount ? self.destinationControl("Account") : self.element("homeScreen")
-            return self.hasVisibleFrame(control) && control.isEnabled && (!waitsForAccount || control.isHittable)
+            return destinationIsReady()
         }) else {
             throw ProofFailure.timeout("Timed out waiting for password storage or post-login navigation.")
         }
@@ -50,8 +59,7 @@ extension NativeProofJourney {
         // The system sheet replaces the accessibility snapshot. Resolve the
         // destination only after it is gone instead of retaining a stale row.
         guard waitUntil(timeout: 25, condition: {
-            let control = waitsForAccount ? self.destinationControl("Account") : self.element("homeScreen")
-            return self.hasVisibleFrame(control) && control.isEnabled && (!waitsForAccount || control.isHittable)
+            return destinationIsReady()
         }) else {
             throw ProofFailure.timeout("Timed out waiting for post-login navigation after declining password storage.")
         }

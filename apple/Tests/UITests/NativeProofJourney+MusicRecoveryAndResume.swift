@@ -495,7 +495,8 @@ extension NativeProofJourney {
         #else
         try browseFromMusicHome()
         try waitForExistence(album, timeout: 25, named: name)
-        return album
+        // SwiftUI can expose the grid item as a group around its actionable button.
+        return album.elementType == .button ? album : album.buttons.firstMatch
         #endif
     }
 

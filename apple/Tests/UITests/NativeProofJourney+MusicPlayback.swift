@@ -1121,20 +1121,16 @@ extension NativeProofJourney {
 
         XCUIRemote.shared.press(.menu)
         XCTAssertTrue(waitUntil(timeout: 5) { artist.hasFocus }, "Back from artist detail must immediately restore the album’s artist button.")
+        // Reopen the album at the top of the track list. From Artist the
+        // action column extends below the last track, so Right has no neighbor.
+        XCUIRemote.shared.press(.menu)
+        XCTAssertTrue(waitUntil(timeout: 8) { album.hasFocus })
+        XCUIRemote.shared.press(.select)
+        let track = element("musicItem-\(fixture.audioTrackID)")
         let radio = element("tvTrackRadio-\(fixture.audioTrackID)")
         try waitForExistence(radio, timeout: 20, named: "track radio")
         let beforeTrack = try await api.musicJSON(identity: identity, path: "session") as? [String: Any]
-        // Enter the track column before moving across the row to Track Radio.
-        // A diagonal search from Artist can cycle between Play and File details.
-        let track = element("musicItem-\(fixture.audioTrackID)")
-        let second = element("musicItem-\(fixture.audioSecondTrackID)")
-        let details = element("musicFileDetails")
-        XCUIRemote.shared.press(.right)
-        guard waitUntil(timeout: 5, condition: { track.hasFocus || second.hasFocus || details.hasFocus }) else {
-            throw ProofFailure.ui("Right from Artist must enter the track listing.")
-        }
-        if !track.hasFocus { XCUIRemote.shared.press(second.hasFocus ? .up : .down) }
-        XCTAssertTrue(waitUntil(timeout: 5) { track.hasFocus })
+        XCTAssertTrue(focus(track, timeout: 15), "The first track must be reachable from the album header.")
         XCUIRemote.shared.press(.right)
         XCTAssertTrue(waitUntil(timeout: 5) { radio.hasFocus })
         XCUIRemote.shared.press(.select)

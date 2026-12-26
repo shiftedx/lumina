@@ -48,38 +48,57 @@ export default function PhotoViewer({ photos, photoId, onClose, onNearEnd, onPat
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const albumsRequested = useRef(false);
-  const faceRequest = useRef<string | null>(null);
+  const [peopleRevision, setPeopleRevision] = useState(0);
+  const invalidatePeople = () => {
+    setPeople(null);
+    setPeopleRevision((revision) => revision + 1);
+  };
   useEffect(() => { setIndex(Math.max(0, photos.findIndex((photo) => photo.id === photoId))); }, [photoId]);
   const current = photos[index];
-  useEffect(() => { setTitle(current?.title ?? ''); setVisibility(current?.visibility ?? 'private'); setError(null); setFaces(null); setPeople(null); faceRequest.current = null; }, [current?.id]);
+  useEffect(() => { setTitle(current?.title ?? ''); setVisibility(current?.visibility ?? 'private'); setError(null); }, [current?.id]);
   useEffect(() => {
     if (!details || albums !== null || albumsRequested.current) return;
     albumsRequested.current = true;
     void listPhotoAlbums().then((page) => setAlbums(page.items), (failure: unknown) => { setAlbums([]); setError(failure instanceof Error ? failure.message : 'Albums are unavailable.'); });
   }, [details, albums]);
   useEffect(() => {
-    if (!details || !current?.can_edit || faceRequest.current === current.id) return undefined;
+    setFaces(null);
+    setNamingFace(null);
+    setPersonName('');
+    if (!details || !current?.can_edit) return;
     const controller = new AbortController();
-    faceRequest.current = current.id;
+    void listPhotoFaces(current.id, controller.signal).then((page) => {
+      if (!controller.signal.aborted) setFaces(page.items);
+    }, (failure: unknown) => {
+      if (!controller.signal.aborted) setError(failure instanceof Error ? failure.message : 'Face suggestions are unavailable.');
+    });
+    return () => controller.abort();
+  }, [current?.can_edit, current?.id, details]);
+  // PhotosSurface is keyed by member, and only the owner can edit a photo.
+  useEffect(() => {
+    if (!current?.can_edit) {
+      setPeople(null);
+      return;
+    }
+    if (!details || people !== null) return;
+    const controller = new AbortController();
     const allPeople = async () => {
       const items: PhotoPerson[] = [];
       let offset: number | null = 0;
-      while (offset !== null) {
+      while (offset !== null && !controller.signal.aborted) {
         const page = await listPhotoPeople(true, controller.signal, offset, 200);
         items.push(...page.items);
         offset = page.next_offset ?? null;
       }
       return items;
     };
-    void Promise.all([listPhotoFaces(current.id, controller.signal), allPeople()]).then(([facePage, peoplePage]) => {
-      if (controller.signal.aborted) return;
-      setFaces(facePage.items); setPeople(peoplePage);
+    void allPeople().then((items) => {
+      if (!controller.signal.aborted) setPeople(items);
     }, (failure: unknown) => {
-      if (controller.signal.aborted) return;
-      setFaces([]); setPeople([]); setError(failure instanceof Error ? failure.message : 'Face suggestions are unavailable.');
+      if (!controller.signal.aborted) setError(failure instanceof Error ? failure.message : 'People are unavailable.');
     });
-    return () => { controller.abort(); faceRequest.current = null; };
-  }, [current?.can_edit, current?.id, details]);
+    return () => controller.abort();
+  }, [current?.can_edit, details, people, peopleRevision]);
   const originalUrl = photoUrl(current?.original_url ?? null);
   const slides = useMemo(() => photos.map((photo) => ({
     src: photoUrl(photo.preview_url) ?? '',
@@ -121,6 +140,7 @@ export default function PhotoViewer({ photos, photoId, onClose, onNearEnd, onPat
     setSaving(true); setError(null);
     try {
       await assignPhotoFace(face.id, personId);
+      invalidatePeople();
       setFaces((items) => items?.map((item) => item.id === face.id ? { ...item, person_id: personId } : item) ?? null);
     } catch (failure) { setError(failure instanceof Error ? failure.message : 'Lumina could not correct that face.'); }
     finally { setSaving(false); }
@@ -130,7 +150,7 @@ export default function PhotoViewer({ photos, photoId, onClose, onNearEnd, onPat
     setSaving(true); setError(null);
     try {
       const { person } = await splitPhotoPerson(face.person_id, [face.id]);
-      setPeople((items) => items ? [...items, person] : [person]);
+      invalidatePeople();
       setFaces((items) => items?.map((item) => item.id === face.id ? { ...item, person_id: person.id } : item) ?? null);
     } catch (failure) { setError(failure instanceof Error ? failure.message : 'Lumina could not separate that face.'); }
     finally { setSaving(false); }
@@ -140,7 +160,7 @@ export default function PhotoViewer({ photos, photoId, onClose, onNearEnd, onPat
     setSaving(true); setError(null);
     try {
       const { person } = await createPhotoPerson(personName.trim(), [namingFace.id]);
-      setPeople((items) => items && !items.some((item) => item.id === person.id) ? [...items, person] : items ?? [person]);
+      invalidatePeople();
       const nextFaces = (faces ?? []).map((face) => face.id === namingFace.id ? { ...face, person_id: person.id } : face);
       setFaces(nextFaces);
       onPatch({ ...current, person_ids: [...new Set(nextFaces.flatMap((face) => face.person_id ? [face.person_id] : []))] });
@@ -148,7 +168,7 @@ export default function PhotoViewer({ photos, photoId, onClose, onNearEnd, onPat
     } catch (failure) { setError(failure instanceof Error ? failure.message : 'Lumina could not name that person.'); }
     finally { setSaving(false); }
   };
-  if (namingFace) return <Dialog busy={saving} footer={<><Button onClick={() => setNamingFace(null)} variant="quiet">Cancel</Button><Button disabled={!personName.trim()} onClick={() => void nameFace()} variant="primary">Save person</Button></>} onClose={() => setNamingFace(null)} open size="sm" title="Name this person"><label className="ph-field">Name<Input autoFocus maxLength={120} onChange={(event) => setPersonName(event.target.value)} value={personName} /></label>{error ? <p className="ph-viewer-error" role="alert">{error}</p> : null}</Dialog>;
+  if (current?.can_edit && namingFace) return <Dialog busy={saving} footer={<><Button onClick={() => setNamingFace(null)} variant="quiet">Cancel</Button><Button disabled={!personName.trim()} onClick={() => void nameFace()} variant="primary">Save person</Button></>} onClose={() => setNamingFace(null)} open size="sm" title="Name this person"><label className="ph-field">Name<Input autoFocus maxLength={120} onChange={(event) => setPersonName(event.target.value)} value={personName} /></label>{error ? <p className="ph-viewer-error" role="alert">{error}</p> : null}</Dialog>;
   return (
     <Lightbox
       animation={{ fade: 180, swipe: 360 }}
@@ -170,7 +190,7 @@ export default function PhotoViewer({ photos, photoId, onClose, onNearEnd, onPat
           <Button busy={saving} icon={<Heart fill={current.favorite ? 'currentColor' : 'none'} />} onClick={() => void favorite()} pressed={current.favorite} variant="secondary">{current.favorite ? 'Favorited' : 'Add favorite'}</Button>
           {current.can_edit ? <><label>Title<Input maxLength={500} onChange={(event) => setTitle(event.target.value)} value={title} /></label><label>Who can see this<Select aria-label="Photo visibility" onChange={(event) => setVisibility(event.target.value as PhotoVisibility)} value={visibility}><option value="private">Only me</option><option value="shared">Household</option></Select></label><Button busy={saving} icon={<Save />} onClick={() => void save()} variant="primary">Save details</Button></> : null}
           {albums?.length ? <fieldset><legend>Albums</legend>{albums.filter((item) => item.can_edit).map((item) => <Checkbox checked={current.album_ids.includes(item.id)} disabled={saving} key={item.id} label={item.name} onChange={(event) => void album(item, event.target.checked)} />)}</fieldset> : null}
-          {faces?.length ? <fieldset className="ph-face-corrections"><legend>People in this photo</legend><p>These are suggestions. Correct any face that is in the wrong group.</p>{faces.map((face, faceIndex) => <div className="ph-face-correction" key={face.id}>
+          {current.can_edit && faces?.length ? <fieldset className="ph-face-corrections"><legend>People in this photo</legend><p>These are suggestions. Correct any face that is in the wrong group.</p>{faces.map((face, faceIndex) => <div className="ph-face-correction" key={face.id}>
             {photoUrl(face.thumbnail_url) ? <img alt="" src={photoUrl(face.thumbnail_url) ?? undefined} /> : <span aria-hidden="true" />}
             <label>Face {faceIndex + 1}<Select aria-label={`Person for face ${faceIndex + 1}`} disabled={saving} onChange={(event) => void assignFace(face, event.target.value || null)} value={face.person_id ?? ''}><option value="">Not grouped</option>{face.person_id && !people?.some((person) => person.id === face.person_id) ? <option value={face.person_id}>Current group</option> : null}{people?.map((person) => <option key={person.id} value={person.id}>{person.name || `Unnamed group · ${person.photo_count} photos`}</option>)}</Select></label>
             <div className="ph-face-actions"><Button disabled={saving} onClick={() => { setNamingFace(face); setPersonName(''); }} variant="quiet">Name person</Button>{face.person_id ? <Button disabled={saving} onClick={() => void splitFace(face)} variant="quiet">Separate into new group</Button> : null}</div>

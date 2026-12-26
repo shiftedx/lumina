@@ -1,10 +1,12 @@
 Lumina native cinema beta — iPhone, iPad, and Apple TV
 
-Build 400 adds labels to the Apple TV menu and changes how Back returns you to the menu and your last selection. Please try clicks and swipes on a real remote.
+Build 401 changes Apple TV Home navigation and improves library browsing, artwork caching and music queues. Please try a mix of saved and streamed tracks.
 
 Connect to your existing Lumina household server with a member account. Enable the connected-app API on the server and allow local-network access for a LAN server.
 
 On Apple TV
+• From Play or Watchlist, press Up once. Home should highlight without a white selection on the movie title. Move Right to Library, Requests (when enabled), and Search. Try both clicks and swipes, then go back Left.
+• Use Details beside Watchlist to open the featured movie. Change features with the carousel controls and check that Details opens the selected title.
 • From Home, resume the first Continue Watching title. Count the presses and tell us if it takes more than five.
 • Open Library, scroll several pages, play a film, then press Back twice. Check that the same film is selected and that the film page offers Resume when you reopen it.
 • From a deep row, press Back to reach Library in the header. Press Down to return to your title. Try the same thing in Music and Streaming.
@@ -15,9 +17,14 @@ On Apple TV
 • Leave and reopen the app. Check your saved position and the last Library category.
 
 On iPhone and iPad
+• Start an album from Music, pause, leave the app and return. Check that the track stays paused and resumes from the same point.
+• Play a video, close it and return to Library with a swipe on iPhone or Back on iPad. Reopen it and check Resume. Try compatible playback too.
+• Scroll a long library in both directions. Check for stalls, wrong posters or a title opening the wrong detail page.
 • Play a video from the Home banner, then return to Home. Check Continue Watching without pulling to refresh.
 • If Home loses its connection, try again once the server is reachable. Check Continue Watching and Next Up.
 • In light mode, scroll past the Home banner and check the status bar.
+
+On all devices, try Repeat All with the queue set to Wait. Remove a pending request after the last track and check that playback wraps to the first track.
 
 On all devices, check that video and sound stay in sync during direct and compatible playback. Converted playback needs the matching server fix. Physical HDR, Dolby Vision, Atmos and HDMI frame-rate matching still need device testing.
 

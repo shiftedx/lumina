@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -267,22 +267,46 @@ describe('BookReader', () => {
     const chapters = Array.from({ length: 4 }, (_, index) => ({ label: `Chapter ${index + 1}` }));
     api.getBookReader.mockResolvedValue(ebookManifest({ chapters }));
     const thirdSignals: AbortSignal[] = [];
+    const readOpening = vi.fn(() => 'Opening chapter');
+    const onBookChange = vi.fn();
+    let finishPrefetch!: () => void;
+    const prefetch = new Promise<void>((resolve) => { finishPrefetch = resolve; });
     api.getBookChapter.mockImplementation(async (_id: string, index: number, signal?: AbortSignal) => {
-      if (index === 0) return { nodes: [{ tag: 'p', text: 'Opening chapter' }] };
-      if (index === 1) return { nodes: [{ tag: 'p', text: 'Prefetched chapter' }] };
+      if (index === 0) return { nodes: [{ tag: 'p', get text() { return readOpening(); } }] };
+      if (index === 1) {
+        await prefetch;
+        return { nodes: [{ tag: 'p', id: 'start', text: 'Prefetched chapter' }, { tag: 'a', anchor: 'start', text: 'Jump to start' }] };
+      }
       if (signal) thirdSignals.push(signal);
       return new Promise(() => undefined);
     });
-    const view = render(<BookReader bookId="ebook-1" onBack={vi.fn()} onBookChange={vi.fn()} userId="books-member" />);
+    const view = render(<BookReader bookId="ebook-1" onBack={vi.fn()} onBookChange={onBookChange} userId="books-member" />);
 
     await screen.findByText('Opening chapter');
     await waitFor(() => expect(api.getBookChapter.mock.calls.map((call) => call[1])).toEqual([0, 1]));
+    readOpening.mockClear();
+    await act(async () => { finishPrefetch(); });
+    expect(readOpening).not.toHaveBeenCalled();
+    await nextFrame();
+    const panel = screen.getByLabelText('Book chapter');
+    Object.defineProperties(panel, { scrollHeight: { value: 1000 }, clientHeight: { value: 500 } });
+    panel.scrollTop = 250;
+    fireEvent.scroll(panel);
+    await waitFor(() => expect(onBookChange).toHaveBeenCalledWith(expect.objectContaining({
+      progress: expect.objectContaining({ unit_index: 0, offset: 0.5 }),
+    })));
+    expect(readOpening).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole('button', { name: 'Next' }));
     await screen.findByText('Prefetched chapter');
     await nextFrame();
     await nextFrame();
 
     expect(api.getBookChapter.mock.calls.map((call) => call[1])).toEqual([0, 1, 2]);
+    const target = screen.getByText('Prefetched chapter');
+    target.scrollIntoView = vi.fn();
+    fireEvent.click(screen.getByRole('link', { name: 'Jump to start' }));
+    expect(target.scrollIntoView).toHaveBeenCalledWith({ block: 'start' });
+    expect(document.activeElement).toBe(panel);
     expect(thirdSignals).toHaveLength(1);
     expect(thirdSignals[0].aborted).toBe(false);
     view.unmount();

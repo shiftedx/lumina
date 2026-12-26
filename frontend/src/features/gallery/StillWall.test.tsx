@@ -114,7 +114,13 @@ describe('StillWall', () => {
     vi.spyOn(api, 'listLibrary').mockResolvedValue(page([item]));
     const remove = vi.spyOn(api, 'deleteLibraryFile').mockResolvedValue({ ...item, status: 'missing', media_state: 'quarantined' });
     const restore = vi.spyOn(api, 'restoreLibraryFile').mockResolvedValue(item);
-    const { props } = wall();
+    const { props: previous, rerender } = wall();
+    const card = await screen.findByRole('button', { name: /^Harbor walk at dawn, / });
+    const props = { ...previous, onPlay: vi.fn(), onItemChanged: vi.fn() };
+    rerender(<ToastProvider><StillWall {...props} /></ToastProvider>);
+    await userEvent.click(card);
+    expect(props.onPlay).toHaveBeenCalledWith(item);
+    expect(previous.onPlay).not.toHaveBeenCalled();
     await userEvent.click(await screen.findByRole('button', { name: 'More options for Harbor walk at dawn' }));
     await userEvent.click(screen.getByRole('menuitem', { name: 'Delete from Lumina' }));
     expect(remove).toHaveBeenCalledWith('video-1');
@@ -126,6 +132,7 @@ describe('StillWall', () => {
     expect(restore).toHaveBeenCalledWith('video-1');
     expect(await screen.findByRole('button', { name: /^Harbor walk at dawn, / })).toBeTruthy();
     expect(props.onItemChanged).toHaveBeenLastCalledWith(item);
+    expect(previous.onItemChanged).not.toHaveBeenCalled();
   });
 
   it('keeps the card and says why when the delete fails', async () => {

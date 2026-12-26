@@ -359,13 +359,21 @@ def test_resolution_buckets_for_versions_and_episodes(db_factory) -> None:  # no
         _probe(session, "s-mixed-s1e2-v", 3840, 2160)
         add_series(session, "s-small", "Small", seasons={1: 1})
         _probe(session, "s-small-s1e1-v", 640, 360)
+        add_version(session, "s-private", "s-small-s1e1", kind="episode", visibility="private")
+        add_version(session, "s-missing", "s-small-s1e1", kind="episode", status="missing")
+        add_version(session, "s-extra", "s-small-s1e1", kind="episode", extra_type="trailer")
+        for item_id in ("s-private", "s-missing", "s-extra"):
+            _probe(session, item_id, 3840, 2160)
         session.commit()
 
         def movies(*buckets: str) -> list[str]:
             return _names(session, "member", ("movie",), resolutions=buckets)
 
         def shows(*buckets: str) -> list[str]:
-            return _names(session, "member", ("series",), resolutions=buckets)
+            names = _names(session, "member", ("series",), resolutions=buckets)
+            total = TitleService(session).count(session.get(User, "member"), types=("series",), filters=TitleFilters(resolutions=buckets))
+            assert total == len(names)
+            return names
 
         assert movies("4k") == ["Dual", "UHD", "Wide"]
         assert movies("1080p") == ["Dual", "Scope"]
@@ -373,3 +381,4 @@ def test_resolution_buckets_for_versions_and_episodes(db_factory) -> None:  # no
         assert movies("sd") == ["Gone", "SD"]
         assert movies("4k", "sd") == ["Dual", "Gone", "SD", "UHD", "Wide"]
         assert (shows("4k"), shows("1080p"), shows("720p"), shows("sd")) == (["Mixed"], ["Mixed"], [], ["Small"])
+        assert _names(session, "owner", ("series",), resolutions=("4k",)) == ["Mixed", "Small"]

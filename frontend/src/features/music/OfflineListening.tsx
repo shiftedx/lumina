@@ -14,7 +14,7 @@ const EMPTY_PLAYBACK: MusicEngineState = { index: -1, position: 0, duration: 0, 
 type NativeOfflinePlayback = { audio: HTMLAudioElement; url: string; index: number };
 
 function formatTime(value: number | null | undefined): string {
-  const seconds = Number.isFinite(value) && value !== undefined && value !== null ? Math.max(0, Math.floor(value)) : 0;
+  const seconds = value && Number.isFinite(value) ? Math.max(0, Math.floor(value)) : 0;
   return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
 }
 
@@ -30,10 +30,10 @@ function predictedDecodedBytes(track: OfflineTrack['track']): number | null {
 function offlineMime(track: OfflineTrack['track']): string {
   const codec = (track.codec || '').toLowerCase();
   if (codec.includes('flac')) return 'audio/flac';
-  if (codec.includes('opus') || codec.includes('vorbis') || codec === 'ogg') return 'audio/ogg';
-  if (codec.includes('mp3') || codec.includes('mpeg')) return 'audio/mpeg';
-  if (codec.includes('aac') || codec.includes('m4a')) return 'audio/mp4';
-  if (codec.includes('pcm') || codec.includes('wav')) return 'audio/wav';
+  if (/opus|vorbis|^ogg$/.test(codec)) return 'audio/ogg';
+  if (/mp3|mpeg/.test(codec)) return 'audio/mpeg';
+  if (/aac|m4a/.test(codec)) return 'audio/mp4';
+  if (/pcm|wav/.test(codec)) return 'audio/wav';
   return 'application/octet-stream';
 }
 
@@ -60,11 +60,12 @@ export function OfflineListening() {
   const resumeTrack = useRef<number | null>(null);
   const checkpoint = useMemo(() => owner ? readMusicCheckpoint(owner) : null, [owner, refreshKey]);
   const savedResume = checkpoint?.localOutput !== false && checkpoint
-    && !(checkpoint.unavailablePolicy === 'wait' && checkpoint.entryIndex !== null && checkpoint.entryIndex !== undefined
+    && !(checkpoint.unavailablePolicy === 'wait' && checkpoint.entryIndex != null
       && checkpoint.entries?.[checkpoint.entryIndex]?.kind === 'acquisition'
       && checkpoint.entries[checkpoint.entryIndex].state !== 'playable') ? checkpoint : null;
   const savedTrack = savedResume?.queue[savedResume.index];
-  const resumeIndex = savedTrack ? tracks.findIndex((entry) => entry.track.id === savedTrack.id) : -1;
+  const indexes = useMemo(() => new Map(tracks.map(({ track }, index) => [track.id, index])), [tracks]);
+  const resumeIndex = savedTrack ? indexes.get(savedTrack.id) ?? -1 : -1;
   const checkpointPosition = useRef<{ seconds: number; started: boolean } | null>(null);
 
   useEffect(() => { ownerRef.current = owner; }, [owner]);
@@ -107,7 +108,7 @@ export function OfflineListening() {
       setLoading(false);
     }, (reason) => {
       if (!current) return;
-      setError(messageFor(reason, 'Saved music could not be read from this device.'));
+      setError(messageFor(reason, 'Could not read saved music.'));
       setLoading(false);
     });
     return () => { current = false; };
@@ -116,43 +117,40 @@ export function OfflineListening() {
   useEffect(() => {
     let current = true;
     void enableOfflineShell().catch((reason) => {
-      if (current) setShellError(messageFor(reason, 'The offline page could not finish preparing.'));
+      if (current) setShellError(messageFor(reason, 'Offline setup failed.'));
     });
     return () => { current = false; };
   }, []);
 
   useEffect(() => () => {
     engineRef.current?.dispose();
-    const native = nativeRef.current;
-    if (native) { native.audio.pause(); URL.revokeObjectURL(native.url); }
+    releaseNativeAudio();
   }, []);
 
-  const selected = useMemo(
-    () => tracks.find((entry) => entry.track.id === selectedId) || tracks[playback.index] || tracks[0] || null,
-    [playback.index, selectedId, tracks],
-  );
-  const active = playback.index >= 0 ? tracks[playback.index] || null : null;
-  const selectedIndex = selected ? tracks.findIndex((entry) => entry.track.id === selected.track.id) : -1;
+  const active = tracks[playback.index] ?? null;
+  const selectedIndex = (selectedId ? indexes.get(selectedId) : undefined) ?? (active ? playback.index : tracks.length ? 0 : -1);
+  const selected = tracks[selectedIndex] ?? null;
   const activeCue = selected?.lyrics?.cues.reduce((current, cue, index) => cue.start <= playback.position && active?.track.id === selected.track.id ? index : current, -1) ?? -1;
   const duration = playback.duration || active?.track.duration || 0;
+
+  function releaseNativeAudio() {
+    const native = nativeRef.current;
+    nativeRef.current = null;
+    if (native) {
+      const { audio } = native;
+      audio.onloadedmetadata = audio.ontimeupdate = audio.onplaying = null;
+      audio.onpause = audio.onended = audio.onerror = null;
+      audio.pause();
+      audio.removeAttribute('src');
+      audio.load();
+      URL.revokeObjectURL(native.url);
+    }
+  }
 
   function disposePlayer() {
     engineRef.current?.dispose();
     engineRef.current = null;
-    const native = nativeRef.current;
-    nativeRef.current = null;
-    if (native) {
-      native.audio.onloadedmetadata = null;
-      native.audio.ontimeupdate = null;
-      native.audio.onplaying = null;
-      native.audio.onpause = null;
-      native.audio.onended = null;
-      native.audio.onerror = null;
-      native.audio.pause();
-      native.audio.removeAttribute('src');
-      native.audio.load();
-      URL.revokeObjectURL(native.url);
-    }
+    releaseNativeAudio();
     setNativeStreaming(false);
     setPlayback(EMPTY_PLAYBACK);
   }
@@ -163,9 +161,9 @@ export function OfflineListening() {
       onChange: (state) => setPlayback({ ...state, index: resumeTrack.current !== null && state.index >= 0 ? resumeTrack.current : state.index }),
       getAudio: async (source, signal) => {
         const currentOwner = ownerRef.current;
-        if (!currentOwner) throw new Error('No offline account is selected.');
+        if (!currentOwner) throw new Error('Select an offline account.');
         const saved = await offlineTrack(currentOwner, source.id);
-        if (!saved) throw new Error('This track is no longer saved on this device.');
+        if (!saved) throw new Error('Track no longer saved.');
         if (signal.aborted) throw new DOMException('Playback cancelled.', 'AbortError');
         return saved.audio;
       },
@@ -241,7 +239,7 @@ export function OfflineListening() {
       if (reason instanceof Error && reason.message.includes('decoded-memory budget')) {
         try { await playNative(index, position, fromCheckpoint); return; } catch (nativeReason) { reason = nativeReason; }
       }
-      if (!(reason instanceof DOMException && reason.name === 'AbortError')) setError(messageFor(reason, 'This saved track could not be played.'));
+      if (!(reason instanceof DOMException && reason.name === 'AbortError')) setError(messageFor(reason, 'Could not play saved track.'));
     }
   }
 
@@ -295,29 +293,17 @@ export function OfflineListening() {
     if (nativeRef.current) nativeRef.current.audio.volume = value;
   }
 
-  async function remove(entry: OfflineTrack) {
+  async function remove(entry?: OfflineTrack) {
     if (!owner) return;
     disposePlayer();
     setError(null);
     try {
-      await removeOfflineTrack(owner, entry.track.id);
-      setNotice(`Removed ${entry.track.title} from this device.`);
+      if (entry) await removeOfflineTrack(owner, entry.track.id);
+      else await clearOfflineMusic(owner);
+      setNotice(entry ? `Removed ${entry.track.title} from this device.` : 'Saved music cleared from this device.');
       setRefreshKey((value) => value + 1);
     } catch (reason) {
-      setError(messageFor(reason, 'The saved track could not be removed.'));
-    }
-  }
-
-  async function clearAll() {
-    if (!owner) return;
-    disposePlayer();
-    setError(null);
-    try {
-      await clearOfflineMusic(owner);
-      setNotice('Saved music cleared from this device.');
-      setRefreshKey((value) => value + 1);
-    } catch (reason) {
-      setError(messageFor(reason, 'Saved music could not be cleared.'));
+      setError(messageFor(reason, 'Saved music could not be removed.'));
     }
   }
 
@@ -364,7 +350,7 @@ export function OfflineListening() {
         </section>
 
         <section aria-labelledby="offline-library-heading" className="offline-library">
-          <header className="offline-section-head"><div><p className="offline-eyebrow">{tracks.length} {tracks.length === 1 ? 'track' : 'tracks'}</p><h2 id="offline-library-heading">Saved queue</h2></div><div className="offline-library-actions"><button className="offline-button is-primary" onClick={() => void playAt(0)} type="button"><Play aria-hidden="true" /> Play all</button><button className="offline-button" onClick={() => void clearAll()} type="button"><Trash2 aria-hidden="true" /> Clear all</button></div></header>
+          <header className="offline-section-head"><div><p className="offline-eyebrow">{tracks.length} {tracks.length === 1 ? 'track' : 'tracks'}</p><h2 id="offline-library-heading">Saved queue</h2></div><div className="offline-library-actions"><button className="offline-button is-primary" onClick={() => void playAt(0)} type="button"><Play aria-hidden="true" /> Play all</button><button className="offline-button" onClick={() => void remove()} type="button"><Trash2 aria-hidden="true" /> Clear all</button></div></header>
           <ol className="offline-track-list">{tracks.map((entry, index) => <li aria-current={entry.track.id === active?.track.id ? 'true' : undefined} className={entry.track.id === active?.track.id ? 'is-active' : ''} key={entry.key}>
             <button aria-label={`Play ${entry.track.title}`} className="offline-track-main" onClick={() => void playAt(index)} type="button"><Artwork entry={entry} /><span className="offline-track-copy"><strong>{entry.track.title}</strong><span>{entry.track.artist} · {entry.track.album}</span></span><time>{formatTime(entry.track.duration)}</time></button>
             <button aria-label={`Remove ${entry.track.title}`} className="offline-icon-button offline-remove-button" onClick={() => void remove(entry)} type="button"><Trash2 aria-hidden="true" /></button>

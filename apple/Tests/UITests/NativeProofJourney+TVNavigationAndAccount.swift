@@ -536,18 +536,29 @@ extension NativeProofJourney {
             XCTAssertTrue(watchlist.hasFocus, "Saving must leave the focus on the button.")
         }
         XCTAssertEqual(watchlist.value as? String, saved)
-        XCUIRemote.shared.press(.up)
-        XCTAssertTrue(waitUntil(timeout: 5) { self.featuredTitleElement.hasFocus }, "Up from the hero's actions must focus its title.")
-        XCUIRemote.shared.press(.up)
-        XCTAssertTrue(waitUntil(timeout: 5) { home.hasFocus }, "Up from the hero's title must focus Home.")
+        guard !element("featuredTitleButton").exists else {
+            throw ProofFailure.ui("The featured title must be artwork, never a remote focus stop.")
+        }
+        let libraryTab = element("libraryNavigationButton")
         let requests = element("requestsButton")
-        try waitForExistence(requests, timeout: 20, named: "Requests in the Home header")
-        XCUIRemote.shared.press(.right)
-        XCTAssertTrue(waitUntil(timeout: 5) { self.element("libraryNavigationButton").hasFocus },
-                      "Right from Home must focus Library.")
-        XCUIRemote.shared.press(.right)
-        XCTAssertTrue(waitUntil(timeout: 5) { requests.hasFocus },
-                      "Right from Library on Home must focus Requests.")
+        let search = element("homeSearchButton")
+        func step(_ direction: XCUIRemote.Button, to target: XCUIElement) throws {
+            XCUIRemote.shared.press(direction)
+            guard waitUntil(timeout: 5, condition: { target.hasFocus }) else {
+                throw ProofFailure.ui("Expected one press to reach \(target.identifier), got \(focusedElement()?.identifier ?? "no focus").")
+            }
+        }
+        try step(.up, to: home)
+        try step(.right, to: libraryTab)
+        try step(.right, to: requests)
+        try step(.right, to: search)
+        try step(.left, to: requests)
+        try step(.left, to: libraryTab)
+        try step(.left, to: home)
+        try step(.down, to: play)
+        try step(.up, to: home)
+        try step(.right, to: libraryTab)
+        try step(.right, to: requests)
         XCUIRemote.shared.press(.select)
         try waitForExistence(element("requestsScreen"), timeout: 15, named: "Requests after Select from Home")
         XCUIRemote.shared.press(.down)
@@ -628,9 +639,8 @@ extension NativeProofJourney {
         try waitForExistence(library, timeout: 15, named: "Library tab")
         XCTAssertFalse(element("homeBrowse-movies").exists,
                        "The Home header must not duplicate media category navigation.")
-        let featuredTitle = element("featuredTitleButton")
-        try waitForExistence(featuredTitle, timeout: 20, named: "Home featured title")
-        XCTAssertTrue(focus(featuredTitle, timeout: 15), "The Home featured title must be remote-focusable.")
+        let featuredDetails = element("featuredDetailsButton")
+        try waitForExistence(featuredDetails, timeout: 20, named: "Home featured Details")
         let featuredChoices = application!.buttons.matching(
             NSPredicate(format: "identifier BEGINSWITH %@", "featuredChoice-")
         )
@@ -651,35 +661,43 @@ extension NativeProofJourney {
             guard values.count == 2, values[0] > 0, values[1] > 0 else { return nil }
             return (values[0], values[1])
         }
-        guard let featureBeforeBrowseID = selectedFeaturedChoiceID(),
-              let featureBeforeBrowsePage = featuredPage() else {
-            throw ProofFailure.ui("The focused Home feature did not expose a selected choice and page counter.")
+        let total = try XCTUnwrap(featuredPage()).total
+        guard total > 1, featuredChoices.count == total else {
+            throw ProofFailure.ui("TV Home needs multiple features and one page dot per feature.")
         }
-        XCTAssertGreaterThan(featureBeforeBrowsePage.total, 1,
-                             "The TV Home fixture must provide adjacent featured titles to test remote browsing.")
+        let first = featuredChoices.element(boundBy: 0)
+        let last = featuredChoices.element(boundBy: total - 1)
+        let firstID = first.identifier
+        let lastID = last.identifier
+        XCTAssertNotEqual(firstID, lastID)
+        func isFeatured(_ id: String, page: Int) -> Bool {
+            guard let counter = featuredPage() else { return false }
+            return counter == (page, total) && selectedFeaturedChoiceID() == id
+        }
+        // Crossing the dots changes selection on focus. Start each step at its adjacent dot.
+        try activate(last)
+        XCTAssertTrue(waitUntil(timeout: 10) { isFeatured(lastID, page: total) },
+                      "The last dot must select the final feature.")
+        try activate(element("featuredNextButton"))
+        XCTAssertTrue(waitUntil(timeout: 10) { isFeatured(firstID, page: 1) },
+                      "Next must wrap to the first feature.")
+        try activate(first)
+        try activate(element("featuredPreviousButton"))
+        XCTAssertTrue(waitUntil(timeout: 10) { isFeatured(lastID, page: total) },
+                      "Previous must restore the final feature.")
         XCUIRemote.shared.press(.right)
-        XCTAssertTrue(waitUntil(timeout: 10) {
-            guard let selectedID = selectedFeaturedChoiceID(), let page = featuredPage() else { return false }
-            return selectedID != featureBeforeBrowseID
-                && page.total == featureBeforeBrowsePage.total
-                && page.current == (featureBeforeBrowsePage.current % featureBeforeBrowsePage.total) + 1
-        }, "Right on a focused Home title must choose the next featured release.")
-        XCTAssertTrue(waitUntil(timeout: 3) { self.element("featuredTitleButton").hasFocus },
-                      "Browsing a featured title must retain remote focus on that title.")
-        let featureAfterBrowseID = try XCTUnwrap(selectedFeaturedChoiceID(), "Right must select a featured choice.")
-        let featureAfterBrowsePage = try XCTUnwrap(featuredPage(), "Right must update the featured page counter.")
-        XCUIRemote.shared.press(.left)
-        XCTAssertTrue(waitUntil(timeout: 10) {
-            guard let page = featuredPage() else { return false }
-            return selectedFeaturedChoiceID() == featureBeforeBrowseID && page == featureBeforeBrowsePage
-        }, "Left on a focused Home title must restore the preceding featured release.")
+        XCTAssertTrue(waitUntil(timeout: 10) { first.hasFocus && isFeatured(firstID, page: 1) },
+                      "Moving right from Previous must select the first dot again.")
+        // Leave Home on a noninitial page so a reset on Back cannot pass.
+        let second = featuredChoices.element(boundBy: 1)
+        let featureAfterBrowseID = second.identifier
         XCUIRemote.shared.press(.right)
-        XCTAssertTrue(waitUntil(timeout: 10) {
-            guard let page = featuredPage() else { return false }
-            return selectedFeaturedChoiceID() == featureAfterBrowseID && page == featureAfterBrowsePage
-        }, "A subsequent right move must return to the same next featured release.")
+        XCTAssertTrue(waitUntil(timeout: 10) { second.hasFocus && isFeatured(featureAfterBrowseID, page: 2) },
+                      "Moving right must select the second feature.")
         let featureAfterBrowseItemID = String(featureAfterBrowseID.dropFirst("featuredChoice-".count))
-        let featuredMovieIDs = Set([fixture.directItemID, fixture.convertedItemID, fixture.matrixItemID])
+        let featuredMovies = [fixture.directItemID: fixture.directItemTitle,
+                              fixture.convertedItemID: fixture.convertedItemTitle,
+                              fixture.matrixItemID: fixture.matrixItemTitle]
         var featuredEpisodeIDs = Set([fixture.episodeID, fixture.secondEpisodeID])
         if let secondSeasonEpisodeID = fixture.secondSeasonEpisodeID {
             featuredEpisodeIDs.insert(secondSeasonEpisodeID)
@@ -692,20 +710,25 @@ extension NativeProofJourney {
                 try waitForExistence(selectedEpisode, timeout: 15, named: "selected featured episode")
                 XCTAssertEqual(selectedEpisode.value as? String, "Selected",
                                "Opening a featured episode must preserve its selected collection item.")
-            } else if featuredMovieIDs.contains(featureAfterBrowseItemID) {
+            } else if let title = featuredMovies[featureAfterBrowseItemID] {
                 try waitForExistence(element("detailScreen"), timeout: 20, named: "featured film details")
+                try waitForExistence(element("detailScreen").descendants(matching: .any)
+                    .matching(NSPredicate(format: "label == %@", title)).firstMatch,
+                    timeout: 15, named: "selected featured film title")
             } else {
                 throw ProofFailure.ui("The selected TV featured choice did not map to a known fixture destination: \(featureAfterBrowseID).")
             }
         }
+        XCTAssertTrue(focus(element("featuredWatchlistButton"), timeout: 15))
+        XCUIRemote.shared.press(.right)
+        XCTAssertTrue(waitUntil(timeout: 10) { featuredDetails.hasFocus && isFeatured(featureAfterBrowseID, page: 2) },
+                      "Right from Watchlist must focus Details for the selected feature.")
         XCUIRemote.shared.press(.select)
         try assertFeaturedDestination()
         XCUIRemote.shared.press(.menu)
-        try waitForExistence(element("homeScreen"), timeout: 15, named: "Home after featured title Back")
-        XCTAssertTrue(waitUntil(timeout: 10) {
-            guard let page = featuredPage() else { return false }
-            return selectedFeaturedChoiceID() == featureAfterBrowseID && page == featureAfterBrowsePage
-        }, "Back from a browsed featured title must restore its Home selection.")
+        try waitForExistence(element("homeScreen"), timeout: 15, named: "Home after featured Details Back")
+        XCTAssertTrue(waitUntil(timeout: 10) { isFeatured(featureAfterBrowseID, page: 2) },
+                      "Back from Details must restore the selected feature and page.")
         try attachFrame(named: "TV Home with stable primary navigation and immersive artwork")
         try selectDestination("Video", screen: "libraryScreen")
         try selectDestination("Audio", screen: "audioScreen")
@@ -783,7 +806,7 @@ extension NativeProofJourney {
         try waitForExistence(element("audioItem-\(fixture.audioAlbumID)"), timeout: 20, named: "Audio album artwork")
         try attachFrame(named: "TV Audio library")
         try backToTVHome(from: "Library")
-        XCTAssertTrue(focus(featuredTitle, timeout: 15), "Audio Back must restore a focusable featured title.")
+        XCTAssertTrue(focus(featuredDetails, timeout: 15), "Audio Back must restore focusable featured Details.")
         XCUIRemote.shared.press(.menu)
         XCTAssertTrue(waitUntil(timeout: 8) { self.element("homeNavigationButton").hasFocus }, "Back in Home must focus the header.")
         XCUIRemote.shared.press(.menu)

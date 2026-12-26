@@ -4,7 +4,9 @@ from __future__ import annotations
 import os
 import re
 import subprocess
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -14,6 +16,7 @@ from app.config import settings
 from app.models import LibraryItem
 from app.services import local_playback_sessions as lps
 from app.services import subtitle_tracks
+from app.services.local_asr import AsrCanceledError
 from app.services.media_artifacts import MediaArtifactService
 from app.services.media_probe import MediaProbeService
 from app.services.subtitle_tracks import list_tracks
@@ -163,6 +166,95 @@ def test_embedded_and_sidecar_tracks_list_and_convert(household: None, monkeypat
     monkeypatch.setattr(subtitle_tracks, "_extract", no_extraction)
     with _client("alice") as client:
         assert client.get(tracks[0]["url"]).status_code == 200
+
+
+def test_cold_embedded_requests_share_one_extraction_per_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(subtitle_tracks, "subtitle_cache_root", lambda: tmp_path / "cache")
+    first = _with_subtitles(tmp_path / "first")
+    second = _with_subtitles(tmp_path / "second")
+
+    def read(source: Path) -> str:
+        return subtitle_tracks.vtt_body(
+            "e:2", facts={"streams": [{"index": 2, "type": "subtitle", "codec": "subrip"}]},
+            sidecar_entries=[], source=source, root=tmp_path, artifact_id=source.parent.name,
+            fingerprint="version", ffmpeg="ffmpeg",
+        )
+
+    # Failure must leave the same cache key available for a fresh attempt.
+    with pytest.raises(subtitle_tracks.SubtitleError, match="subtitle_failed"):
+        read(first.with_name("missing.mkv"))
+
+    run = subprocess.run
+    launches: list[Path] = []
+    concurrent = threading.Barrier(2, timeout=10)
+
+    def counted_run(command, **kwargs):
+        launches.append(Path(command[command.index("-i") + 1]))
+        concurrent.wait()  # Both files must be able to use the two slots together.
+        return run(command, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", counted_run)
+    with ThreadPoolExecutor(max_workers=9) as pool:
+        bodies = list(pool.map(read, [first] * 8 + [second]))
+    assert launches.count(first) == launches.count(second) == 1
+    assert all(body.startswith("WEBVTT") and "Hello there" in body for body in bodies)
+    assert len(set(bodies[:8])) == 1
+
+
+@pytest.mark.parametrize("outcome", ["failure", "cancel_owner", "cancel_both", "success"])
+def test_cold_embedded_waiter_promotes_paused_backfill(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, outcome: str) -> None:
+    monkeypatch.setattr(subtitle_tracks, "subtitle_cache_root", lambda: tmp_path)
+    paused = threading.Event()
+    cancelled = threading.Event()
+    attempts = []
+
+    def extract(ffmpeg, args, stream, cache, *, background, backfill, interactive, **kwargs):
+        attempts.append(background)
+        if len(attempts) == 1:
+            assert background and backfill and not interactive()
+            paused.set()
+            deadline = time.monotonic() + 5
+            while not interactive():
+                assert time.monotonic() < deadline, "backfill was not promoted"
+                time.sleep(0.005)
+            if outcome == "failure":
+                raise OSError("internal detail")
+            if outcome.startswith("cancel"):
+                cancelled.set()
+                raise AsrCanceledError()
+        cache.write_text("WEBVTT\n")
+
+    def check_active():
+        if cancelled.is_set():
+            raise AsrCanceledError()
+
+    def read(**kwargs):
+        return subtitle_tracks.vtt_body(
+            "e:2", facts={"streams": [{"index": 2, "type": "subtitle", "codec": "subrip"}]},
+            sidecar_entries=[], source=tmp_path / "movie.mkv", root=tmp_path, artifact_id="movie",
+            fingerprint="version", ffmpeg="ffmpeg", **kwargs,
+        )
+
+    monkeypatch.setattr(subtitle_tracks, "_extract", extract)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        owner = pool.submit(read, background=True, backfill=True)
+        assert paused.wait(5)
+        if outcome == "failure":
+            for request in (read, owner.result):
+                with pytest.raises(subtitle_tracks.SubtitleError, match="^subtitle_failed$"):
+                    request()
+        elif outcome == "cancel_both":
+            with pytest.raises(AsrCanceledError):
+                read(background=True, interactive=lambda: True, check_active=check_active)
+            with pytest.raises(AsrCanceledError):
+                owner.result()
+        elif outcome == "cancel_owner":
+            assert read() == "WEBVTT\n"
+            with pytest.raises(AsrCanceledError):
+                owner.result()
+        else:
+            assert read() == owner.result() == "WEBVTT\n"
+    assert attempts == ([True, False] if outcome == "cancel_owner" else [True])
 
 
 def test_hostile_track_ids_and_sidecars_never_escape(household: None) -> None:

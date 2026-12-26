@@ -44,6 +44,7 @@ struct TVVideoView: View {
     }
 
     var body: some View {
+        let selectionGone = isSelectionGone
         ScrollViewReader { proxy in
                 HStack(alignment: .center, spacing: 0) {
                     ScrollView {
@@ -142,7 +143,7 @@ struct TVVideoView: View {
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .onChange(of: restorableItemID, initial: true) { _, itemID in
+                .onChange(of: restorableItemID(selectionGone: selectionGone), initial: true) { _, itemID in
                     guard let itemID else { return }
                     proxy.scrollTo(itemID, anchor: .center)
                     focusedItemID = itemID
@@ -151,7 +152,7 @@ struct TVVideoView: View {
         .ignoresSafeArea(.container, edges: .horizontal)
         .focusSection()
         // Also for Down from the header, which would otherwise take the nearest title.
-        .defaultFocus($focusedItemID, visibleItemID, priority: .userInitiated)
+        .defaultFocus($focusedItemID, visibleItemID(selectionGone: selectionGone), priority: .userInitiated)
         .onChange(of: alphabetFocused) { _, focused in
             if !focused { alphabetTask?.cancel() }
         }
@@ -159,7 +160,7 @@ struct TVVideoView: View {
             if let itemID {
                 browse.focusedItemID = itemID
                 restoresFocus = false
-                if let index = displayedItems.firstIndex(where: { $0.id == itemID }) {
+                if let index = focusIndex(for: itemID) {
                     let forward = index >= browse.focusedIndex
                     if movingForward != forward { movingForward = forward }
                     browse.focusedIndex = index
@@ -169,7 +170,7 @@ struct TVVideoView: View {
             }
         }
         // A film watched in an Unwatched wall leaves it, either under the viewer or while they are on its page.
-        .onChange(of: isSelectionGone) { _, gone in
+        .onChange(of: selectionGone) { _, gone in
             if gone, focusedItemID != nil { focusVisibleGridItem() }
         }
         .onChange(of: isAtNavigationRoot) { _, isRoot in
@@ -229,30 +230,41 @@ struct TVVideoView: View {
         hasLoadedCategory ? store.items : []
     }
 
+    private func focusIndex(for itemID: String) -> Int? {
+        let items = displayedItems
+        let retained = browse.focusedIndex
+        guard items.indices.contains(retained) else { return items.firstIndex { $0.id == itemID } }
+        if items[retained].id == itemID { return retained }
+        // Cover nearby moves in the adaptive grid before searching for a jump or reordered title.
+        let nearby = max(0, retained - 8)..<min(items.count, retained + 9)
+        if let index = items[nearby].firstIndex(where: { $0.id == itemID }) { return index }
+        return items.firstIndex { $0.id == itemID }
+    }
+
     private var isSelectionGone: Bool {
         guard let itemID = browse.focusedItemID, !displayedItems.isEmpty else { return false }
-        return !displayedItems.contains { $0.id == itemID }
+        return focusIndex(for: itemID) == nil
     }
 
     /// The title the viewer left or, when it is gone, the one that took its position.
-    private var visibleItemID: String? {
-        isSelectionGone ? displayedItems[min(browse.focusedIndex, displayedItems.count - 1)].id
+    private func visibleItemID(selectionGone: Bool) -> String? {
+        selectionGone && !displayedItems.isEmpty ? displayedItems[min(browse.focusedIndex, displayedItems.count - 1)].id
             : browse.focusedItemID ?? displayedItems.first?.id
     }
 
-    private func focusVisibleGridItem() { focusedItemID = visibleItemID }
+    private func focusVisibleGridItem() { focusedItemID = visibleItemID(selectionGone: isSelectionGone) }
 
     private func itemDidAppear(_ item: MediaItem) {
-        if item.id == restorableItemID { focusedItemID = item.id }
+        if restoresFocus, item.id == restorableItemID(selectionGone: isSelectionGone) { focusedItemID = item.id }
         let loadMoreAnchor = displayedItems.suffix(6).first?.id
         guard store.hasMore, !store.isCatalogLoading, item.id == loadMoreAnchor else { return }
         Task { await store.loadMore() }
     }
 
-    private var restorableItemID: String? {
+    private func restorableItemID(selectionGone: Bool) -> String? {
         // The title may be on a page that has not loaded yet.
-        guard restoresFocus, browse.focusedItemID != nil, !displayedItems.isEmpty, !isSelectionGone || !store.hasMore else { return nil }
-        return visibleItemID
+        guard restoresFocus, browse.focusedItemID != nil, !displayedItems.isEmpty, !selectionGone || !store.hasMore else { return nil }
+        return visibleItemID(selectionGone: selectionGone)
     }
 
     private func reload(forceRefresh: Bool = false) async {

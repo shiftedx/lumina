@@ -382,31 +382,25 @@ class SemanticDiscovery:
         search = LibrarySearchService(db)
         moments = search.moment_hits(member, query, limit=CANDIDATE_LIMIT, extra_terms=extra_terms)
         summaries = {hit.item_id: hit.text for hit in moments if hit.start_ms is None}
-        item_ids = list(dict.fromkeys([
+        moment_only = types is not None and set(types) == {"moment"}
+        item_ids = [] if moment_only else list(dict.fromkeys([
             *search.item_ids_for_query(member, query, limit=CANDIDATE_LIMIT, extra_terms=extra_terms),
             *summaries,
             *search.visible_item_ids(member, [target for target, kind in vector_hits if kind == "item"]),
         ]))
-        loaded = list(dict.fromkeys([*item_ids, *(hit.item_id for hit in moments)]))
         needs_library = types is None or "library" in types
         needs_moments = types is None or "moment" in types
-        # Moment-only searches hydrate their candidates once. Mixed/library
-        # searches first read links so title-backed files never carry unused JSON.
-        if loaded and needs_moments and not needs_library:
-            items = {item.id: item for item in db.query(LibraryItem).filter(LibraryItem.id.in_(loaded)).all()}
-            links = items
-        else:
-            links = {
-                row.id: row for row in db.execute(
-                    select(LibraryItem.id, LibraryItem.title, LibraryItem.title_id).where(LibraryItem.id.in_(loaded))
-                )
-            } if loaded else {}
-            full_ids = {
-                hit.item_id for hit in moments if needs_moments and hit.start_ms is not None
-            } | {item.id for item in links.values() if needs_library and not item.title_id}
-            items = {
-                item.id: item for item in db.query(LibraryItem).filter(LibraryItem.id.in_(full_ids)).all()
-            } if full_ids else {}
+        links = {
+            row.id: row for row in db.execute(
+                select(LibraryItem.id, LibraryItem.title, LibraryItem.title_id).where(LibraryItem.id.in_(item_ids))
+            )
+        } if item_ids else {}
+        full_ids = {
+            hit.item_id for hit in moments if needs_moments and hit.start_ms is not None
+        } | {item.id for item in links.values() if needs_library and not item.title_id}
+        items = {
+            item.id: item for item in db.query(LibraryItem).filter(LibraryItem.id.in_(full_ids)).all()
+        } if full_ids else {}
         versions: dict[str, list[str]] = {}
         summaries_by_title: dict[str, list[str]] = {}
         for item_id in item_ids:
@@ -415,11 +409,13 @@ class SemanticDiscovery:
                 versions.setdefault(item.title_id, []).append(item.title)
                 if item_id in summaries:
                     summaries_by_title.setdefault(item.title_id, []).append(summaries[item_id])
-        title_records = search.title_records_for_query(
-            member, query, limit=CANDIDATE_LIMIT, extra_terms=extra_terms,
-            linked_ids=[*versions, *(t for t, kind in vector_hits if kind == "title")],
-        )
-        documents = self._title_documents(db, title_records, versions, summaries_by_title)
+        documents: list[SearchDocument] = []
+        if not moment_only:
+            title_records = search.title_records_for_query(
+                member, query, limit=CANDIDATE_LIMIT, extra_terms=extra_terms,
+                linked_ids=[*versions, *(t for t, kind in vector_hits if kind == "title")],
+            )
+            documents = self._title_documents(db, title_records, versions, summaries_by_title)
         plain = [item_id for item_id in item_ids if item_id in links and not links[item_id].title_id]
         if plain and needs_library:
             tags_by_item, comments_by_item = self._member_curation(db, member, plain)

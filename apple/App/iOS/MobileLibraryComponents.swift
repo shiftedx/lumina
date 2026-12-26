@@ -234,7 +234,7 @@ struct VideoPosterWall: View {
             #endif
             .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { availableWidth = $0 }
             .task(id: "\(lastVisibleItemID ?? "")-\(items.count)", priority: .utility) {
-                await store.prefetchArtwork(after: lastVisibleItemID, in: items, count: 72, movingForward: movingForward)
+                await store.prefetchArtwork(after: lastVisibleItemID, in: items, indexHint: lastVisibleIndex, count: 72, movingForward: movingForward)
             }
     }
 
@@ -246,10 +246,11 @@ struct VideoPosterWall: View {
 
     @ViewBuilder
     private func wall(width: CGFloat) -> some View {
+        let posters = items.indices.lazy.map { (index: $0, item: items[$0]) }
         if dynamicTypeSize.isAccessibilitySize {
             LazyVStack(alignment: .leading, spacing: posterGap) {
-                ForEach(items) { item in
-                    posterLink(item)
+                ForEach(posters, id: \.item.id) { poster in
+                    posterLink(poster.item, at: poster.index)
                         .frame(width: min(width, 220), alignment: .leading)
                 }
             }
@@ -259,14 +260,14 @@ struct VideoPosterWall: View {
                 alignment: .leading,
                 spacing: posterGap
             ) {
-                ForEach(items) { item in
-                    posterLink(item)
+                ForEach(posters, id: \.item.id) { poster in
+                    posterLink(poster.item, at: poster.index)
                 }
             }
         }
     }
 
-    private func posterLink(_ item: MediaItem) -> some View {
+    private func posterLink(_ item: MediaItem, at index: Int) -> some View {
         NavigationLink(value: item) {
             MediaCard(
                 item: item,
@@ -290,7 +291,7 @@ struct VideoPosterWall: View {
             }
         }
         .onScrollVisibilityChange(threshold: 0.01) { visible in
-            guard visible, let index = items.firstIndex(where: { $0.id == item.id }) else { return }
+            guard visible else { return }
             movingForward = index >= lastVisibleIndex
             lastVisibleIndex = index
             lastVisibleItemID = item.id

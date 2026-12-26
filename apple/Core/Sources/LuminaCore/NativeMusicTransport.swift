@@ -366,6 +366,7 @@ public final class NativeMusicTransport {
     private func prepareNext() {
         guard state.playing, !preparingNext, fallbackNext == nil, next == nil, retiring == nil else { return }
         guard mode != .progressive || sourceQueueEligible && crossfade == 0 else { return }
+        if let streaming, streaming.items().count >= 2 { return }
         let candidate = MusicPlaybackPolicy.nextIndex(current: state.index, count: tracks.count, repeatMode: repeatMode)
         guard allowsAdvance?(state.index, candidate) != false else { blockedAdvance = (state.index, candidate); return }
         blockedAdvance = nil
@@ -660,7 +661,7 @@ public final class NativeMusicTransport {
         if playing { queue.play() }
     }
     private func prepareStreamingNext(_ index: Int) {
-        guard let streaming, streaming.items().count < 2 else { return }
+        guard let streaming else { return }
         preparingNext = true
         let token = generation
         let lookaheadToken = lookaheadGeneration

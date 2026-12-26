@@ -639,6 +639,21 @@ def _library(db, member) -> dict[str, str]:  # noqa: ANN001
     return ids
 
 
+@pytest.mark.parametrize("order", [(1, 2, 3, 4, 5), (5, 2, 4, 1, 3)])
+def test_title_candidates_without_embeddings_keep_nominated_keys_in_order(order: tuple[int, ...]) -> None:
+    member = _member()
+    db = _session(member)
+    for n in order:
+        add_movie(db, _tid(n), f"Movie {n}", genres=["Comedy" if n == 4 else "Drama"])
+    db.commit()
+    profile = dataclasses.replace(_profile(), hidden_titles=frozenset({_tid(3)}))
+    anchor = db.get(MediaTitle, _tid(1))
+    candidates = pool.title_candidates(db, member, profile, anchor=anchor, types=("movie",))
+
+    assert [candidate.key for candidate in candidates] == [_tid(2), _tid(5)]
+    assert all(candidate.vector is None for candidate in candidates)
+
+
 def test_title_rows_dedupe_in_order_and_never_offer_an_anchor_or_a_private_title() -> None:
     member = _member()
     db = _session(member)

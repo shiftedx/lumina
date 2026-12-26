@@ -250,12 +250,15 @@ def resolution_exists(user: User, buckets: Sequence[str], leaf=MediaTitle):  # n
     )
 
 
-def _episode_exists(user: User, condition: Callable[[Any], Any]):  # noqa: ANN202
+def _episode_exists(user: User, condition: Callable[[Any], Any], *, condition_checks_playability: bool = False):  # noqa: ANN202
     """EXISTS a playable visible episode of the enclosing series (``MediaTitle``) for which ``condition(episode)`` holds."""
     episode, season = aliased(MediaTitle), aliased(MediaTitle)
+    match = condition(episode)
+    if not condition_checks_playability:
+        match = and_(playable_exists(user, episode), match)
     return (
         select(episode.id).join(season, season.id == episode.parent_id)
-        .where(season.parent_id == MediaTitle.id, episode.type == "episode", playable_exists(user, episode), condition(episode))
+        .where(season.parent_id == MediaTitle.id, episode.type == "episode", match)
         .exists()
     )
 
@@ -302,7 +305,7 @@ def filter_predicates(user: User, types: Sequence[str], filters: TitleFilters) -
     if filters.year_to is not None:
         predicates.append(MediaTitle.year <= filters.year_to)
     if filters.resolutions:
-        predicates.append(per_type(in_resolution, lambda: _episode_exists(user, in_resolution)))
+        predicates.append(per_type(in_resolution, lambda: _episode_exists(user, in_resolution, condition_checks_playability=True)))
     return predicates
 
 

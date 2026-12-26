@@ -110,25 +110,32 @@ extension NativeProofJourney {
         }
     }
 
-    var featuredTitleElement: XCUIElement { element("featuredTitleButton") }
-
     #if os(tvOS)
+    var featuredDetailsControl: XCUIElement { element("featuredDetailsButton") }
+    var selectedFeaturedTitle: String? { featuredDetailsControl.value as? String }
+
     func selectTVFeaturedTitle(named expectedTitle: String) throws {
-        let title = featuredTitleElement
-        _ = try waitForPerformanceControl(title, timeout: 20, named: "featured Home title")
-        guard focus(title, timeout: 20) else {
-            throw ProofFailure.ui("The Siri Remote could not focus the featured Home title.")
-        }
+        let details = try waitForPerformanceControl(featuredDetailsControl, timeout: 20, named: "Home feature details")
+        XCTAssertEqual(details.label, "Details")
+        let next = element("featuredNextButton")
         for _ in 0..<8 {
-            if title.label == expectedTitle { return }
-            let previousTitle = title.label
-            XCUIRemote.shared.press(.right)
-            _ = waitUntil(timeout: 5) { title.label != previousTitle }
+            let previousTitle = try XCTUnwrap(selectedFeaturedTitle, "Details must identify the selected Home feature.")
+            if previousTitle == expectedTitle { return }
+            try activate(next)
+            guard waitUntil(timeout: 5, condition: {
+                guard let title = self.selectedFeaturedTitle else { return false }
+                return !title.isEmpty && title != previousTitle
+            }) else {
+                throw ProofFailure.ui("Next did not update the selected Home feature.")
+            }
         }
-        guard title.label == expectedTitle else {
+        guard selectedFeaturedTitle == expectedTitle else {
             throw ProofFailure.ui("The Home carousel did not reach the expected title \(expectedTitle).")
         }
     }
+    #else
+    var featuredDetailsControl: XCUIElement { element("featuredTitleButton") }
+    var selectedFeaturedTitle: String { featuredDetailsControl.label }
     #endif
 
     func destinationControl(_ requestedTitle: String) -> XCUIElement {
@@ -627,13 +634,24 @@ extension NativeProofJourney {
         try waitForExistence(element("playbackScreen"), timeout: 35, named: "native playback screen")
         #if os(iOS)
         if freezeInitialTransport {
-            // Converted playback resumes close to its end. Freeze the initially
-            // visible running transport before any later accessibility round trip
-            // can cross the normal chrome-hide deadline.
-            let transport = try waitForHittable(element("videoPlayPauseButton"), timeout: 8, named: "initial video transport")
-            XCTAssertEqual(transport.label, "Pause",
-                           "Compatible playback must be running before the near-end resume is frozen for quality selection.")
+            // iPad may finish presenting the player after the first controls
+            // have auto-hidden. Reveal them through the same surface as a viewer.
+            let transport = application!.buttons["videoPlayPauseButton"].firstMatch
+            if !transport.exists {
+                let surface = application!.buttons["videoControlsSurface"].firstMatch
+                guard surface.waitForExistence(timeout: 8), surface.isHittable else {
+                    throw ProofFailure.ui("Missing playback controls surface before quality selection.")
+                }
+                surface.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.4)).tap()
+            }
+            guard transport.exists || transport.waitForExistence(timeout: 3),
+                  transport.isHittable, transport.label == "Pause" else {
+                throw ProofFailure.ui("Compatible playback must be running before pausing for quality selection.")
+            }
             transport.tap()
+            guard waitUntil(timeout: 5, condition: { transport.exists && transport.label == "Play" }) else {
+                throw ProofFailure.ui("The player did not pause for quality selection.")
+            }
         }
         #endif
         let playbackTime = element("playbackTime")
@@ -844,17 +862,23 @@ extension NativeProofJourney {
             }
         } else {
             let controlsSurface = application!.buttons.matching(identifier: "videoControlsSurface").firstMatch
-            if controlsSurface.label == "Show playback controls" || !closeButton.exists {
-                try activate(controlsSurface)
-            }
-            if let visibleClose = try? waitForHittable(closeButton, timeout: 2, named: "visible iOS player close button") {
-                visibleClose.tap()
-            } else {
-                // The running video can auto-hide between the first probe and
-                // its tap. Reveal exactly once through the user-facing surface.
-                try activate(controlsSurface)
-                let revealedClose = try waitForHittable(closeButton, timeout: 2, named: "revealed iOS player close button")
-                revealedClose.tap()
+            // Resolve a visible button once. The chrome can disappear between
+            // XCTest checking hittability and looking up the activation point.
+            let close = application!.buttons["closePlayerButton"].firstMatch
+            let app = application!
+            let viewport = app.frame
+            for _ in 0..<2 {
+                guard element("playbackScreen").exists else { break }
+                if !close.exists {
+                    try activate(controlsSurface)
+                }
+                guard close.exists || close.waitForExistence(timeout: 2),
+                      let button = try? close.snapshot(), button.isEnabled,
+                      !button.frame.isEmpty, viewport.contains(button.frame),
+                      app.state == .runningForeground, close.isHittable else { continue }
+                let center = CGVector(dx: button.frame.midX - viewport.minX, dy: button.frame.midY - viewport.minY)
+                app.coordinate(withNormalizedOffset: .zero).withOffset(center).tap()
+                if disappears(element("playbackScreen"), timeout: 3) { return }
             }
         }
         guard disappears(element("playbackScreen"), timeout: 10) else {
@@ -950,13 +974,16 @@ extension NativeProofJourney {
         #else
         if usesStandardPhonePushedChrome {
             try assertStandardPhonePushedChrome(element("detailScreen"), named: "detail")
-            try performStandardPhoneEdgeGesture(named: "detail")
-            XCTAssertTrue(waitUntil(timeout: 15) { !self.hasVisibleFrame(self.element("detailScreen")) },
-                          "A completed leading-edge swipe must pop the detail exactly one level.")
+            let detail = element("detailScreen")
+            let start = detail.coordinate(withNormalizedOffset: CGVector(dx: 0.005, dy: 0.5))
+            let end = detail.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.5))
+            start.press(forDuration: 0.05, thenDragTo: end)
         } else {
-            let backButton = application!.buttons.matching(identifier: "BackButton").firstMatch
-            try waitForExistence(backButton, timeout: 15, named: "navigation back button")
-            try activate(backButton)
+            let backButton = application!.navigationBars.buttons["BackButton"].firstMatch
+            try activateMediaControl(backButton)
+        }
+        guard waitUntil(timeout: 15, condition: { !self.hasVisibleFrame(self.element("detailScreen")) }) else {
+            throw ProofFailure.ui("Back must pop the detail exactly one level.")
         }
         #endif
         guard waitUntil(timeout: 20, condition: {
@@ -1003,7 +1030,7 @@ extension NativeProofJourney {
         #if os(iOS)
         let library = element("libraryScreen")
         for _ in 0..<6 {
-            if hasVisibleFrame(library.buttons.firstMatch), library.buttons.firstMatch.isHittable { break }
+            if hasVisibleFrame(library.buttons.firstMatch) { break }
             try scrollLibrary(library, up: false)
         }
         try scrollLibrary(library, up: false)

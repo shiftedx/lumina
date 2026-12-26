@@ -7,7 +7,7 @@ import { formatDuration } from '../../utils';
 import { ChevronDown, ChevronUp, Download, ListMusic, Play, RefreshCw } from '../../luminaIcons';
 import { Button, TextButton } from '../../ui';
 import { musicSession, restoreMusicSharedSession, toggleMusic } from './musicSession';
-import { offlineTracks } from './musicOffline';
+import { offlineTrackCount } from './musicOffline';
 import type { MusicPlaylist } from './musicTypes';
 
 const SHELVES: ReadonlyArray<{ id: MusicHomeShelf; title: string }> = [
@@ -87,7 +87,7 @@ function DownloadsShelf({ owner }: { owner: string }) {
   useEffect(() => {
     let current = true;
     setCount(null); setFailed(false);
-    void offlineTracks(owner).then((tracks) => { if (current) setCount(tracks.length); }, () => { if (current) setFailed(true); });
+    void offlineTrackCount(owner).then((total) => { if (current) setCount(total); }, () => { if (current) setFailed(true); });
     return () => { current = false; };
   }, [owner]);
   const message = failed ? 'Downloads are unavailable in this browser.' : count === null ? 'Checking downloads on this device…' : count ? `${count} ${count === 1 ? 'track is' : 'tracks are'} saved on this device.` : 'Save a track or queue from the player to listen without the server.';

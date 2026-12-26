@@ -59,7 +59,7 @@ extension NativeProofJourney {
 
         if shouldRunPerformancePhase("home_feature_detail", startingAt: startAt) {
             try await performancePhase("home_feature_detail") {
-            let details = element("featuredTitleButton")
+            let details = featuredDetailsControl
             #if os(tvOS)
             try selectTVFeaturedTitle(named: fixture.directItemTitle)
             #endif

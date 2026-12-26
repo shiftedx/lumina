@@ -388,12 +388,16 @@ extension NativeProofJourney {
 
     func selectLibraryCategory(_ category: String, screen: String) throws {
         if usesStandardPhonePushedChrome {
-            destinationControl("Library").coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
-            try waitForExistence(element("libraryScreen"), timeout: 20, named: "Library category root")
+            let libraryTab = destinationControl("Library")
+            libraryTab.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+            // Reselecting Library can retain Music, where the video root is absent.
+            guard waitUntil(timeout: 20, condition: { libraryTab.exists && libraryTab.isSelected }) else {
+                throw ProofFailure.timeout("The Library tab did not become selected.")
+            }
             var visibleMenu: XCUIElement?
             _ = waitUntil(timeout: 10) {
                 visibleMenu = self.application!.buttons.matching(identifier: "compactBrowseMenu")
-                    .allElementsBoundByIndex.first { self.hasVisibleFrame($0) }
+                    .allElementsBoundByIndex.first { self.hasVisibleFrame($0) && $0.label == "Libraries" }
                 return visibleMenu != nil
             }
             if let menu = visibleMenu {
@@ -408,14 +412,21 @@ extension NativeProofJourney {
             }
             let identified = element("compactCategory-\(category)")
             let title = category == "tv" ? "Shows" : category.capitalized
-            if let menu = visibleMenu,
-               !waitUntil(timeout: 3, condition: { self.hasVisibleFrame(identified) || self.hasVisibleFrame(self.menuAction(title)) }) {
-                // The native toolbar can settle after the tab's first visible frame.
-                // Retry the public menu once before declaring its category absent.
-                menu.tap()
+            func visibleChoice() -> XCUIElement? {
+                if hasVisibleFrame(identified) { return identified }
+                let action = menuAction(title)
+                return hasVisibleFrame(action) ? action : nil
             }
-            let choice = identified.exists ? identified : menuAction(title)
-            guard waitUntil(timeout: 15, condition: { self.hasVisibleFrame(choice) }) else {
+            if visibleMenu != nil, !waitUntil(timeout: 5, condition: { visibleChoice() != nil }) {
+                // Re-resolve after the toolbar transition. A plain tap can report
+                // an invalid activation point even with the menu fully onscreen.
+                guard let menu = application!.buttons.matching(identifier: "compactBrowseMenu")
+                    .allElementsBoundByIndex.first(where: { self.hasVisibleFrame($0) && $0.label == "Libraries" && $0.isEnabled }) else {
+                    throw ProofFailure.ui("The active Library toolbar lost its Libraries menu.")
+                }
+                menu.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+            }
+            guard waitUntil(timeout: 15, condition: { visibleChoice() != nil }), let choice = visibleChoice() else {
                 throw ProofFailure.timeout("The Library \(title) menu choice did not become visible.")
             }
             choice.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()

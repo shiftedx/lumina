@@ -552,10 +552,13 @@ extension PlaybackScreen {
         ZStack {
             VStack(spacing: 0) {
                 HStack(spacing: 12) {
-                    Button("Close player", glyph: .close, size: 24) { finish() }
-                        .labelStyle(.iconOnly)
-                        .accessibilityIdentifier("closePlayerButton")
-                        .frame(width: 44, height: 44)
+                    Button { finish() } label: {
+                        Label("Close player", glyph: .close, size: 24)
+                            .labelStyle(.iconOnly)
+                            .frame(width: 44, height: 44)
+                            .contentShape(.rect)
+                    }
+                    .accessibilityIdentifier("closePlayerButton")
                     videoPictureInPictureButton
                         .frame(width: 44, height: 44)
                     Spacer(minLength: 0)
@@ -647,11 +650,14 @@ extension PlaybackScreen {
 
     private var videoUtilityControls: some View {
         HStack(spacing: 0) {
-            Button("Playback settings", glyph: .settings, size: 24) { presentVideoSettings() }
-                .labelStyle(.iconOnly)
-                .accessibilityIdentifier("videoSettingsButton")
-                .frame(width: 44, height: 44)
-                .disabled(playback.isCasting)
+            Button { presentVideoSettings() } label: {
+                Label("Playback settings", glyph: .settings, size: 24)
+                    .labelStyle(.iconOnly)
+                    .frame(width: 44, height: 44)
+                    .contentShape(.rect)
+            }
+            .accessibilityIdentifier("videoSettingsButton")
+            .disabled(playback.isCasting)
             Spacer(minLength: 12)
             HStack(spacing: 12) {
                 VideoRoutePicker(active: playback.player.isExternalPlaybackActive)

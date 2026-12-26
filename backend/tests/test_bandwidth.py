@@ -101,6 +101,50 @@ async def test_middleware_paces_and_splits_authenticated_remote_body() -> None:
 
 
 @pytest.mark.anyio
+async def test_body_policy_lookups_and_live_member_cap() -> None:
+    time = FakeTime()
+    size = 1024 * 1024
+    limiter = BandwidthLimiter(burst_bytes=size, clock=time.clock, sleep=time.sleep)
+    loads = 0
+    delivered = 0
+
+    async def app(scope, receive, send):
+        await send({"type": "http.response.start", "status": 200, "headers": []})
+        await send({"type": "http.response.body", "body": b"x" * size, "more_body": True})
+        assert delivered == size
+        assert loads == 1 + 1 + 64  # Headers, body eligibility, then one per chunk.
+        assert not time.sleeps
+        await send({"type": "http.response.body", "body": b"y" * 32768})
+
+    async def policy(scope, user):
+        nonlocal loads
+        loads += 1
+        if time.now >= 0.25 and delivered == size:
+            return None
+        return DeliveryPolicy(size * 8, 8 if delivered <= size else 16384 * 8)
+
+    async def receive():
+        await anyio.sleep_forever()
+
+    async def send(message):
+        nonlocal delivered
+        if delivered == size:
+            assert time.now == 0.25
+        delivered += len(message.get("body", b""))
+
+    middleware = BandwidthPacingMiddleware(app, limiter=limiter, policy_loader=policy)
+    await middleware(
+        {"type": "http", "method": "GET", "headers": [], "state": {"resource_user_id": "member"}},
+        receive,
+        send,
+    )
+    # Disabling releases the waiting chunk. Re-enabling keeps the spent member
+    # balance and refills at the new rate from the last accounting timestamp.
+    assert delivered == size + 32768
+    assert time.sleeps == [0.25] * 4
+
+
+@pytest.mark.anyio
 async def test_disconnect_stops_a_paced_full_body_and_runs_cleanup() -> None:
     disconnected = anyio.Event()
     closed = []

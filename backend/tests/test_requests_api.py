@@ -6,10 +6,11 @@ import pytest
 from arr_fake import API_KEY, FakeArr, FakeTmdb, seed_anime
 from support import make_user, seed_app_settings
 
-from app.models import ArrObservationState, ArrObservedItem, ArrObservedRecord, ArrServer, User
+from app.models import ArrObservationState, ArrObservedItem, ArrObservedRecord, ArrServer, MediaRequest, User
 from app.services import tmdb
 
 ADMIN_CALLS = [
+    ("get", "/api/requests?scope=all&counts_only=true", None),
     ("get", "/api/requests?scope=all", None),
     ("post", "/api/requests/x/approve", None),
     ("post", "/api/requests/x/decline", {}),
@@ -76,6 +77,27 @@ def test_members_see_only_their_own_requests(clients) -> None:  # noqa: ANN001
     assert followed.status_code == 200 and followed.json()["followers"] == [{"id": "bob", "name": "Bob"}]
     assert clients("bob").delete(f"/api/requests/{body['id']}").status_code == 404
     assert clients("alice").delete(f"/api/requests/{body['id']}").status_code == 204
+
+
+def test_request_counts_preserve_scope_and_filtered_pages(clients, db_factory, monkeypatch) -> None:  # noqa: ANN001
+    from app.services.requests import engine
+
+    with db_factory() as session:
+        for i in range(52):
+            session.add(MediaRequest(id=str(i), kind="movie", media_type="movie", title="Movie", tmdb_id=i + 1,
+                                     requested_by="alice" if i else "bob", status="pending" if i < 51 else "declined"))
+        session.commit()
+
+    admin = clients("admin")
+    url = "/api/requests?scope=all&status=pending&page=2"
+    page = admin.get(url).json()
+    assert page["total_pages"] == 2 and len(page["items"]) == 1
+    assert page["counts"]["pending"] == 51 and page["counts"]["declined"] == 1
+    monkeypatch.setattr(engine, "serialize", lambda *_: pytest.fail("counts must skip serialization"))
+    assert admin.get(url + "&counts_only=true").json() == {**page, "items": []}
+    mine = clients("alice").get("/api/requests?counts_only=true").json()
+    assert mine["counts"]["pending"] == 50 and mine["total_pages"] == 2
+    assert clients("alice").get("/api/requests?counts_only=true&status=pending").json()["total_pages"] == 1
 
 
 def test_admin_decides_and_errors_use_the_envelope(clients) -> None:  # noqa: ANN001

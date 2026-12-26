@@ -35,6 +35,8 @@ COLLECTIONS_FIXTURE_ENV = "LUMINA_NATIVE_COLLECTIONS_FIXTURE"
 
 def proof_server_environment(test_class: str) -> dict[str, str]:
     """Return class-scoped faults for disposable native journeys."""
+    if test_class == "NativeAudioAlbumTrackPlaybackReportsProgressTests":
+        return {"LUMINA_NATIVE_LONG_AUDIO": "1"}
     if test_class == "NativeMusicCatalogScrollingTests":
         return {"LUMINA_NATIVE_MUSIC_CATALOGUE": "1"}
     if test_class in {"NativeLibraryCatalogScrollingTests", "NativeTVBackHistoryTests",
@@ -117,6 +119,7 @@ class FixtureBroker:
             environment.pop(METADATA_REFRESH_METRICS_ENV, None)
             environment.pop(COLLECTIONS_FIXTURE_ENV, None)
             environment.pop("LUMINA_NATIVE_MUSIC_CATALOGUE", None)
+            environment.pop("LUMINA_NATIVE_LONG_AUDIO", None)
             environment.update(LUMINA_NATIVE_PORT="0", LUMINA_NATIVE_FIXTURE=str(fixture))
             environment.update(proof_server_environment(fixture_test_class(key)))
             # Do not retain the server's output: its errors may include the fixture path.

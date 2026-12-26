@@ -1,12 +1,12 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, expect, it, vi } from 'vitest';
-const mocks = vi.hoisted(() => ({ request: vi.fn(), put: vi.fn(), post: vi.fn(), del: vi.fn(), refresh: vi.fn() }));
+const mocks = vi.hoisted(() => ({ owner: 'alice', request: vi.fn(), put: vi.fn(), post: vi.fn(), del: vi.fn(), refresh: vi.fn() }));
 vi.mock('../../api', () => ({ requestJson: mocks.request, put: mocks.put, post: mocks.post, del: mocks.del }));
 vi.mock('../music/musicListeningExport', () => ({ refreshListeningExport: mocks.refresh }));
-vi.mock('./settingsHost', () => ({ useSettingsHost: () => ({ user: { id: 'alice' } }) }));
+vi.mock('./settingsHost', () => ({ useSettingsHost: () => ({ user: { id: mocks.owner } }) }));
 import { ListeningExportRows } from './ListeningExportRows';
 
-beforeEach(() => { vi.clearAllMocks(); });
+beforeEach(() => { vi.clearAllMocks(); mocks.owner = 'alice'; });
 
 it('connects a member token without echoing it and reconciles an uncertain play before disconnecting', async () => {
   let connected = false;
@@ -42,4 +42,71 @@ it('authorizes Last.fm externally and finishes with the server-held request toke
   fireEvent.click(screen.getByRole('button', { name: 'Finish Last.fm connection' }));
   await screen.findByText('Connected as listener');
   expect(mocks.post).toHaveBeenLastCalledWith('/api/me/listening-export/lastfm/finish');
+});
+
+it('pages history without reloading connections and resets both for another member', async () => {
+  const accounts = '/api/me/listening-export';
+  const reads = () => mocks.request.mock.calls.filter(([path]) => path === accounts).length;
+  mocks.request.mockImplementation(async (path: string) => {
+    if (path === accounts) return { items: [{ provider: 'listenbrainz', enabled: true, username: mocks.owner }] };
+    if (path.endsWith('page=2')) return { items: [] };
+    return { items: Array.from({ length: 50 }, (_, id) => ({ id: String(id), started_at: 900, deliveries: {} })) };
+  });
+  const { rerender } = render(<ListeningExportRows />);
+  await screen.findByText('Connected as alice');
+  fireEvent.click(await screen.findByRole('button', { name: 'Next' }));
+  await screen.findByText('No listening exports yet.');
+  expect(reads()).toBe(1);
+  mocks.owner = 'bob';
+  rerender(<ListeningExportRows />);
+  await screen.findByText('Connected as bob');
+  await screen.findByText('Page 1');
+  expect(screen.queryByText('Connected as alice')).toBeNull();
+  expect(reads()).toBe(2);
+});
+
+it('keeps a new connection when the initial account response arrives late', async () => {
+  let resolveInitial!: (value: { items: [] }) => void;
+  const initial = new Promise<{ items: [] }>((resolve) => { resolveInitial = resolve; });
+  let connected = false;
+  mocks.request.mockImplementation((path: string) => {
+    if (path.includes('listening-events')) return Promise.resolve({ items: [] });
+    return connected ? Promise.resolve({ items: [{ provider: 'listenbrainz', enabled: true, username: 'listener' }] }) : initial;
+  });
+  mocks.put.mockImplementation(async () => { connected = true; return {}; });
+  render(<ListeningExportRows />);
+  fireEvent.change(screen.getByLabelText('ListenBrainz user token'), { target: { value: 'sample' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Connect ListenBrainz' }));
+  await screen.findByText('Connected as listener');
+  await act(async () => { resolveInitial({ items: [] }); });
+  expect(screen.getByText('Connected as listener')).toBeTruthy();
+});
+
+it('keeps account failures visible when history pagination succeeds', async () => {
+  mocks.request.mockImplementation(async (path: string) => {
+    if (path === '/api/me/listening-export') throw new Error('Unavailable');
+    if (path.endsWith('page=2')) return { items: [] };
+    return { items: Array.from({ length: 50 }, (_, id) => ({ id: String(id), started_at: 900, deliveries: {} })) };
+  });
+  render(<ListeningExportRows />);
+  await screen.findByRole('alert');
+  fireEvent.click(await screen.findByRole('button', { name: 'Next' }));
+  await screen.findByText('No listening exports yet.');
+  expect(screen.getByRole('alert').textContent).toBe('Listening history settings could not load.');
+  expect(screen.queryByText('Not connected')).toBeNull();
+});
+
+it('refreshes playback after disconnect even when the account reload fails', async () => {
+  let disconnected = false;
+  mocks.request.mockImplementation(async (path: string) => {
+    if (path.includes('listening-events')) return { items: [] };
+    if (disconnected) throw new Error('Unavailable');
+    return { items: [{ provider: 'listenbrainz', enabled: true, username: 'listener', credentials_set: true }] };
+  });
+  mocks.del.mockImplementation(async () => { disconnected = true; });
+  render(<ListeningExportRows />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Disconnect ListenBrainz' }));
+  await screen.findByRole('alert');
+  expect(mocks.refresh).toHaveBeenCalledWith('alice');
+  expect(screen.queryByText('Connected as listener')).toBeNull();
 });

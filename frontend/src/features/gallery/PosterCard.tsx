@@ -51,7 +51,7 @@ export function useIntentPrefetch(title: TitleSummary) {
     if (!window.matchMedia?.('(hover: hover) and (pointer: fine)').matches) return;
     cancel();
     timer.current = setTimeout(() => {
-      const backdrop = resolveArtworkUrl(renditionUrl(title.backdrop, backdropWidthFor(window.innerWidth)));
+      const backdrop = resolveArtworkUrl(renditionUrl(title.backdrop, backdropWidthFor(window.innerWidth, window.devicePixelRatio)));
       if (backdrop) prefetchImage(backdrop, 3);
       prefetchTitle(title.id);
     }, INTENT_DELAY_MS);

@@ -43,7 +43,7 @@ export type NewRequest = { kind: Kind; media_type?: 'movie'; tmdb_id?: number; a
 export type Amend = { seasons?: number[] | 'all'; language?: Language; audio_language?: string | null; subtitle_language?: string | null };
 
 const enc = encodeURIComponent;
-const query = (params: Record<string, string | number | undefined | null>) => {
+const query = (params: Record<string, string | number | boolean | undefined | null>) => {
   const pairs = Object.entries(params).filter(([, value]) => value !== undefined && value !== null && value !== '').map(([key, value]) => `${enc(key)}=${enc(String(value))}`);
   return pairs.length ? `?${pairs.join('&')}` : '';
 };
@@ -62,8 +62,12 @@ export const getCatalogTitle = (kind: Kind, id: number, signal?: AbortSignal) =>
 export const getLibraryLanguages = (titleId: string, signal?: AbortSignal) => requestJson<{ audio: EnglishCoverage; subtitles: EnglishCoverage }>(`${CATALOG}/languages/${encodeURIComponent(titleId)}`, undefined, { signal });
 
 export const createRequest = (body: NewRequest) => post<MediaRequest>('/api/requests', body);
-export const listRequests = (params: { scope: 'mine' | 'all'; status?: RequestState; page?: number }, signal?: AbortSignal) =>
+export const listRequests = (params: { scope: 'mine' | 'all'; status?: RequestState; page?: number; counts_only?: boolean }, signal?: AbortSignal) =>
   requestJson<RequestsPage>(`/api/requests${query(params)}`, undefined, { signal });
+export const getPendingRequestCount = async (signal: AbortSignal) => {
+  const page = await listRequests({ scope: 'all', status: 'pending', counts_only: true }, signal);
+  return page.counts.pending ?? 0;
+};
 export const getQuotas = () => requestJson<{ quotas: Quota[] }>('/api/requests/quota');
 export const approveRequest = (id: string, amend?: Amend) => post<MediaRequest>(`/api/requests/${enc(id)}/approve`, amend);
 export const declineRequest = (id: string, reason?: string) => post<MediaRequest>(`/api/requests/${enc(id)}/decline`, reason ? { reason } : {});

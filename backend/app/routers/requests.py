@@ -8,7 +8,7 @@ from __future__ import annotations
 import math
 import re
 import uuid
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
 from fastapi.responses import JSONResponse
@@ -203,20 +203,26 @@ def create_request(body: CreateBody, request: Request, user: User = Depends(get_
 
 
 def list_requests(
-    scope: Literal["mine", "all"] = "mine", status: str | None = Query(default=None, max_length=24), page: int = Query(default=1, ge=1, le=10_000),
+    scope: Literal["mine", "all"] = "mine",
+    status: Annotated[str | None, Query(max_length=24)] = None,
+    page: Annotated[int, Query(ge=1, le=10_000)] = 1,
     user: User = Depends(get_current_user), db: Session = Depends(get_db, scope="function"),
+    counts_only: Annotated[bool, Query()] = False,
 ) -> dict[str, Any]:
     if scope == "all" and user.role != "admin":
         raise HTTPException(status_code=403, detail="not_allowed")
     where = [] if scope == "all" else [MediaRequest.requested_by == user.id]
     counts = {state: 0 for state in engine.STATES}
     counts.update(dict(db.execute(select(MediaRequest.status, func.count()).where(*where).group_by(MediaRequest.status)).all()))
-    if status:
-        where.append(MediaRequest.status == status)
-    total = int(db.scalar(select(func.count()).select_from(MediaRequest).where(*where)) or 0)
-    rows = list(db.scalars(select(MediaRequest).where(*where).order_by(MediaRequest.created_at.desc(), MediaRequest.id)
-                           .offset((page - 1) * PAGE_SIZE).limit(PAGE_SIZE)))
-    return {"items": engine.serialize(db, rows, user), "page": page, "total_pages": max(1, math.ceil(total / PAGE_SIZE)), "counts": counts}
+    total = counts.get(status, 0) if status else sum(counts.values())
+    items = []
+    if not counts_only:
+        if status:
+            where.append(MediaRequest.status == status)
+        rows = list(db.scalars(select(MediaRequest).where(*where).order_by(MediaRequest.created_at.desc(), MediaRequest.id)
+                               .offset((page - 1) * PAGE_SIZE).limit(PAGE_SIZE)))
+        items = engine.serialize(db, rows, user)
+    return {"items": items, "page": page, "total_pages": max(1, math.ceil(total / PAGE_SIZE)), "counts": counts}
 
 
 def get_quota(user: User = Depends(get_current_user), db: Session = Depends(get_db, scope="function")) -> dict[str, Any]:

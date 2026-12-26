@@ -115,8 +115,8 @@ export function artSrcSet(art: TitleArt | null | undefined, kind: ArtKind): stri
   return entries.join(', ');
 }
 
-/** Backdrop rendition for a hero preload or intent prefetch: 1920w on viewports >= 1200 px, else 960w. */
-export const backdropWidthFor = (viewportWidth: number): 960 | 1920 => (viewportWidth >= 1200 ? 1920 : 960);
+/** Estimate the 100vw hero candidate in device pixels for the single-URL prefetch queue. */
+export const backdropWidthFor = (viewportWidth: number, pixelRatio = 1): 960 | 1920 => (viewportWidth * pixelRatio >= 1200 ? 1920 : 960);
 
 /**
  * Background for an image slot and its typographic card: the image's own dominant colour, then the other

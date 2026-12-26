@@ -44,7 +44,7 @@ struct NativeMetadataPresentation: ViewModifier {
                 catch { return }
                 guard !Task.isCancelled,
                       NativeMetadataRefreshKey(owner: NativeMetadataSessionScope(store.session), revision: editor.revision) == refreshKey else { return }
-                await store.refresh()
+                await store.refresh(afterMetadataChange: true)
                 guard !Task.isCancelled,
                       NativeMetadataRefreshKey(owner: NativeMetadataSessionScope(store.session), revision: editor.revision) == refreshKey else { return }
                 completedRefreshKey = refreshKey

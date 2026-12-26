@@ -44,7 +44,8 @@ struct TVNativeVideoPlayer: UIViewControllerRepresentable {
         if controller.requiresLinearPlayback != requiresLinearPlayback {
             controller.requiresLinearPlayback = requiresLinearPlayback
         }
-        if context.coordinator.metadataItem !== playback.player.currentItem {
+        // Next episode installs its candidate before committing the matching request.
+        if !playback.isCommittingVideoStream, context.coordinator.metadataItem !== playback.player.currentItem {
             context.coordinator.metadataItem = playback.player.currentItem
             let title = AVMutableMetadataItem()
             title.identifier = .commonIdentifierTitle
@@ -53,7 +54,7 @@ struct TVNativeVideoPlayer: UIViewControllerRepresentable {
             playback.player.currentItem?.externalMetadata = [title]
         }
         let state = ActionState(intro: playback.activeIntro, credits: playback.activeCredits,
-                                nextID: playback.nextEpisode?.id, finished: playback.hasFinished,
+                                nextID: playback.nextEpisode?.id,
                                 enabled: playback.canUseVideoActions)
         guard state != context.coordinator.actionState else { return }
         if state.nextID != context.coordinator.actionState?.nextID
@@ -74,14 +75,9 @@ struct TVNativeVideoPlayer: UIViewControllerRepresentable {
                 Task { await playback.skip(credits) }
             })
         }
-        if state.nextID != nil, state.credits != nil || state.finished {
+        if state.nextID != nil, state.credits != nil {
             actions.append(UIAction(title: "Next episode", identifier: UIAction.Identifier("nextEpisodeButton")) { _ in
                 Task { await playback.playNextEpisode() }
-            })
-        }
-        if state.finished {
-            actions.append(UIAction(title: "Replay", identifier: UIAction.Identifier("replayButton")) { _ in
-                Task { await playback.replay() }
             })
         }
         for action in actions { action.attributes = state.enabled ? [] : [.disabled] }
@@ -97,7 +93,6 @@ struct TVNativeVideoPlayer: UIViewControllerRepresentable {
         let intro: PlaybackMarker?
         let credits: PlaybackMarker?
         let nextID: String?
-        let finished: Bool
         let enabled: Bool
     }
 
@@ -121,5 +116,38 @@ struct TVNativeVideoPlayer: UIViewControllerRepresentable {
                                   in mediaSelectionGroup: AVMediaSelectionGroup) {
             parent.onMediaSelection(mediaSelectionOption, mediaSelectionGroup)
         }
+    }
+}
+
+extension PlaybackScreen {
+    // The completed stream has been removed. AVKit would show its loading indicator indefinitely.
+    var finishedVideo: some View {
+        let busy = playback.isReplaying || playback.isSwitchingVideoStream
+        return VStack(spacing: 36) {
+            Text(playback.request.item.name).font(.title)
+            if let error = playback.videoStreamError {
+                Text(error)
+            }
+            // Keep the preparing button focusable for Back, but ignore repeat presses.
+            HStack(spacing: 32) {
+                Button(playback.isReplaying ? "Preparing…" : "Replay") {
+                    guard !busy else { return }
+                    Task { await playback.replay() }
+                }
+                .disabled(playback.isSwitchingVideoStream)
+                .accessibilityIdentifier("replayButton")
+                .focused($focusedVideoControl, equals: "replayButton")
+                if playback.nextEpisode != nil {
+                    Button(playback.isSwitchingVideoStream ? "Preparing…" : "Next episode") {
+                        guard !busy else { return }
+                        Task { await playback.playNextEpisode() }
+                    }
+                    .disabled(playback.isReplaying)
+                    .accessibilityIdentifier("nextEpisodeButton")
+                }
+            }
+        }
+        .defaultFocus($focusedVideoControl, "replayButton")
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }

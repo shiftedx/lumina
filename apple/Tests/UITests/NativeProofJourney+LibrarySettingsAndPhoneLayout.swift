@@ -1414,5 +1414,4 @@ extension NativeProofJourney {
         #endif
         completed = true
     }
-
 }

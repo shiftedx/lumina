@@ -9,13 +9,6 @@ public enum NavigationLoadState: Equatable, Sendable {
     case failed
 }
 
-/// The last title whose lists were brought up to date after it was played. `revision` tells two plays of it apart.
-public struct PlaybackRefresh: Equatable, Sendable {
-    public let itemID: String
-    public let seriesID: String?
-    public let revision: Int
-}
-
 @MainActor @Observable public final class LuminaStore {
     public private(set) var playbackOwnerID = UUID()
     public private(set) var session: LuminaSession? {
@@ -86,6 +79,7 @@ public struct PlaybackRefresh: Equatable, Sendable {
     public private(set) var isHomeBusy = false
     public private(set) var nextUpItems = [MediaItem]()
     public private(set) var resumeItems = [MediaItem]()
+    public private(set) var videoStopRevision = 0
     public private(set) var lastPlayback: PlaybackRefresh?
     public private(set) var isBusy = false
     public private(set) var errorMessage: String?
@@ -1010,7 +1004,8 @@ public struct PlaybackRefresh: Equatable, Sendable {
         }
     }
 
-    public func refresh() async {
+    public func refresh(afterMetadataChange: Bool = false) async {
+        if afterMetadataChange { metadataCache?.clear() }
         librarySnapshots.removeAll()
         guard !isOffline else { presentOfflineItems(); return }
         errorMessage = nil
@@ -1038,19 +1033,35 @@ public struct PlaybackRefresh: Equatable, Sendable {
         async let played = refetch(item.id, for: active)
         async let playedSeries = refetch(seriesID, for: active)
         let (fresh, freshSeries) = await (played, playedSeries)
-        guard let fresh, isCurrent(active) else { return }
+        guard isCurrent(active) else { return }
+        // The stop was acknowledged even if the item endpoint cannot supply fresh details.
+        if !item.isAudio { videoStopRevision += 1 }
+        guard let fresh else {
+            // A dismissal read may have started before the stop, so do not join it.
+            if !item.isAudio {
+                await loadHome(clearsError: false, compatibilityShelves: [.continueWatching], includesNavigation: false)
+            }
+            return
+        }
         replaceCachedItem(fresh)
         if let freshSeries { replaceCachedItem(freshSeries) }
         if !item.isAudio {
             await loadHome(clearsError: false, includesNavigation: false)
             guard isCurrent(active) else { return }
         }
-        lastPlayback = PlaybackRefresh(itemID: item.id, seriesID: seriesID, revision: (lastPlayback?.revision ?? 0) + 1)
+        lastPlayback = PlaybackRefresh(itemID: item.id, seriesID: seriesID, revision: (lastPlayback?.revision ?? 0) + 1, isAudio: item.isAudio)
     }
 
     private func refetch(_ id: String?, for active: LuminaSession) async -> MediaItem? {
         guard let id else { return nil }
         return try? await client.item(origin: active.serverURL, token: active.accessToken, deviceID: active.deviceID, id: id, userID: active.userID)
+    }
+
+    public func refreshHomeOnPlayerDismissal(_ feed: LuminaHomeFeed) async {
+        // Failed reports stay silent. A normal shelf read checks reachability even if the feed retains old rows.
+        async let resume: Void = loadHomeFallback(for: [.continueWatching])
+        await feed.load(afterPlayback: true)
+        await resume
     }
 
     public func loadHome() async {
@@ -1158,7 +1169,10 @@ public struct PlaybackRefresh: Equatable, Sendable {
     private func loadHome(clearsError: Bool, compatibilityShelves: Set<HomeShelfID> = [.continueWatching, .nextUp, .newInLibrary],
                           includesNavigation: Bool = true) async {
         guard !Task.isCancelled else { return }
-        if homeGeneration > 0 { metadataCache?.clear(afterChange: false) }
+        // A partial fallback follows rich adoption on retry and foreground. Keep the other saved shelves.
+        if homeGeneration > 0, compatibilityShelves == Self.compatibilityHomeShelves {
+            metadataCache?.clear(afterChange: false)
+        }
         homeGeneration += 1
         let generation = homeGeneration
         homeTask?.cancel()
@@ -1345,6 +1359,10 @@ public struct PlaybackRefresh: Equatable, Sendable {
         items.remove(at: index)
         nextIndex -= 1
         alphabet = alphabet.map { $0.index > offset ? LibraryAlphabetAnchor(letter: $0.letter, index: $0.index - 1) : $0 }
+    }
+
+    public func hasLoadedAudio(kind: MusicBrowseKind, search: String) -> Bool {
+        !audioItems.isEmpty && musicKind == kind && audioSearch == search
     }
 
     public func loadAudio(kind: MusicBrowseKind = .albums, search: String = "") async {

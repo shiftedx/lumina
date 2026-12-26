@@ -330,6 +330,29 @@ extension LuminaCoreTests {
     }
 
     func testASeasonListAskedForBeforeAMarkIsNotKeptAfterIt() async throws {
+        try await checkSeasonRefresh { store, series in
+            _ = try await store.updateItemState(item: series, played: true)
+        }
+    }
+
+    func testLostMarkResponseInvalidatesTheSeasonList() async throws {
+        try await checkSeasonRefresh(lostResponse: true) { store, series in
+            do {
+                _ = try await store.updateItemState(item: series, favorite: true)
+                XCTFail("Expected the mark response to time out.")
+            } catch let error as URLError {
+                XCTAssertEqual(error.code, .timedOut)
+            }
+        }
+    }
+
+    func testMetadataEditDiscardsThePreviousSeasonList() async throws {
+        try await checkSeasonRefresh { store, _ in
+            await store.refresh(afterMetadataChange: true)
+        }
+    }
+
+    private func checkSeasonRefresh(lostResponse: Bool = false, _ change: @MainActor (LuminaStore, MediaItem) async throws -> Void) async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
         let saved = LuminaSession(serverURL: URL(string: "http://127.0.0.1:8765")!, accessToken: "test-token",
@@ -337,17 +360,23 @@ extension LuminaCoreTests {
         let show = ["Id": "show", "Name": "Show", "Type": "Series"]
         let started = expectation(description: "The first season list is in flight")
         let release = DispatchSemaphore(value: 0)
+        defer { release.signal() }
         let calls = PathCounter()
         HomeDelayedURLProtocol.handler = { request in
             switch request.url!.path {
             case "/Users/Me": return coreResponse(request, json: ["Id": "user-1", "Name": "member"])
             case "/Items", "/UserItems/Resume", "/Shows/NextUp": return coreResponse(request, json: page(items: []))
             case "/Users/user-1/Items/show": return coreResponse(request, json: show)
+            case "/Users/user-1/Items/show/UserData":
+                if lostResponse {
+                    throw URLError(.timedOut)
+                }
+                return coreResponse(request)
             case "/Shows/show/Seasons":
                 let first = calls.next(request.url!.path) == 1
                 if first {
                     started.fulfill()
-                    _ = release.wait(timeout: .now() + 5)
+                    _ = release.wait(timeout: .now() + 20)
                 }
                 return coreResponse(request, json: page(items: [["Id": "season", "Name": "Season 1", "Type": "Season",
                     "UserData": ["PlaybackPositionTicks": 0, "Played": !first]]]))
@@ -360,16 +389,16 @@ extension LuminaCoreTests {
         let series = try JSONDecoder().decode(MediaItem.self, from: json(show))
         let early = Task { try await store.loadChildren(of: series, useCache: true) }
         await fulfillment(of: [started], timeout: 10)
-        _ = try await store.updateItemState(item: series, played: true)
-        let marked = try await store.loadChildren(of: series, useCache: true)
-        XCTAssertEqual(marked.first?.userData?.played, true)
+        try await change(store, series)
+        let refreshed = try await store.loadChildren(of: series, useCache: true)
+        XCTAssertEqual(refreshed.first?.userData?.played, true)
         release.signal()
         _ = try await early.value
 
         let kept = try await store.loadChildren(of: series, useCache: true)
 
         XCTAssertEqual(kept.first?.userData?.played, true,
-                       "An answer asked for before the mark must not replace what was read after it.")
+                       "An answer asked for before the change must not replace what was read after it.")
         XCTAssertEqual(calls.count(for: "/Shows/show/Seasons"), 2)
     }
 

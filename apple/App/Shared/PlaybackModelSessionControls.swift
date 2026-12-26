@@ -389,6 +389,9 @@ extension PlaybackModel {
         invalidateVideoSeekWork()
         cancelVideoGestureOverrides()
         updatePosition()
+        #if os(tvOS)
+        videoStreamError = nil
+        #endif
         hasFinished = true
         videoSource.stop()
         autoplayWhenReady = false

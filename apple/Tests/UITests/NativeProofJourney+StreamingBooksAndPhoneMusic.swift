@@ -116,6 +116,37 @@ extension NativeProofJourney {
         try waitForExistence(element("streamingSaved-\(youtubeID)"), timeout: 25, named: "saved YouTube video")
         try waitForExistence(element("streamingSaved-\(twitchID)"), timeout: 25, named: "saved Twitch video")
         try attachFrame(named: remoteEnabled ? "Configured Streaming saved library" : "Saved Streaming without external opt-in")
+        #if os(tvOS)
+        let saved = element("streamingSaved-\(twitchID)")
+        XCTAssertTrue(focus(saved, timeout: 10))
+        let library = element("libraryNavigationButton")
+        XCUIRemote.shared.press(.menu)
+        XCTAssertTrue(waitUntil(timeout: 8) { library.hasFocus })
+        XCUIRemote.shared.press(.down)
+        XCTAssertTrue(waitUntil(timeout: 8) { saved.hasFocus }, "Down must restore the saved video.")
+        try backToTVHome(from: "Library")
+        let identity = try await api.authenticate(username: fixture.username, password: fixture.password)
+        let wasPlayed = try await api.isPlayed(identity: identity, itemID: twitchID)
+        try await api.seedProgress(identity: identity, itemID: twitchID, seconds: 0, completed: !wasPlayed)
+        let layout = try await api.homeLayout(identity: identity)
+        if remoteEnabled {
+            _ = try await api.saveHomeLayout(identity: identity, shelves: [ProofHomeShelf(id: "live", visible: false)])
+        }
+        try activate(library)
+        let expectedValue = wasPlayed ? "Unwatched" : "Watched"
+        XCTAssertTrue(waitUntil(timeout: 15) {
+            saved.exists && saved.hasFocus && saved.value as? String == expectedValue
+        }, "Reopening Library must refresh the saved video while keeping it focused.")
+        try await api.seedProgress(identity: identity, itemID: twitchID, seconds: 0, completed: wasPlayed)
+        if remoteEnabled {
+            try activateStreamingTab("streamingLiveTab")
+            let empty = application!.staticTexts["No live streams right now"]
+            let refreshed = waitUntil(timeout: 15) { empty.exists }
+            _ = try await api.saveHomeLayout(identity: identity, shelves: layout)
+            XCTAssertTrue(refreshed, "Reopening Library must discard the hidden live source.")
+            try activateStreamingTab("streamingDownloadedTab")
+        }
+        #endif
         try activateStreamingCard("streamingSaved-\(youtubeID)")
         guard waitUntil(timeout: 25, condition: {
             self.element("playbackScreen").exists || self.element("playButton").exists || self.element("resumePlaybackChoice").exists

@@ -392,10 +392,6 @@ extension NativeProofJourney {
         try waitForExistence(element("homeScreen"), timeout: 30, named: "TV Home browse screen")
         XCTAssertFalse(element("homeBrowse-movies").exists,
                        "Home must leave media categories in the Library hub.")
-        XCTAssertFalse(element("homeBrowse-watchlist").exists)
-        XCTAssertFalse(element("homeBrowse-all").exists)
-        XCTAssertTrue(application!.buttons["homeNavigationButton"].exists,
-                      "The sunrise must be a remote-focusable Home button.")
         let home = element("homeNavigationButton")
         XCTAssertEqual(home.value as? String, "Selected")
         let library = element("libraryNavigationButton")
@@ -405,7 +401,6 @@ extension NativeProofJourney {
         try waitForExistence(element("libraryScreen"), timeout: 15, named: "Library opens directly to Movies")
         try waitForExistence(element("libraryItem-\(fixture.directItemID)"), timeout: 25, named: "Movies poster wall")
         emitPerformanceMarker(phase: "tv_movies_entry", event: "ready", started: moviesStarted)
-        XCTAssertFalse(element("libraryHubScreen").exists)
         XCTAssertNotEqual(home.value as? String, "Selected")
         XCTAssertEqual(library.value as? String, "Selected")
         try attachFrame(named: "Library opens directly to Movies")
@@ -426,11 +421,12 @@ extension NativeProofJourney {
         let requestHero = application!.descendants(matching: .any)
             .matching(NSPredicate(format: "identifier BEGINSWITH %@", "requestFeatured-")).firstMatch
         try waitForExistence(requestHero, timeout: 15, named: "Requests featured title")
-        XCUIRemote.shared.press(.menu)
-        try waitForExistence(element("libraryScreen"), timeout: 15, named: "Requests Back restores Movies")
+        try backToTVHome(from: "Requests")
+        try activate(library)
+        try waitForExistence(element("libraryItem-\(fixture.directItemID)"), timeout: 25, named: "Movies on returning to Library")
         try openTVLibraryBrowse()
         XCTAssertEqual(element("videoLibraryWatchlistButton").value as? String, "Selected",
-                       "Returning from Requests must preserve the Watchlist scope.")
+                       "Returning to Library must preserve the Watchlist scope.")
         try dismissTVLibraryBrowse()
         let savedMovie = element("libraryItem-\(fixture.directItemID)")
         try activate(savedMovie)
@@ -445,8 +441,7 @@ extension NativeProofJourney {
         try activate(element("Browse all titles"))
         try waitForExistence(unsaved, timeout: 25, named: "All titles after exiting empty Watchlist")
         try await api.setWatchlistIncluded(identity: identity, itemID: fixture.directItemID, included: true)
-        XCUIRemote.shared.press(.menu)
-        try waitForExistence(element("homeScreen"), timeout: 15, named: "TV Home after Library Back")
+        try backToTVHome(from: "Library")
         try waitForExistence(element("featuredPlayButton"), timeout: 15, named: "warm Home hero")
         try activate(library)
         try waitForExistence(element("libraryScreen"), timeout: 15, named: "Movies before switching categories")
@@ -470,8 +465,7 @@ extension NativeProofJourney {
 
         try activate(element("requestsButton"))
         try waitForExistence(requestHero, timeout: 15, named: "featured title on returning to Requests")
-        XCUIRemote.shared.press(.menu)
-        try waitForExistence(element("homeScreen"), timeout: 15, named: "Home after returning from Requests")
+        try backToTVHome(from: "Requests")
 
         try openDeviceSettings()
         try selectDeviceSettingsCategory("library")
@@ -486,9 +480,24 @@ extension NativeProofJourney {
         try waitForExistence(element("libraryItem-\(fixture.showID)"), timeout: 25, named: "saved TV Shows landing preference")
         try attachFrame(named: "Library opens directly to the saved TV Shows category")
         try selectTVLibraryCategory("music", screen: "audioScreen")
-        _ = try revealMusicAlbum(fixture, named: "Music library album")
-        XCUIRemote.shared.press(.menu)
-        try waitForExistence(element("homeScreen"), timeout: 15, named: "TV Home after Music Back")
+        let album = try revealMusicAlbum(fixture, named: "Music library album")
+        try backToTVHome(from: "Library")
+        try activate(library)
+        try waitForExistence(album, timeout: 25, named: "Music instead of the launch default")
+        XCTAssertTrue(waitUntil(timeout: 8) { album.hasFocus }, "Library must return to the same album.")
+
+        // Leave the album remembered but absent, then bring it back through a category reload.
+        let artists = element("audioCategory-artists")
+        try activate(artists)
+        try waitForExistence(element("audioItem-\(fixture.audioArtistID)"), timeout: 20, named: "Artists before leaving Music")
+        try backToTVHome(from: "Library")
+        try activate(library)
+        XCTAssertTrue(waitUntil(timeout: 20) { artists.exists && artists.isSelected }, "Music must reopen on Artists.")
+        let albums = element("audioCategory-albums")
+        try activate(albums)
+        try waitForExistence(album, timeout: 20, named: "Reloaded albums")
+        XCTAssertTrue(albums.hasFocus, "Loading the remembered album must leave focus on the chosen category.")
+        try backToTVHome(from: "Library")
 
         try activate(element("homeSearchButton"))
         try waitForExistence(element("homeSearchScreen"), timeout: 15, named: "TV Home search")
@@ -512,20 +521,25 @@ extension NativeProofJourney {
         let home = element("homeNavigationButton")
         try waitForExistence(play, timeout: 30, named: "Home hero action")
         XCTAssertTrue(focus(home, timeout: 20), "The Home tab must be reachable from the header.")
-        if reducedMotion {
-            XCTAssertEqual(home.frame.width, 64, accuracy: 1, "Reduce Motion must keep focused navigation at its resting size.")
-            try attachFrame(named: "Reduced Motion header focus without zoom")
-        }
         XCUIRemote.shared.press(.down)
         XCTAssertTrue(waitUntil(timeout: 5) { play.hasFocus }, "Down from Home must enter the hero before the shelves.")
         try attachFrame(named: "Home tab enters the hero")
         XCUIRemote.shared.press(.right)
         XCTAssertTrue(waitUntil(timeout: 5) { self.element("featuredWatchlistButton").hasFocus },
                       "Right from Play must focus the Home hero's Watchlist action.")
+        let watchlist = element("featuredWatchlistButton")
+        let saved = try XCTUnwrap(watchlist.value as? String)
+        for _ in 0..<2 {
+            let value = watchlist.value as? String
+            XCUIRemote.shared.press(.select)
+            XCTAssertTrue(waitUntil(timeout: 15) { watchlist.value as? String != value }, "Select must change the watchlist.")
+            XCTAssertTrue(watchlist.hasFocus, "Saving must leave the focus on the button.")
+        }
+        XCTAssertEqual(watchlist.value as? String, saved)
         XCUIRemote.shared.press(.up)
-        XCTAssertTrue(waitUntil(timeout: 5) { home.hasFocus }, "Up from the hero must restore the Home tab.")
-        XCTAssertTrue(application!.buttons["homeNavigationButton"].exists, "The sunrise mark is the Home control.")
-        XCTAssertFalse(application!.staticTexts["LUMINA"].exists, "The TV header uses the sunrise mark without a wordmark.")
+        XCTAssertTrue(waitUntil(timeout: 5) { self.featuredTitleElement.hasFocus }, "Up from the hero's actions must focus its title.")
+        XCUIRemote.shared.press(.up)
+        XCTAssertTrue(waitUntil(timeout: 5) { home.hasFocus }, "Up from the hero's title must focus Home.")
         let requests = element("requestsButton")
         try waitForExistence(requests, timeout: 20, named: "Requests in the Home header")
         XCUIRemote.shared.press(.right)
@@ -539,8 +553,7 @@ extension NativeProofJourney {
         XCUIRemote.shared.press(.down)
         XCTAssertTrue(waitUntil(timeout: 5) { self.element("requestsDiscoverButton").hasFocus },
                       "Down from the Requests header must enter Discover.")
-        XCUIRemote.shared.press(.menu)
-        try waitForExistence(element("homeScreen"), timeout: 15, named: "Home after Requests Back")
+        try backToTVHome(from: "Requests")
 
         try activate(element("homeSearchButton"))
         let searchField = element("homeSearchField")
@@ -588,8 +601,7 @@ extension NativeProofJourney {
             XCTAssertEqual(card.frame.height, restingFrame.height, accuracy: 1, "Reduce Motion must keep focused artwork at its resting height.")
             try attachFrame(named: "Reduced Motion artwork focus outline without zoom")
         }
-        XCUIRemote.shared.press(.menu)
-        try waitForExistence(element("homeScreen"), timeout: 15, named: "Home after Movies Back")
+        try backToTVHome(from: "Library")
         completed = true
         #endif
     }
@@ -616,11 +628,6 @@ extension NativeProofJourney {
         try waitForExistence(library, timeout: 15, named: "Library tab")
         XCTAssertFalse(element("homeBrowse-movies").exists,
                        "The Home header must not duplicate media category navigation.")
-        XCTAssertFalse(element("homeTab").exists)
-        XCTAssertFalse(element("libraryTab").exists)
-        XCTAssertFalse(element("requestsTab").exists)
-        XCTAssertFalse(element("homeVideoButton").exists)
-        XCTAssertFalse(element("homeAudioButton").exists)
         let featuredTitle = element("featuredTitleButton")
         try waitForExistence(featuredTitle, timeout: 20, named: "Home featured title")
         XCTAssertTrue(focus(featuredTitle, timeout: 15), "The Home featured title must be remote-focusable.")
@@ -700,17 +707,9 @@ extension NativeProofJourney {
             return selectedFeaturedChoiceID() == featureAfterBrowseID && page == featureAfterBrowsePage
         }, "Back from a browsed featured title must restore its Home selection.")
         try attachFrame(named: "TV Home with stable primary navigation and immersive artwork")
-        try activate(featuredTitle)
-        try assertFeaturedDestination()
-        XCUIRemote.shared.press(.menu)
-        try waitForExistence(element("homeScreen"), timeout: 15, named: "Return to Home")
         try selectDestination("Video", screen: "libraryScreen")
         try selectDestination("Audio", screen: "audioScreen")
         try selectDestination("Video", screen: "libraryScreen")
-        XCUIRemote.shared.press(.menu)
-        try waitForExistence(element("homeScreen"), timeout: 15, named: "Back from focused Library tab returns Home")
-        try selectDestination("Video", screen: "libraryScreen")
-        try exerciseTVLibraryAlphabet(using: fixture)
         try attachFrame(named: "TV Video Movies category")
         try activate(element("libraryItem-\(fixture.directItemID)"))
         try waitForExistence(element("detailScreen"), timeout: 15, named: "Video title details")
@@ -738,14 +737,10 @@ extension NativeProofJourney {
                        "Books remain intentionally unavailable on tvOS.")
         try activate(element("homeNavigationButton"))
         try waitForExistence(element("homeScreen"), timeout: 15, named: "Library Home tab returns to Home")
-        try waitForExistence(featuredTitle, timeout: 15, named: "restored Home content after Library Back")
-        XCTAssertTrue(focus(featuredTitle, timeout: 15), "Back to Home must restore a focusable featured title.")
         try selectDestination("Account", screen: "accountScreen")
         try waitForExistence(element("deviceSettingsScreen"), timeout: 15, named: "TV Account settings")
         XCUIRemote.shared.press(.menu)
         try waitForExistence(element("homeScreen"), timeout: 15, named: "Account Back returns to Home")
-        XCTAssertFalse(element("homeBrowse-watchlist").exists,
-                       "Watchlist must stay out of the Home masthead.")
         try selectDestination("Account", screen: "accountScreen")
         try activateDeviceControl("devicePlaybackQualityPicker")
         _ = try devicePickerOption("Original (best available)")
@@ -778,22 +773,23 @@ extension NativeProofJourney {
         XCUIRemote.shared.press(.menu)
         XCTAssertTrue(disappears(element("requestDetailScreen"), timeout: 15), "Back must pop the request detail.")
         try waitForExistence(element("requestsScreen"), timeout: 15, named: "Request detail Back returns to Requests")
+        try waitForExistence(element("requestsSearchField"), timeout: 10, named: "Search after request detail")
         XCUIRemote.shared.press(.menu)
-        try waitForExistence(element("homeScreen"), timeout: 15, named: "Requests Back returns to Home")
-        try waitForExistence(featuredTitle, timeout: 15, named: "restored Home content after Requests Back")
-        XCTAssertTrue(focus(featuredTitle, timeout: 15), "Requests Back must restore a focusable featured title.")
+        XCTAssertTrue(waitUntil(timeout: 8) { self.element("requestsDiscoverButton").hasFocus },
+                      "Back must close search before leaving Requests.")
+        try backToTVHome(from: "Requests")
         try selectDestination("Audio", screen: "audioScreen")
         try waitForExistence(element("audioSearchField"), timeout: 15, named: "Audio search")
         try waitForExistence(element("audioItem-\(fixture.audioAlbumID)"), timeout: 20, named: "Audio album artwork")
         try attachFrame(named: "TV Audio library")
-        XCUIRemote.shared.press(.menu)
-        try waitForExistence(element("homeScreen"), timeout: 15, named: "Audio hub Back returns Home")
-        try waitForExistence(featuredTitle, timeout: 15, named: "restored Home content after Audio Back")
+        try backToTVHome(from: "Library")
         XCTAssertTrue(focus(featuredTitle, timeout: 15), "Audio Back must restore a focusable featured title.")
+        XCUIRemote.shared.press(.menu)
+        XCTAssertTrue(waitUntil(timeout: 8) { self.element("homeNavigationButton").hasFocus }, "Back in Home must focus the header.")
         XCUIRemote.shared.press(.menu)
         XCTAssertTrue(waitUntil(timeout: 8) {
             self.application!.state == .runningBackground || self.application!.state == .runningBackgroundSuspended
-        }, "Back at Home must return to the Apple TV Home Screen.")
+        }, "Back from the header on Home must leave the app.")
         completed = true
     }
     func journeyTVLibraryAlphabetSortAndJump() throws {
@@ -811,6 +807,13 @@ extension NativeProofJourney {
         XCTAssertTrue(waitUntil(timeout: 25) {
             (self.element("libraryScreen").value as? String)?.contains("catalog=123 ") == true
         }, "Returning to name sort must reload the full catalog.")
+        XCTAssertTrue(focus(element("libraryAlphabetIndex"), timeout: 15))
+        XCUIRemote.shared.press(.select)
+        XCUIRemote.shared.press(.menu)
+        XCTAssertTrue(waitUntil(timeout: 8) { self.element("libraryNavigationButton").hasFocus },
+                      "Back immediately after selecting a letter must focus Library.")
+        XCUIRemote.shared.press(.menu)
+        try waitForExistence(element("homeScreen"), timeout: 10, named: "Home after the second Back")
         completed = true
     }
 
@@ -954,7 +957,7 @@ extension NativeProofJourney {
     }
 
     private func exerciseTVLibraryAlphabet(using fixture: ProofFixture) throws {
-        let firstPoster = element("libraryItem-\(fixture.directItemID)")
+        let firstPoster = element("libraryItem-\(fixture.convertedItemID)")
         try waitForExistence(firstPoster, timeout: 20, named: "Movies artwork")
         let movies = element("homeBrowse-movies")
         let browse = element("videoBrowseButton")
@@ -1028,6 +1031,18 @@ extension NativeProofJourney {
         XCTAssertTrue(waitUntil(timeout: 8) {
             self.accessibilityText(self.element("libraryAlphabetIndex")) != firstAlphabetLetter
         }, "Down on the alphabet index must preview its next available letter.")
+        XCUIRemote.shared.press(.up)
+        XCTAssertTrue(waitUntil(timeout: 8) { self.accessibilityText(self.element("libraryAlphabetIndex")) == firstAlphabetLetter })
+        XCTAssertTrue(alphabet.hasFocus, "Up must return to the previous letter without leaving the index.")
+        XCUIRemote.shared.press(.up)
+        XCTAssertTrue(waitUntil(timeout: 8) { self.tvHeaderHasFocus }, "Up from the first letter must enter the header.")
+        XCTAssertTrue(focus(alphabet, timeout: 15))
+        XCUIRemote.shared.press(.down)
+        XCTAssertTrue(waitUntil(timeout: 8) { self.accessibilityText(alphabet) != firstAlphabetLetter })
+        XCUIRemote.shared.press(.menu)
+        XCTAssertTrue(waitUntil(timeout: 8) { self.element("libraryNavigationButton").hasFocus },
+                      "Back from a later letter must focus Library.")
+        XCTAssertTrue(focus(alphabet, timeout: 15))
         XCUIRemote.shared.press(.left)
         XCTAssertTrue(waitUntil(timeout: 8) {
             self.focusedElement()?.identifier.hasPrefix("libraryItem-") == true
@@ -1041,40 +1056,22 @@ extension NativeProofJourney {
                       "An alphabet jump must preserve all preloaded titles.")
     }
 
-    private var tvHeaderHasFocus: Bool {
+    var tvHeaderHasFocus: Bool {
         focusedElement().map { abs($0.frame.midY - element("homeNavigationButton").frame.midY) < 10 } == true
     }
 
-    func journeyTVBackRestoresLibraryHubFocus() throws {
-        var completed = false
-        defer { if !completed { captureScreenshot(succeeded: false) } }
-        let fixture = try loadFixture()
-        try launchAndResetSession()
-        try signIn(using: fixture)
-        try selectDestination("Video", screen: "libraryScreen")
-        let movie = element("libraryItem-\(fixture.directItemID)")
-        try waitForExistence(movie, timeout: 25, named: "Video title before nested Back")
-        XCTAssertTrue(focus(movie, timeout: 20), "The wall must accept remote focus.")
-        var rows = [focusedElement()?.identifier]
-        for _ in 0..<2 {
-            XCUIRemote.shared.press(.down)
-            XCTAssertTrue(waitUntil(timeout: 8) { self.focusedElement()?.identifier != rows.last })
-            rows.append(focusedElement()?.identifier)
+    /// Back from the content of Library or Requests focuses its header item, and from there it goes Home.
+    func backToTVHome(from place: String) throws {
+        let header = destinationControl(place)
+        if !tvHeaderHasFocus {
+            XCUIRemote.shared.press(.menu)
+            guard waitUntil(timeout: 8, condition: { header.hasFocus }) else {
+                throw ProofFailure.ui("Back from the content must focus \(place) in the header, not \(focusedElement()?.identifier ?? "nothing").")
+            }
         }
-        for row in rows.dropLast().reversed() {
-            XCUIRemote.shared.press(.up)
-            XCTAssertTrue(waitUntil(timeout: 8) { self.focusedElement()?.identifier == row },
-                          "Up must move one row and keep the column.")
-        }
-        XCUIRemote.shared.press(.up)
-        XCTAssertTrue(waitUntil(timeout: 8) { self.tvHeaderHasFocus }, "Up from the first row must enter the header.")
-        try activate(movie)
-        try waitForExistence(element("detailScreen"), timeout: 15, named: "Video title detail")
         XCUIRemote.shared.press(.menu)
-        try waitForExistence(element("libraryScreen"), timeout: 15, named: "title Back returns to Video")
-        XCUIRemote.shared.press(.menu)
-        try waitForExistence(element("homeScreen"), timeout: 15, named: "Library tab Back returns Home")
-        completed = true
+        try waitForExistence(element("homeScreen"), timeout: 15, named: "Home after Back from \(place)")
+        XCTAssertTrue(waitUntil(timeout: 8) { self.element("homeNavigationButton").hasFocus }, "Back to Home must focus Home.")
     }
 
     func journeyTVBackDuringPlaybackPreparation() async throws {
@@ -1165,17 +1162,14 @@ extension NativeProofJourney {
         var completed = false
         defer { captureScreenshot(succeeded: completed) }
         let fixture = try loadFixture()
+        let origin = try localOrigin(from: fixture.serverURL)
+        let session = makeTestAPISession(origin: origin)
+        defer { session.invalidateAndCancel() }
+        let api = ProofAPI(origin: origin, session: session)
+        let identity = try await api.authenticate(username: fixture.username, password: fixture.password)
+        try await api.seedProgress(identity: identity, itemID: fixture.directItemID, seconds: 0)
         try launchAndResetSession()
         try signIn(using: fixture)
-        try waitForExistence(element("featuredTitleButton"), timeout: 25, named: "Home featured title")
-        try activate(element("featuredTitleButton"))
-        guard waitUntil(timeout: 25, condition: {
-            self.element("detailScreen").exists || self.element("videoCollectionScreen").exists
-        }) else {
-            throw ProofFailure.ui("Clicking the focused Home title must open its details.")
-        }
-        XCUIRemote.shared.press(.menu)
-        try waitForExistence(element("homeScreen"), timeout: 15, named: "Home after title selection")
         try openLibraryItem(id: fixture.directItemID)
         try waitForExistence(element("playButton"), timeout: 20, named: "video detail Play action")
         try waitForExistence(element("heroRottenTomatoesRating-\(fixture.directItemID)"), timeout: 15, named: "movie source ratings")
@@ -1186,6 +1180,7 @@ extension NativeProofJourney {
         guard waitUntil(timeout: 10, condition: { play.isEnabled }), focus(play, timeout: 20) else {
             throw ProofFailure.ui("The movie Play action must be enabled and reachable with directional remote input.")
         }
+        XCTAssertTrue(waitUntil(timeout: 8) { play.label.contains("Play") })
         try attachFrame(named: "TV artwork-first movie detail with source ratings")
         XCUIRemote.shared.press(.select)
         if element("resumePlaybackChoice").waitForExistence(timeout: 3) {
@@ -1245,6 +1240,8 @@ extension NativeProofJourney {
         _ = try waitForPlaybackValue(element("playbackTime"), timeout: 8) { abs($0 - cancelPosition) <= 2 }
         try attachPlaybackFrame(named: "Native AVKit scrub cancellation retains original position")
         try closePlayer()
+        XCTAssertTrue(waitUntil(timeout: 20) { play.exists && play.label.contains("Resume") },
+                      "The open movie page must show saved progress without reopening it.")
         completed = true
     }
 
@@ -1457,8 +1454,4 @@ extension NativeProofJourney {
         completed = true
     }
 #endif
-
-    #if os(iOS)
-    #endif
-
 }

@@ -8,10 +8,8 @@ struct TVVideoView: View {
     let store: LuminaStore
     let onOpen: (MediaItem) -> Void
     @Binding var browse: TVVideoBrowseState
-    let focusRequest: Int
-    let restoreFocusRequest: Int?
+    @Binding var restoresFocus: Bool
     let isAtNavigationRoot: Bool
-    @State private var pendingRestoredItemID: String?
     @State private var submittedSearch: String?
     @State private var hasLoadedCategory = false
     @State private var openedFromWall = false
@@ -58,13 +56,11 @@ struct TVVideoView: View {
                                     browse.filters = VideoFilters(collectionID: watchlistID, collectionName: "Watchlist")
                                 }
                                 .containerRelativeFrame(.vertical)
-                                .focusSection()
                             } else {
                                 TVMessageView(title: "Nothing saved here yet", message: "Add a title to your Watchlist from its details. It will appear here in its library category.", actionTitle: "Browse all titles", focusActionOnAppear: true) {
                                     selectCollection(nil, name: nil)
                                 }
                                 .containerRelativeFrame(.vertical)
-                                .focusSection()
                             }
                         } else if displayedItems.isEmpty {
                             TVMessageView(title: "No matching videos", message: store.errorMessage ?? "Try another search or choose a different category.", actionTitle: "Refresh") {
@@ -142,22 +138,27 @@ struct TVVideoView: View {
                             }
                         )
                         .focused($alphabetFocused)
-                        .onExitCommand {
-                            alphabetFocused = false
-                            focusVisibleGridItem()
-                        }
                         .padding(.trailing, 32)
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .onChange(of: restorableItemID, initial: true) { _, itemID in
+                    guard let itemID else { return }
+                    proxy.scrollTo(itemID, anchor: .center)
+                    focusedItemID = itemID
+                }
         }
         .ignoresSafeArea(.container, edges: .horizontal)
-        .defaultFocus($focusedItemID, browse.focusedItemID)
+        .focusSection()
+        // Also for Down from the header, which would otherwise take the nearest title.
+        .defaultFocus($focusedItemID, visibleItemID, priority: .userInitiated)
+        .onChange(of: alphabetFocused) { _, focused in
+            if !focused { alphabetTask?.cancel() }
+        }
         .onChange(of: focusedItemID) { _, itemID in
             if let itemID {
                 browse.focusedItemID = itemID
-                // The viewer is already on a title, so a restore still waiting for its page must not pull them away.
-                pendingRestoredItemID = nil
+                restoresFocus = false
                 if let index = displayedItems.firstIndex(where: { $0.id == itemID }) {
                     let forward = index >= browse.focusedIndex
                     if movingForward != forward { movingForward = forward }
@@ -167,13 +168,6 @@ struct TVVideoView: View {
                 }
             }
         }
-        .onChange(of: restoreFocusRequest, initial: true) { _, request in
-            guard request != nil else { return }
-            pendingRestoredItemID = browse.focusedItemID
-            restoreSelection(restorableItemID)
-        }
-        .onChange(of: restorableItemID) { _, itemID in restoreSelection(itemID) }
-        .onChange(of: focusRequest) { _, _ in focusVisibleGridItem() }
         // A film watched in an Unwatched wall leaves it, either under the viewer or while they are on its page.
         .onChange(of: isSelectionGone) { _, gone in
             if gone, focusedItemID != nil { focusVisibleGridItem() }
@@ -241,29 +235,24 @@ struct TVVideoView: View {
     }
 
     /// The title the viewer left or, when it is gone, the one that took its position.
-    private func focusVisibleGridItem() {
-        focusedItemID = isSelectionGone ? displayedItems[min(browse.focusedIndex, displayedItems.count - 1)].id
+    private var visibleItemID: String? {
+        isSelectionGone ? displayedItems[min(browse.focusedIndex, displayedItems.count - 1)].id
             : browse.focusedItemID ?? displayedItems.first?.id
     }
 
+    private func focusVisibleGridItem() { focusedItemID = visibleItemID }
+
     private func itemDidAppear(_ item: MediaItem) {
+        if item.id == restorableItemID { focusedItemID = item.id }
         let loadMoreAnchor = displayedItems.suffix(6).first?.id
         guard store.hasMore, !store.isCatalogLoading, item.id == loadMoreAnchor else { return }
         Task { await store.loadMore() }
     }
 
     private var restorableItemID: String? {
-        guard let itemID = pendingRestoredItemID else { return nil }
-        guard isSelectionGone else { return displayedItems.isEmpty ? nil : itemID }
         // The title may be on a page that has not loaded yet.
-        guard !store.hasMore else { return nil }
-        return displayedItems[min(browse.focusedIndex, displayedItems.count - 1)].id
-    }
-
-    private func restoreSelection(_ itemID: String?) {
-        guard let itemID else { return }
-        focusedItemID = itemID
-        pendingRestoredItemID = nil
+        guard restoresFocus, browse.focusedItemID != nil, !displayedItems.isEmpty, !isSelectionGone || !store.hasMore else { return nil }
+        return visibleItemID
     }
 
     private func reload(forceRefresh: Bool = false) async {

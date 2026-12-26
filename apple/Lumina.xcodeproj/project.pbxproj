@@ -82,6 +82,7 @@
 		811F7E184F2618909019E5E0 /* NativeMusicFileQuality.swift in Sources */ = {isa = PBXBuildFile; fileRef = E837B6F21FC276631A5101FA /* NativeMusicFileQuality.swift */; };
 		81A7FA492BD3DB21B6A2862E /* NativeProofJourney+StreamingBooksAndPhoneMusic.swift in Sources */ = {isa = PBXBuildFile; fileRef = C2EC6A0FCFA50F700924F14E /* NativeProofJourney+StreamingBooksAndPhoneMusic.swift */; };
 		8206E66CCFC9D02DCDC3C5C9 /* NativeAudioLyrics.swift in Sources */ = {isa = PBXBuildFile; fileRef = 46166871E31596AFB5E3D948 /* NativeAudioLyrics.swift */; };
+		83A13EBE5BC5A4D9E58DBBA1 /* NativeProofJourney+TVRemoteBudget.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5C8936DB449379EDDA9FEAFB /* NativeProofJourney+TVRemoteBudget.swift */; };
 		8B60DF6C110FFDA35D8998B7 /* PlaybackPresentation.swift in Sources */ = {isa = PBXBuildFile; fileRef = 34C4CFFAD0E6798D604DFCBE /* PlaybackPresentation.swift */; };
 		8B7032E2E35B8FB0A4118862 /* LuminaMediaIcons.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = FFD5E1F5785018A9E72B1FC6 /* LuminaMediaIcons.xcassets */; };
 		8B74E6061DDF6554EF33B879 /* NativeAudioLyrics.swift in Sources */ = {isa = PBXBuildFile; fileRef = 46166871E31596AFB5E3D948 /* NativeAudioLyrics.swift */; };
@@ -152,6 +153,7 @@
 		EE32F9AA47B8C8462AC4740F /* GoogleSansMedium.bundle in Resources */ = {isa = PBXBuildFile; fileRef = 4D7C4F87CA65A5DF9C1AE381 /* GoogleSansMedium.bundle */; };
 		F13E7ECC18217645FA7CEC18 /* NativeProofJourney+MusicRecoveryAndResume.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3EA08D8B51B968029DDC081 /* NativeProofJourney+MusicRecoveryAndResume.swift */; };
 		F29CEFA581154B26746EB073 /* LuminaIconControls.swift in Sources */ = {isa = PBXBuildFile; fileRef = 22591C6BC23A526CD10749CA /* LuminaIconControls.swift */; };
+		F532DDA65DB7C3FC6A702DCD /* NativeProofJourney+TVRemoteBudget.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5C8936DB449379EDDA9FEAFB /* NativeProofJourney+TVRemoteBudget.swift */; };
 		F599CD444E8B163A5431E3A9 /* TVMediaDetailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 025107FD778D5100813EEE31 /* TVMediaDetailView.swift */; };
 		F5B0240E517BA8922A99B55F /* NativeBookText.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4E0EBAA5842AC90340C8E0E5 /* NativeBookText.swift */; };
 		F6AF615C6B68CE30FE70A98B /* TVStreaming.swift in Sources */ = {isa = PBXBuildFile; fileRef = A9496AB419A2DCC27D6C8D63 /* TVStreaming.swift */; };
@@ -214,6 +216,7 @@
 		5ACC561F4F7F700F23190053 /* QueuePresentation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QueuePresentation.swift; sourceTree = "<group>"; };
 		5BDBF7267723B81D0731ECF5 /* GoogleCastUIResources.bundle */ = {isa = PBXFileReference; lastKnownFileType = wrapper.cfbundle; path = GoogleCastUIResources.bundle; sourceTree = "<group>"; };
 		5C45BD7FDE46271DF9AD29F6 /* NativeProofJourney+MusicPlayback.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "NativeProofJourney+MusicPlayback.swift"; sourceTree = "<group>"; };
+		5C8936DB449379EDDA9FEAFB /* NativeProofJourney+TVRemoteBudget.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "NativeProofJourney+TVRemoteBudget.swift"; sourceTree = "<group>"; };
 		601D2AC0F2136F92DB304C5B /* MobileHomeLibrary.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MobileHomeLibrary.swift; sourceTree = "<group>"; };
 		6093A778C97EC805E77CEFF8 /* GoogleCastNotices.txt */ = {isa = PBXFileReference; lastKnownFileType = text; path = GoogleCastNotices.txt; sourceTree = "<group>"; };
 		60BC5C5F0113F2BAB1CBB46C /* NativeProofTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeProofTests.swift; sourceTree = "<group>"; };
@@ -448,6 +451,7 @@
 				C2EC6A0FCFA50F700924F14E /* NativeProofJourney+StreamingBooksAndPhoneMusic.swift */,
 				B2DF5508EF84EED439204389 /* NativeProofJourney+TVFocusHelpers.swift */,
 				958FF4381FC97A01B04DF3A6 /* NativeProofJourney+TVNavigationAndAccount.swift */,
+				5C8936DB449379EDDA9FEAFB /* NativeProofJourney+TVRemoteBudget.swift */,
 				D82C63FD0B3508BD488350A5 /* NativeProofJourney+VideoPlaybackAndDownloads.swift */,
 				60BC5C5F0113F2BAB1CBB46C /* NativeProofTests.swift */,
 			);
@@ -756,6 +760,7 @@
 				1C01C8DBDD39AA0695E5B5EE /* NativeProofJourney+StreamingBooksAndPhoneMusic.swift in Sources */,
 				C6B9F250C216CD7604AA1CB5 /* NativeProofJourney+TVFocusHelpers.swift in Sources */,
 				3D3B9321D2B9BF8938A43098 /* NativeProofJourney+TVNavigationAndAccount.swift in Sources */,
+				83A13EBE5BC5A4D9E58DBBA1 /* NativeProofJourney+TVRemoteBudget.swift in Sources */,
 				EC1949A9601BE9CB3623A8C5 /* NativeProofJourney+VideoPlaybackAndDownloads.swift in Sources */,
 				C2E4D0D64204BA92A4770A5D /* NativeProofTests.swift in Sources */,
 			);
@@ -886,6 +891,7 @@
 				81A7FA492BD3DB21B6A2862E /* NativeProofJourney+StreamingBooksAndPhoneMusic.swift in Sources */,
 				78A108B58A5D6BCB1BAC5767 /* NativeProofJourney+TVFocusHelpers.swift in Sources */,
 				A48B935FF7BB09F93BA002C2 /* NativeProofJourney+TVNavigationAndAccount.swift in Sources */,
+				F532DDA65DB7C3FC6A702DCD /* NativeProofJourney+TVRemoteBudget.swift in Sources */,
 				CF340A6C88DB265AFFE667C4 /* NativeProofJourney+VideoPlaybackAndDownloads.swift in Sources */,
 				B66CA5BFC0A18CF26EDB28B3 /* NativeProofTests.swift in Sources */,
 			);

@@ -1,5 +1,13 @@
 import Foundation
 
+/// The last title whose lists were brought up to date after it was played. `revision` tells two plays of it apart.
+public struct PlaybackRefresh: Equatable, Sendable {
+    public let itemID: String
+    public let seriesID: String?
+    public let revision: Int
+    public let isAudio: Bool
+}
+
 extension LuminaStore {
     public func preparePlayback(for item: MediaItem, forceTranscode: Bool = false,
                                 quality: PlaybackQuality? = nil,

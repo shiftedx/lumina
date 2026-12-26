@@ -135,7 +135,7 @@ struct TVRequestsView: View {
                 }
             }
         } else {
-            TVRequestMessage(
+            TVMessageView(
                 title: "Discover something new",
                 message: catalog.error?.localizedDescription ?? "Requests will appear here when the household catalog is available.",
                 actionTitle: "Try again"
@@ -244,15 +244,13 @@ struct TVRequestsView: View {
                 ProgressView("Searching the catalog…")
                     .frame(maxWidth: .infinity, minHeight: 320)
             } else if let searchError {
-                TVRequestMessage(title: "The catalog could not load", message: searchError, actionTitle: "Try again") {
+                TVMessageView(title: "The catalog could not load", message: searchError, actionTitle: "Try again") {
                     searchRetry &+= 1
                 }
-                .frame(maxWidth: .infinity, minHeight: 320)
             } else if searchResults.isEmpty {
-                TVRequestMessage(title: "No matching titles", message: "Try a different title, person, or genre.", actionTitle: "Clear search") {
+                TVMessageView(title: "No matching titles", message: "Try a different title, person, or genre.", actionTitle: "Clear search") {
                     search = ""
                 }
-                .frame(maxWidth: .infinity, minHeight: 320)
             } else {
                 requestGrid(searchResults)
                 if searchPage < searchTotalPages {
@@ -276,15 +274,13 @@ struct TVRequestsView: View {
                 ProgressView("Loading the catalog…")
                     .frame(maxWidth: .infinity, minHeight: 320)
             } else if let browseError {
-                TVRequestMessage(title: "The catalog could not load", message: browseError, actionTitle: "Try again") {
+                TVMessageView(title: "The catalog could not load", message: browseError, actionTitle: "Try again") {
                     browseRetry &+= 1
                 }
-                .frame(maxWidth: .infinity, minHeight: 320)
             } else if browseResults.isEmpty {
-                TVRequestMessage(title: "No titles here yet", message: "Choose another genre or browse a different catalog.", actionTitle: "Clear genre") {
+                TVMessageView(title: "No titles here yet", message: "Choose another genre or browse a different catalog.", actionTitle: "Clear genre") {
                     browseGenre = ""
                 }
-                .frame(maxWidth: .infinity, minHeight: 320)
             } else {
                 requestGrid(browseResults)
                 if browsePage < browseTotalPages {
@@ -631,7 +627,6 @@ private struct TVRequestDetailView: View {
             .padding(.bottom, 96)
         }
         .background(LuminaTheme.theater.ignoresSafeArea())
-        .foregroundStyle(LuminaTheme.ink)
         .navigationTitle("")
         .accessibilityIdentifier("requestDetailScreen")
         .onExitCommand { dismiss() }
@@ -1108,24 +1103,6 @@ private struct TVRequestSectionHeading: View {
                 .frame(height: 1)
                 .accessibilityHidden(true)
         }
-    }
-}
-
-private struct TVRequestMessage: View {
-    let title: String
-    let message: String
-    let actionTitle: String
-    let action: () -> Void
-
-    var body: some View {
-        VStack(spacing: 20) {
-            Text(title).font(TVTypography.sectionTitle)
-            Text(message).font(TVTypography.body).foregroundStyle(LuminaTheme.muted).multilineTextAlignment(.center)
-            Button(actionTitle, action: action)
-                .buttonStyle(LuminaQuietActionStyle(primary: true))
-                .controlSize(.large)
-        }
-        .padding(48)
     }
 }
 

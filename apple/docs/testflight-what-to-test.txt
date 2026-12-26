@@ -1,34 +1,24 @@
 Lumina native cinema beta — iPhone, iPad, and Apple TV
 
-This build makes the Apple TV app easier to use with the remote and makes all apps steadier when the server is slow. The labelled menu comes in the next build.
+Build 400 adds labels to the Apple TV menu and changes how Back returns you to the menu and your last selection. Please try clicks and swipes on a real remote.
 
-Connect to your existing Lumina household server with a member account. The server's connected-app API must be enabled. Allow local-network access for a LAN server. No library or server credentials are bundled with the app.
+Connect to your existing Lumina household server with a member account. Enable the connected-app API on the server and allow local-network access for a LAN server.
 
-New on Apple TV, please try with real swipes as well as clicks:
-• What is selected: posters get a white ring, buttons and menu items turn white. An underline only marks the section you are in. Tell us about any screen where you cannot see what is selected.
-• Up moves one row at a time. Back from the now-playing bar returns to the page you were on.
-• Play something from deep in the Library, then go back: you should land on the same title.
-• Finish an episode: the show page should move on to the next one, and Play should start it.
-• Open a Search result, then Back: your results and the same card should still be there.
-• More > Mark watched says episode or show, and asks before changing a whole show.
-• If the server cannot be reached, the app says so and recovers by itself.
+On Apple TV
+• From Home, resume the first Continue Watching title. Count the presses and tell us if it takes more than five.
+• Open Library, scroll several pages, play a film, then press Back twice. Check that the same film is selected and that the film page offers Resume when you reopen it.
+• From a deep row, press Back to reach Library in the header. Press Down to return to your title. Try the same thing in Music and Streaming.
+• Open a search result and press Back. Check that the query and selection are still there.
+• Open a mix and immediately press Back. Try opening Requests from Music and returning. Tell us if the selection disappears or Back takes you out of Lumina.
+• Finish an episode. Check Replay and Next episode, the title shown when the next episode starts, and Back after Skip intro.
+• Play music and open the full-screen player. Look for a visible selection on the artwork and controls.
+• Leave and reopen the app. Check your saved position and the last Library category.
 
-New on iPhone and iPad:
-• One slow request no longer takes the whole app offline.
-• The Library keeps your place after you play something.
-• Your saved place is kept when a video, the next episode or a quality change fails to start.
+On iPhone and iPad
+• Play a video from the Home banner, then return to Home. Check Continue Watching without pulling to refresh.
+• If Home loses its connection, try again once the server is reachable. Check Continue Watching and Next Up.
+• In light mode, scroll past the Home banner and check the status bar.
 
-Known issues in this build, Apple TV:
-• The top menu still uses icons without labels, and opening Library or Requests can put the selection on the Lumina logo.
-• Pressing Back just as a pop-up menu closes can leave the app.
-• After a title ends you may see a spinner. Press Back to reach Replay and Next episode.
+On all devices, check that video and sound stay in sync during direct and compatible playback. Converted playback needs the matching server fix. Physical HDR, Dolby Vision, Atmos and HDMI frame-rate matching still need device testing.
 
-Please also test:
-• Video: direct and compatible playback, quality, audio tracks, subtitles, speed, chapters, intro/credits and next episode. Converted sound should stay in step with the picture through the whole film. This needs a server with the matching fix.
-• Music: the queue, Play/Pause, Repeat, Stop, and Play/Pause on the TV remote.
-• iPhone/iPad books, search, Account settings, downloads and layout changes. On Duo, check both Closed and Open layouts.
-• On each device: leave the app and return during playback, then check sound, picture and saved place.
-
-Physical HDR, Dolby Vision, Atmos, HDMI/frame-rate matching, and a complete device performance qualification remain unverified.
-
-For feedback, send a screenshot or TestFlight feedback with device/OS, steps, expected behavior, actual behavior, and whether playback used direct or compatible video. Avoid including server credentials or private library details.
+For feedback, include device and OS, steps, expected and actual behavior, and whether playback was direct or compatible. Omit server credentials and private library details.

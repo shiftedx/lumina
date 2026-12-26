@@ -4,24 +4,31 @@ import CoreImage.CIFilterBuiltins
 import LuminaCore
 
 
+@MainActor @Observable final class TVStreamingBrowseState {
+    var savedLibrary = LuminaStreamingLibrary()
+    let remoteFeed = LuminaHomeFeed(includesExternalSources: true)
+    var tab: TVStreamingTab?
+    var focusedItemID: String?
+}
+
 struct TVStreamingView: View {
     let store: LuminaStore
     let onOpen: (MediaItem) -> Void
     let savedOnly: Bool
+    let browse: TVStreamingBrowseState
+    @Binding var restoresFocus: Bool
+    let focusRequest: Int
     @Environment(\.scenePhase) private var scenePhase
-    @State private var savedLibrary: LuminaStreamingLibrary
-    @State private var remoteFeed: LuminaHomeFeed
-    @State private var selectedTab: TVStreamingTab = .saved
     @State private var selectedRemote: HomeExternalItem?
-    @State private var hasUserSelectedTab = false
+    @State private var pendingFocusID: String?
+    @State private var mountedItemIDs = Set<String>()
+    @FocusState private var focusedItemID: String?
     @FocusState private var focusedTab: TVStreamingTab?
 
-    init(store: LuminaStore, onOpen: @escaping (MediaItem) -> Void, savedOnly: Bool = false) {
-        self.store = store
-        self.onOpen = onOpen
-        self.savedOnly = savedOnly
-        _savedLibrary = State(initialValue: LuminaStreamingLibrary(session: store.session))
-        _remoteFeed = State(initialValue: LuminaHomeFeed(session: store.session, includesExternalSources: true))
+    private var savedLibrary: LuminaStreamingLibrary { browse.savedLibrary }
+    private var remoteFeed: LuminaHomeFeed { browse.remoteFeed }
+    private var selectedTab: TVStreamingTab {
+        savedOnly ? .saved : browse.tab ?? (remoteAvailable ? .recommendations : .saved)
     }
 
     private var remoteAvailable: Bool { store.nativeStreamingCapabilities?.remote.available == true }
@@ -37,7 +44,38 @@ struct TVStreamingView: View {
             .flatMap { $0.externalItems ?? [] })
     }
 
+    private var restorableItemID: String? {
+        guard let id = browse.focusedItemID, browse.tab == selectedTab else { return nil }
+        switch selectedTab {
+        case .saved: return savedLibrary.items.contains { $0.id == id } ? id : nil
+        case .recommendations: return recommendationItems.contains { $0.id == id } ? id : nil
+        case .live: return liveItems.contains { $0.id == id } ? id : nil
+        }
+    }
+
     var body: some View {
+        ScrollViewReader { proxy in
+            content
+                .onChange(of: restoresFocus, initial: true) { _, restore in
+                    // Only restore cards already loaded when Library was opened.
+                    pendingFocusID = restore ? restorableItemID : nil
+                    guard let id = pendingFocusID else { return }
+                    proxy.scrollTo(id, anchor: .center)
+                    if mountedItemIDs.contains(id) { focusedItemID = id }
+                }
+                .onChange(of: focusRequest) {
+                    if let id = restorableItemID { focusedItemID = id }
+                }
+                .onChange(of: focusedItemID) { _, id in
+                    guard let id else { return }
+                    restoresFocus = false
+                    browse.tab = selectedTab
+                    browse.focusedItemID = id
+                }
+        }
+    }
+
+    private var content: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 34) {
                 if savedOnly {
@@ -90,14 +128,26 @@ struct TVStreamingView: View {
 
     private func streamingTab(_ title: String, tab: TVStreamingTab, identifier: String) -> some View {
         Button {
-            hasUserSelectedTab = true
-            selectedTab = tab
+            restoresFocus = false
+            if selectedTab != tab { browse.focusedItemID = nil }
+            browse.tab = tab
         } label: { Text(title) }
             .buttonStyle(LuminaUnderlineTabStyle(selected: selectedTab == tab))
             .focused($focusedTab, equals: tab)
             .accessibilityValue(selectedTab == tab ? "Selected" : "")
             .accessibilityAddTraits(selectedTab == tab ? .isSelected : [])
             .accessibilityIdentifier(identifier)
+    }
+
+    private func streamingCard(_ id: String, @ViewBuilder content: () -> some View) -> some View {
+        content()
+            .id(id)
+            .focused($focusedItemID, equals: id)
+            .onAppear {
+                mountedItemIDs.insert(id)
+                if restoresFocus, pendingFocusID == id { focusedItemID = id }
+            }
+            .onDisappear { mountedItemIDs.remove(id) }
     }
 
     @ViewBuilder private var savedContent: some View {
@@ -113,8 +163,11 @@ struct TVStreamingView: View {
         } else {
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 300, maximum: 440), spacing: 30, alignment: .top)], spacing: 42) {
                 ForEach(savedLibrary.items) { item in
-                    TVMediaCard(item: item, store: store, poster: false, artworkWidth: 760) { onOpen(item) }
-                        .accessibilityIdentifier("streamingSaved-\(item.id)")
+                    streamingCard(item.id) {
+                        TVMediaCard(item: item, store: store, poster: false, artworkWidth: 760) { onOpen(item) }
+                            .accessibilityValue(item.userData?.played == true ? "Watched" : "Unwatched")
+                    }
+                    .accessibilityIdentifier("streamingSaved-\(item.id)")
                 }
             }
             .focusSection()
@@ -137,39 +190,59 @@ struct TVStreamingView: View {
         } else {
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 340, maximum: 480), spacing: 30, alignment: .top)], spacing: 42) {
                 ForEach(items) { item in
-                    TVStreamingRemoteCard(item: item) { selectedRemote = item }
-                        .accessibilityIdentifier("streamingRemote-\(item.id)")
+                    streamingCard(item.id) {
+                        TVStreamingRemoteCard(item: item) { selectedRemote = item }
+                    }
+                    .accessibilityIdentifier("streamingRemote-\(item.id)")
                 }
             }
             .focusSection()
         }
     }
 
+    private func reloadSaved() async {
+        let current = savedLibrary
+        current.configure(session: store.session)
+        guard !current.items.isEmpty else {
+            await current.load()
+            return
+        }
+
+        // Keep the mounted grid intact until the whole visible range is ready.
+        let session = store.session
+        let refreshed = LuminaStreamingLibrary(session: session)
+        await refreshed.load()
+        while refreshed.hasMore && refreshed.items.count < current.items.count {
+            let count = refreshed.items.count
+            await refreshed.loadMore()
+            guard refreshed.items.count > count else { return }
+        }
+        guard !Task.isCancelled, refreshed.errorMessage == nil,
+              TVHomeSessionScope(session) == TVHomeSessionScope(store.session),
+              savedLibrary === current, !current.isBusy else { return }
+        browse.savedLibrary = refreshed
+    }
+
     private func load() async {
-        savedLibrary.configure(session: store.session)
         if savedOnly {
-            await savedLibrary.load()
+            await reloadSaved()
             return
         }
         remoteFeed.configure(session: store.session)
-        async let saved: Void = savedLibrary.load()
-        await refreshRemoteContent()
-        await saved
-    }
-
-    private func refreshRemoteContent() async {
+        async let saved: Void = reloadSaved()
         let capabilities = await store.loadNativeStreamingCapabilities()
-        guard let remote = capabilities?.remote, remote.available else {
-            if selectedTab != .saved { selectedTab = .saved }
-            return
+        guard !Task.isCancelled else { return }
+        if let remote = capabilities?.remote, remote.available {
+            if selectedTab == .live, !remote.liveAvailable {
+                browse.tab = .recommendations
+                browse.focusedItemID = nil
+            }
+            await remoteFeed.load()
+        } else if let tab = browse.tab, tab != .saved {
+            browse.tab = nil
+            browse.focusedItemID = nil
         }
-
-        if !hasUserSelectedTab, selectedTab == .saved {
-            selectedTab = .recommendations
-        } else if selectedTab == .live, !remote.liveAvailable {
-            selectedTab = .recommendations
-        }
-        await remoteFeed.load()
+        await saved
     }
 
     private func deduplicated(_ items: [HomeExternalItem]) -> [HomeExternalItem] {

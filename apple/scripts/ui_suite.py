@@ -37,7 +37,8 @@ def proof_server_environment(test_class: str) -> dict[str, str]:
     """Return class-scoped faults for disposable native journeys."""
     if test_class == "NativeMusicCatalogScrollingTests":
         return {"LUMINA_NATIVE_MUSIC_CATALOGUE": "1"}
-    if test_class in {"NativeLibraryCatalogScrollingTests", "NativeTVBackHistoryTests", "NativeTVLibraryAlphabetTests"}:
+    if test_class in {"NativeLibraryCatalogScrollingTests", "NativeTVBackHistoryTests",
+                      "NativeTVLibraryAlphabetTests", "NativeTVRemoteBudgetTests"}:
         return {"LUMINA_NATIVE_PERF_CATALOGUE_COUNT": "120"}
     if test_class == "NativeTVEpisodeRemoteNavigationTests":
         return {"LUMINA_NATIVE_LONG_SERIES": "1"}

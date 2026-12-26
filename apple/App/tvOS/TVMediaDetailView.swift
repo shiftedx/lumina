@@ -64,7 +64,7 @@ struct TVDetailView: View {
             .accessibilityIdentifier("detailScreen")
             .onPlayPauseCommand { preparePlayback(forceTranscode: false) }
             .defaultFocus($focusedAction, .play)
-            .task(id: item.id) { await refreshItem() }
+            .task(id: "\(item.id)-\(playbackRevision)") { await refreshItem() }
             .onDisappear { cancelPlaybackPreparation() }
         }
     }
@@ -129,12 +129,18 @@ struct TVDetailView: View {
         .focused($focusedAction, equals: .play)
     }
 
+    // The stop report can finish after the detail page has reappeared.
+    private var playbackRevision: Int {
+        guard !item.isAudio, let refresh = store.lastPlayback, refresh.itemID == item.id else { return 0 }
+        return refresh.revision
+    }
+
     private func refreshItem() async {
         isLoadingDetail = true
         actionError = nil
         defer { isLoadingDetail = false }
         do {
-            let loaded = try await store.loadItem(item, useCache: true)
+            let loaded = try await store.loadItem(item, useCache: playbackRevision == 0)
             guard !Task.isCancelled else { return }
             refreshedItem = loaded
             isLoadingDetail = false
@@ -143,7 +149,7 @@ struct TVDetailView: View {
             guard !Task.isCancelled else { return }
             relatedItems = related?.filter { $0.id != loaded.id } ?? []
         } catch {
-            guard actionError == nil else { return }
+            guard !Task.isCancelled, actionError == nil else { return }
             actionError = (error as? LocalizedError)?.errorDescription ?? "The latest title details could not load. Check your connection and try again."
         }
     }
@@ -574,6 +580,8 @@ struct TVVideoCollectionView: View {
     }
 
     private func selectSeason(_ season: MediaItem) {
+        errorMessage = nil
+        actionError = nil
         guard selectedSeasonID != season.id || episodes.isEmpty else { return }
         seasonTask?.cancel()
         returnEpisodeID = nil
@@ -876,10 +884,12 @@ private struct TVDetailRelatedRail: View {
 }
 
 @MainActor
-private struct TVWatchlistButton: View {
+struct TVWatchlistButton: View {
     let item: MediaItem
     let store: LuminaStore
     @Binding var errorMessage: String?
+    var identifier = "videoWatchlistButton"
+    var onChanged: () async -> Void = {}
     @State private var watchlist: LuminaWatchlist?
     @FocusState private var isFocused: Bool
 
@@ -888,7 +898,7 @@ private struct TVWatchlistButton: View {
             guard let watchlist else { return }
             errorMessage = nil
             Task {
-                await watchlist.set(itemID: item.id, included: !watchlist.isIncluded)
+                if await watchlist.set(itemID: item.id, included: !watchlist.isIncluded) { await onChanged() }
                 if let message = watchlist.errorMessage { errorMessage = message }
             }
         } label: {
@@ -902,7 +912,7 @@ private struct TVWatchlistButton: View {
         .controlSize(.large)
         // Never disabled: that drops the focus, and Back with nothing focused leaves the app. A press after a
         // failure tries again; the server accepts a title that is already in the watchlist.
-        .accessibilityIdentifier("videoWatchlistButton")
+        .accessibilityIdentifier(identifier)
         .accessibilityValue(watchlist?.isIncluded == true ? "In watchlist" : "Not in watchlist")
         .accessibilityHint(watchlist?.isIncluded == true ? "Remove from your watchlist" : "Save to your watchlist")
         .task(id: item.id + (store.session?.accessToken ?? "")) {

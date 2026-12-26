@@ -18,13 +18,10 @@ struct TVFeaturedView: View {
     let onPlayback: (PlaybackRequest) -> Void
     let focusRequest: Int
     let isCovered: Bool
-    let onRequestHeaderFocus: () -> Void
     var minimumHeight: CGFloat
     var onWatchlistChanged: @MainActor () async -> Void = {}
     @State private var preparing = false
     @State private var playbackError: String?
-    @State private var watchlist: LuminaWatchlist?
-    @State private var watchlistItemID: String?
     @State private var heroIsVisible = true
     @FocusState private var focusedAction: String?
 
@@ -51,28 +48,15 @@ struct TVFeaturedView: View {
                 HStack(spacing: 24) {
                     heroActionButtons(for: item)
                 }
+                .focusedValue(\.tvUsesUp, true)
             }
             if let playbackError { Text(playbackError).font(TVTypography.body) }
         }
         .environment(\.luminaArtworkMotionEnabled, heroIsVisible)
         .onScrollVisibilityChange(threshold: 0.2) { heroIsVisible = $0 }
-        .task(id: watchlistTaskID) {
-            guard let item = selectedItem else {
-                watchlist = nil
-                watchlistItemID = nil
-                return
-            }
-            let model = LuminaWatchlist(session: store.session)
-            watchlist = model
-            watchlistItemID = item.id
-            await model.load(itemID: item.id)
-        }
         .onChange(of: focusRequest) { _, _ in
             guard selectedItem != nil, !preparing else { return }
             focusedAction = "play"
-        }
-        .onMoveCommand { direction in
-            if direction == .up { onRequestHeaderFocus() }
         }
         // Menu restores the last browsing selection. Deliberately avoid
         // redirecting that return path to Play when Home is recreated.
@@ -97,39 +81,13 @@ struct TVFeaturedView: View {
         .accessibilityIdentifier("featuredPlayButton")
         .focused($focusedAction, equals: "play")
 
-        Button {
-            guard watchlistItemID == item.id, let watchlist else { return }
-            if watchlist.errorMessage != nil {
-                Task { await watchlist.load(itemID: item.id) }
-            } else {
-                Task {
-                    let didChange = await watchlist.set(itemID: item.id, included: !watchlist.isIncluded)
-                    if didChange { await onWatchlistChanged() }
-                }
-            }
-        } label: {
-            Label(
-                watchlist?.errorMessage == nil
-                    ? watchlist?.isIncluded == true ? "In watchlist" : "Add to watchlist"
-                    : "Retry watchlist",
-                glyph: .bookmark,
-                variant: watchlist?.isIncluded == true ? .solid : .outline
-            )
-        }
-        .buttonStyle(LuminaQuietActionStyle(mediaOverlay: true))
-        .disabled(watchlistItemID != item.id || watchlist?.isLoading == true || watchlist?.isSaving == true)
-        .accessibilityIdentifier("featuredWatchlistButton")
-        .accessibilityValue(watchlist?.isIncluded == true ? "In watchlist" : "Not in watchlist")
-        .accessibilityHint(watchlist?.isIncluded == true ? "Remove from your watchlist" : "Save to your watchlist")
+        TVWatchlistButton(item: item, store: store, errorMessage: $playbackError, identifier: "featuredWatchlistButton",
+                          onChanged: onWatchlistChanged)
         .focused($focusedAction, equals: "watchlist")
     }
 
     private var selectedItem: MediaItem? {
         (items ?? store.featuredItems).first { $0.id == heroSelection } ?? (items ?? store.featuredItems).first
-    }
-
-    private var watchlistTaskID: String {
-        "\(selectedItem?.id ?? "")-\(store.session?.accessToken ?? "")"
     }
 
     private func context(for item: MediaItem) -> String? {
@@ -463,6 +421,9 @@ struct TVMessageView: View {
                 }
         }
         .frame(maxWidth: .infinity, minHeight: 360)
+        // The button is in the middle, so Up and Down from the side of the page would miss it. Inside the padding,
+        // which reaches under the header: a section that starts above the focused item is not below it.
+        .focusSection()
         .padding(48)
     }
 }
@@ -506,6 +467,7 @@ struct TVLibraryAlphabetRail: View {
             .contentShape(.rect)
         }
         .buttonStyle(FeaturedControlStyle())
+        .focusedValue(\.tvUsesUp, selectedIndex > 0)
         .accessibilityIdentifier("libraryAlphabetIndex")
         .accessibilityLabel("Jump to title letter")
         .accessibilityValue(letters.isEmpty ? "" : letters[selectedIndex])
@@ -532,13 +494,10 @@ struct TVLibraryAlphabetRail: View {
 
 // Native focus scrolling reveals the focused button, which can leave the rest of
 // a tall hero above the viewport. Restore its full artwork when focus returns.
-private struct TVHeroRegionKey: FocusedValueKey { typealias Value = Bool }
-
 extension FocusedValues {
-    var tvHeroRegion: Bool? {
-        get { self[TVHeroRegionKey.self] }
-        set { self[TVHeroRegionKey.self] = newValue }
-    }
+    @Entry var tvHeroRegion: Bool?
+    /// Up means something to the focused control, so it must not leave for the header.
+    @Entry var tvUsesUp: Bool?
 }
 
 struct TVHeroScrollView<Content: View>: View {

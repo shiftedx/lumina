@@ -54,10 +54,13 @@ struct TVLibraryView: View {
     /// A player or the resume choice is on screen.
     let isCovered: Bool
     let pageFocusRequest: Int
+    @Binding var lastLibraryCategory: TVLibraryCategory?
+    @Binding var videoBrowse: [TVLibraryCategory: TVVideoBrowseState]
+    @Binding var audioBrowse: TVAudioBrowseState
+    let streamingBrowse: TVStreamingBrowseState
     let onOpen: (MediaItem) -> Void
     let onPlayback: (PlaybackRequest) -> Void
     @State private var destination: TVDestination = .home
-    @State private var history: [(destination: TVDestination, category: TVLibraryCategory)] = []
     @State private var requestsUnavailable = false
     @State private var homeLayout = LuminaHomeLayout()
     @State private var homeFeed = LuminaHomeFeed()
@@ -65,20 +68,19 @@ struct TVLibraryView: View {
     @State private var homeSessionScope: TVHomeSessionScope?
     @State private var homeHeroID: String?
     @AppStorage(TVLibraryCategory.preferenceKey) private var defaultLibrary: TVLibraryCategory = .movies
-    @State private var libraryCategory: TVLibraryCategory = .movies
-    @State private var videoBrowse: [TVLibraryCategory: TVVideoBrowseState] = [:]
-    @State private var audioBrowse = TVAudioBrowseState()
     @State private var deviceSettingsPresented = false
     @State private var browsePresented = false
     @State private var browseRoute: TVVideoBrowseRoute?
-    @State private var restoreBrowseFocus = false
+    /// The header item used last. It takes the focus when the view that had it is gone: Home and the other places
+    /// each have their own header, a category replaces the wall, and the filters replace both.
+    @State private var lastHeaderFocus = TVLibraryHeaderFocus.destination(.home)
     @State private var contentFocusRequest = 0
-    @State private var libraryFocusRequest = 0
-    @State private var lastLibraryHeaderFocus: TVLibraryHeaderFocus?
-    @FocusState private var focusedDestination: TVDestination?
-    @FocusState private var focusedLibraryHeader: TVLibraryHeaderFocus?
-    @FocusState private var searchFocused: Bool
-    @FocusState private var accountFocused: Bool
+    /// The viewer opened Library or a category and has not moved since: the title they left there takes the focus.
+    @State private var restoresLibraryFocus = false
+    @FocusState private var headerFocus: TVLibraryHeaderFocus?
+    @FocusedValue(\.tvUsesUp) private var contentUsesUp
+
+    private var libraryCategory: TVLibraryCategory { lastLibraryCategory ?? defaultLibrary }
 
     var body: some View {
         GeometryReader { geometry in
@@ -97,7 +99,6 @@ struct TVLibraryView: View {
                                 focusRequest: contentFocusRequest,
                                 isCovered: isCovered || !isAtNavigationRoot || deviceSettingsPresented,
                                 pageFocusRequest: pageFocusRequest,
-                                onRequestHeaderFocus: { focusActiveHeader() },
                                 header: { navigationHeader(topInset: max(geometry.safeAreaInsets.top, geometry.frame(in: .global).minY)) }
                             )
                         } else {
@@ -125,10 +126,6 @@ struct TVLibraryView: View {
                 .accessibilityHidden(browsePresented)
                 if destination != .home && !browsePresented {
                     navigationHeader()
-                        .defaultFocus($focusedLibraryHeader, restoreBrowseFocus ? .browse : nil)
-                        .onAppear {
-                            if restoreBrowseFocus { focusedLibraryHeader = .browse }
-                        }
                 }
                 if browsePresented {
                     TVVideoBrowseSheet(
@@ -142,6 +139,12 @@ struct TVLibraryView: View {
                     .modifier(TVPageFocus(request: pageFocusRequest))
                 }
             }
+        }
+        .defaultFocus($headerFocus, lastHeaderFocus)
+        .onChange(of: headerFocus) { _, focus in
+            guard let focus else { return }
+            if focus != lastHeaderFocus { restoresLibraryFocus = false }
+            lastHeaderFocus = focus
         }
         .background(LuminaTheme.theater.ignoresSafeArea())
         .fullScreenCover(isPresented: $deviceSettingsPresented) {
@@ -173,48 +176,24 @@ struct TVLibraryView: View {
         .onChange(of: store.navigationLoadState) { _, state in
             if destination == .library, state == .loaded,
                !TVLibraryCategory.available(in: store).contains(libraryCategory) {
-                openLibrary(libraryCategory)
+                lastLibraryCategory = TVLibraryCategory.available(in: store).first ?? libraryCategory
             }
         }
         .onChange(of: store.requestsAvailable) { _, available in
             requestsCatalog.configure(session: available ? store.session : nil)
-            if !available {
-                history.removeAll { $0.destination == .requests }
-                if destination == .requests {
-                    returnToPreviousDestination()
-                    requestsUnavailable = true
-                }
-            }
-        }
-        .onChange(of: focusedLibraryHeader) { _, focus in
-            if let focus {
-                lastLibraryHeaderFocus = focus
-                if focus == .browse { restoreBrowseFocus = false }
-            }
-        }
-        .onChange(of: focusedDestination) { _, destinationFocus in
-            if destination == .library, let destinationFocus {
-                lastLibraryHeaderFocus = .destination(destinationFocus)
-            }
-        }
-        .onChange(of: searchFocused) { _, isFocused in
-            if destination == .library, isFocused {
-                lastLibraryHeaderFocus = .search
-            }
-        }
-        .onChange(of: accountFocused) { _, isFocused in
-            if destination == .library, isFocused {
-                lastLibraryHeaderFocus = .account
+            if !available, destination == .requests {
+                selectDestination(.home)
+                requestsUnavailable = true
             }
         }
         .alert("Requests unavailable", isPresented: $requestsUnavailable) {
-            Button("OK") { focusActiveHeader() }
+            Button("OK") { headerFocus = .destination(destination) }
         } message: {
             Text(store.navigationLoadState == .failed
                  ? "Lumina couldn't check Requests access. Open Library to retry."
                  : "Requests is no longer available for this account.")
         }
-        .onExitCommand(perform: backAction)
+        .tvRootBack(perform: backAction)
     }
 
     private func navigationHeader(topInset: CGFloat = 0) -> some View {
@@ -233,10 +212,12 @@ struct TVLibraryView: View {
                     .ignoresSafeArea(.container, edges: [.top, .horizontal])
                     .allowsHitTesting(false)
             }
+            // Reserve Up for the rail, but allow Back to request header focus.
+            .disabled(contentUsesUp == true && headerFocus == nil)
             .focusSection()
             .onMoveCommand { direction in
-                guard direction == .down else { return }
-                contentFocusRequest += 1
+                restoresLibraryFocus = false
+                if direction == .down { contentFocusRequest += 1 }
             }
             .ignoresSafeArea(.container, edges: .horizontal)
     }
@@ -249,14 +230,12 @@ struct TVLibraryView: View {
                 else { browseRoute = nil }
             }
         }
-        if destination != .home { return { returnToPreviousDestination() } }
-        if focusedDestination == nil, !searchFocused, !accountFocused { return { focusActiveHeader() } }
-        return nil
+        if headerFocus == nil { return { headerFocus = .destination(destination) } }
+        return destination == .home ? nil : { selectDestination(.home) }
     }
 
     private func closeLibraryBrowse() {
         guard browsePresented else { return }
-        restoreBrowseFocus = true
         browseRoute = nil
         browsePresented = false
     }
@@ -270,72 +249,9 @@ struct TVLibraryView: View {
     }
 
     private func selectDestination(_ next: TVDestination) {
-        if next == .home {
-            history.removeAll()
-        } else if next != destination {
-            history.append((destination, libraryCategory))
-        }
         destination = next
-        if next == .library {
-            openLibrary(defaultLibrary)
-            // Selecting the global Library icon should retain focus on that icon.
-            lastLibraryHeaderFocus = .destination(.library)
-        }
-        focusActiveHeader()
-    }
-
-    private func returnToPreviousDestination() {
-        let previous = history.popLast()
-        destination = previous?.destination ?? .home
-        if destination == .library, let previous { openLibrary(previous.category) }
-        focusActiveHeader()
-    }
-
-    private func focusActiveHeader() {
-        if destination == .library {
-            restoreLastLibraryHeaderFocus()
-        } else {
-            focusedLibraryHeader = nil
-            focusedDestination = destination
-        }
-    }
-
-    private func restoreLastLibraryHeaderFocus() {
-        let available = TVLibraryCategory.available(in: store)
-        let categories = available.isEmpty ? [libraryCategory] : available
-        let preferredFocus: TVLibraryHeaderFocus
-
-        switch lastLibraryHeaderFocus {
-        case .some(.destination(let target)):
-            focusedLibraryHeader = nil
-            searchFocused = false
-            accountFocused = false
-            focusedDestination = target
-            return
-        case .some(.search):
-            focusedLibraryHeader = nil
-            focusedDestination = nil
-            accountFocused = false
-            searchFocused = true
-            return
-        case .some(.account):
-            focusedLibraryHeader = nil
-            focusedDestination = nil
-            searchFocused = false
-            accountFocused = true
-            return
-        case .some(.browse) where isVideoLibraryCategory(libraryCategory):
-            preferredFocus = .browse
-        case .some(.category(let category)) where categories.contains(category):
-            preferredFocus = .category(category)
-        case .some(.browse), .some(.category), .none:
-            preferredFocus = .category(libraryCategory)
-        }
-
-        focusedDestination = nil
-        searchFocused = false
-        accountFocused = false
-        focusedLibraryHeader = preferredFocus
+        lastHeaderFocus = .destination(next)
+        if next == .library { openLibrary(libraryCategory) }
     }
 
     private func browseState(for category: TVLibraryCategory) -> Binding<TVVideoBrowseState> {
@@ -347,8 +263,8 @@ struct TVLibraryView: View {
 
     private func openLibrary(_ category: TVLibraryCategory) {
         let available = TVLibraryCategory.available(in: store)
-        libraryCategory = available.isEmpty || available.contains(category) ? category : available[0]
-        libraryFocusRequest += 1
+        lastLibraryCategory = available.isEmpty || available.contains(category) ? category : available[0]
+        restoresLibraryFocus = true
     }
 
     private func isVideoLibraryCategory(_ category: TVLibraryCategory) -> Bool {
@@ -380,14 +296,14 @@ struct TVLibraryView: View {
         Group {
             switch libraryCategory {
             case .streaming:
-                TVStreamingView(store: store, onOpen: onOpen, savedOnly: !store.streamingAvailable)
+                TVStreamingView(store: store, onOpen: onOpen, savedOnly: !store.streamingAvailable,
+                                browse: streamingBrowse, restoresFocus: $restoresLibraryFocus,
+                                focusRequest: contentFocusRequest)
             case .music:
-                TVAudioView(store: store, onOpen: onOpen, browse: $audioBrowse,
-                            restoreFocusRequest: libraryFocusRequest)
+                TVAudioView(store: store, onOpen: onOpen, browse: $audioBrowse, restoresFocus: $restoresLibraryFocus)
             case .movies, .tv, .anime:
                 TVVideoView(store: store, onOpen: onOpen, browse: browseState(for: libraryCategory),
-                            focusRequest: contentFocusRequest, restoreFocusRequest: libraryFocusRequest,
-                            isAtNavigationRoot: isAtNavigationRoot)
+                            restoresFocus: $restoresLibraryFocus, isAtNavigationRoot: isAtNavigationRoot)
                     .id(libraryCategory)
             }
         }
@@ -395,40 +311,26 @@ struct TVLibraryView: View {
 
     private var header: some View {
         HStack(spacing: 0) {
-            Button { selectDestination(.home) } label: {
-                LuminaBrandMark()
-                    .frame(width: 42, height: 26)
-                    // The gold mark is too faint on the white fill.
-                    .colorMultiply(focusedDestination == .home ? LuminaTheme.theater : .white)
-            }
-            .buttonStyle(LuminaUnderlineTabStyle(selected: destination == .home))
-            // Keeps the mark itself on the page's left edge.
-            .padding(.leading, -11)
-            .focusEffectDisabled()
-            .focused($focusedDestination, equals: .home)
-            .accessibilityLabel("Home")
-            .accessibilityAddTraits(destination == .home ? .isSelected : [])
-            .accessibilityValue(destination == .home ? "Selected" : "")
-            .accessibilityIdentifier("homeNavigationButton")
+            destinationButton(.home, identifier: "homeNavigationButton")
 
             if destination == .library {
                 libraryHeaderControls
-                    .padding(.leading, 20)
+                    .padding(.leading, 40)
                     .layoutPriority(1)
             }
 
             Spacer()
             HStack(spacing: 28) {
-                destinationIcon(.library, glyph: .library, identifier: "libraryNavigationButton")
+                destinationButton(.library, identifier: "libraryNavigationButton")
                 if store.requestsAvailable {
-                    destinationIcon(.requests, glyph: .requests, identifier: "requestsButton")
+                    destinationButton(.requests, identifier: "requestsButton")
                 }
                 NavigationLink(value: TVHomeSearchPage()) {
                     Label("Search", glyph: .search, size: 28).labelStyle(.iconOnly)
                 }
                 .buttonStyle(LuminaUnderlineTabStyle())
                 .focusEffectDisabled()
-                .focused($searchFocused)
+                .focused($headerFocus, equals: .search)
                 .accessibilityIdentifier("homeSearchButton")
 
                 Button { deviceSettingsPresented = true } label: {
@@ -437,7 +339,7 @@ struct TVLibraryView: View {
                 }
                 .buttonStyle(LuminaUnderlineTabStyle(selected: deviceSettingsPresented))
                 .focusEffectDisabled()
-                .focused($accountFocused)
+                .focused($headerFocus, equals: .account)
                 .accessibilityLabel("Account")
                 .accessibilityValue(deviceSettingsPresented ? "Selected" : "")
                 .accessibilityAddTraits(deviceSettingsPresented ? .isSelected : [])
@@ -461,14 +363,13 @@ struct TVLibraryView: View {
                         .minimumScaleFactor(0.82)
                 }
                 .buttonStyle(LuminaUnderlineTabStyle(selected: category == libraryCategory))
-                .focused($focusedLibraryHeader, equals: .category(category))
+                .focused($headerFocus, equals: .category(category))
                 .accessibilityAddTraits(category == libraryCategory ? .isSelected : [])
                 .accessibilityIdentifier("homeBrowse-\(category == .streaming && showsSavedStreaming ? "savedStreaming" : category.rawValue)")
             }
 
             if isVideoLibraryCategory(libraryCategory) {
                 Button {
-                    focusedLibraryHeader = nil
                     browsePresented = true
                 } label: {
                     HStack(spacing: 4) {
@@ -482,7 +383,7 @@ struct TVLibraryView: View {
                     }
                 }
                 .buttonStyle(LuminaUnderlineTabStyle())
-                .focused($focusedLibraryHeader, equals: .browse)
+                .focused($headerFocus, equals: .browse)
                 .accessibilityLabel("Filters")
                 .accessibilityValue(libraryBrowseSummary ?? "All titles")
                 .accessibilityIdentifier("videoBrowseButton")
@@ -496,15 +397,22 @@ struct TVLibraryView: View {
         !store.streamingAvailable && store.availableLibraryCategories.contains("youtube")
     }
 
-    private func destinationIcon(_ target: TVDestination, glyph: LuminaGlyph, identifier: String) -> some View {
+    private func destinationButton(_ target: TVDestination, identifier: String) -> some View {
         let isSelected = destination == target
         return Button { selectDestination(target) } label: {
-            Label(target.title, glyph: glyph, variant: isSelected ? .solid : .outline, size: 28)
-                .labelStyle(.iconOnly)
+            HStack(alignment: .firstTextBaseline, spacing: 10) {
+                if target == .home {
+                    LuminaBrandMark()
+                        .frame(width: 42, height: 26)
+                        .luminaBrandMarkBaseline()
+                        // The gold mark is too faint on the white fill.
+                        .colorMultiply(headerFocus == .destination(.home) ? LuminaTheme.theater : .white)
+                }
+                Text(target.title)
+            }
         }
         .buttonStyle(LuminaUnderlineTabStyle(selected: isSelected))
-        .focusEffectDisabled()
-        .focused($focusedDestination, equals: target)
+        .focused($headerFocus, equals: .destination(target))
         .accessibilityValue(isSelected ? "Selected" : "")
         .accessibilityAddTraits(isSelected ? .isSelected : [])
         .accessibilityIdentifier(identifier)

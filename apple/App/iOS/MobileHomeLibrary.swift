@@ -18,6 +18,7 @@ struct HomeLibraryView<Header: View>: View {
     @State private var initialHomeLoadOwner: MobileHomeSessionScope?
     @State private var homeRowsRefreshTask: Task<Void, Never>?
     @State private var homeRowsRefreshID: UUID?
+    @State private var heroBehindStatusBar = true
     @State private var homeScrollPhase: ScrollPhase = .idle
     @State private var homePullStartedAtTop = false
     @State private var homePullArmed = false
@@ -54,6 +55,7 @@ struct HomeLibraryView<Header: View>: View {
     var body: some View {
         let snapshot = refinement
         GeometryReader { geometry in
+        let statusBarHeight = geometry.safeAreaInsets.top
         let emptyHeaderClearance = scrollsHeader || stacksCategoryHeader || usesLandscapeHeader ? geometry.safeAreaInsets.top + 76 : 0
         ScrollView {
             VStack(alignment: .leading, spacing: 24) {
@@ -64,8 +66,12 @@ struct HomeLibraryView<Header: View>: View {
                         wideMinimumHeight: min(720, max(540, geometry.size.height * 0.78)),
                         topContentClearance: geometry.safeAreaInsets.top + 32,
                         bottomContentClearance: geometry.safeAreaInsets.bottom,
+                        onPlaybackDismissed: { Task { await store.refreshHomeOnPlayerDismissal(feed) } },
                         onWatchlistChanged: { await feed.load() })
                         .padding(.horizontal, -20)
+                        .onGeometryChange(for: Bool.self) { hero in
+                            hero.frame(in: .scrollView).maxY > statusBarHeight
+                        } action: { heroBehindStatusBar = $0 }
                 }
                 ForEach(shelves.filter(\.visible)) { shelf in
                     homeShelf(shelf.id, rows: snapshot.rows)
@@ -158,8 +164,9 @@ struct HomeLibraryView<Header: View>: View {
         .navigationBarTitleDisplayMode(.inline)
         .background(LuminaTheme.paper)
         .toolbarVisibility(scrollsHeader || usesLandscapeHeader ? .hidden : .visible, for: .navigationBar)
-        .toolbarBackground(.hidden, for: .navigationBar)
-        .toolbarColorScheme(snapshot.items.isEmpty ? nil : .dark, for: .navigationBar)
+        .toolbarBackground(Color.clear, for: .navigationBar)
+        .toolbarBackground(.visible, for: .navigationBar)
+        .toolbarColorScheme(!snapshot.items.isEmpty && heroBehindStatusBar ? .dark : nil, for: .navigationBar)
         .toolbar {
             if !stacksCategoryHeader && !scrollsHeader && !usesLandscapeHeader {
                 if #available(iOS 26.0, *) {
@@ -218,6 +225,9 @@ struct HomeLibraryView<Header: View>: View {
             guard !Task.isCancelled, MobileHomeSessionScope(store.session) == owner else { return }
             initialHomeLoadOwner = owner
             refreshHomeRowsAfterInitialLoad()
+        }
+        .onChange(of: store.videoStopRevision) {
+            Task { await feed.load(afterPlayback: true) }
         }
         .onChange(of: scenePhase) { _, phase in
             if phase == .background {

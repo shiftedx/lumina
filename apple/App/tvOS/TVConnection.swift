@@ -141,7 +141,7 @@ struct TVConnectionView: View {
         .onDisappear {
             tvPairingGeneration = UUID()
         }
-        .onExitCommand {
+        .tvRootBack {
             if screen != .welcome { returnToWelcome() }
         }
         .sheet(isPresented: $helpPresented, onDismiss: {
@@ -201,6 +201,9 @@ struct TVConnectionView: View {
     private var manualSignIn: some View {
         VStack(alignment: .leading, spacing: 16) {
             Text("Sign in manually").font(TVTypography.sectionTitle)
+            Text("Server address")
+                .font(TVTypography.metadata)
+                .accessibilityHidden(true)
             TextField("Server address", text: $server)
                 .font(TVTypography.body)
                 .textContentType(.URL)
@@ -305,6 +308,9 @@ struct TVConnectionView: View {
 
     private var manualSignInFields: some View {
         Group {
+            Text("Lumina username")
+                .font(TVTypography.metadata)
+                .accessibilityHidden(true)
             TextField("Lumina username", text: $username)
                 .font(TVTypography.body)
                 .textContentType(.username)
@@ -313,6 +319,9 @@ struct TVConnectionView: View {
                 .accessibilityIdentifier("usernameField")
                 .focused($focusedField, equals: .username)
 
+            Text("Password or app password")
+                .font(TVTypography.metadata)
+                .accessibilityHidden(true)
             SecureField("Password or app password", text: $password)
                 .font(TVTypography.body)
                 .textContentType(.password)

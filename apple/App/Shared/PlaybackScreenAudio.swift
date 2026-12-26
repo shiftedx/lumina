@@ -67,6 +67,17 @@ extension PlaybackScreen {
                             }
                         }
                         .frame(width: geometry.size.width, height: geometry.size.height)
+                        .overlay {
+                            // The standard artwork ring sits outside its label and would be offscreen here.
+                            if focusedAudioControl == .artwork {
+                                RoundedRectangle(cornerRadius: 8)
+                                    .strokeBorder(.white, lineWidth: 4)
+                                    .shadow(color: .black.opacity(0.8), radius: 4)
+                                    .padding(24)
+                                    .allowsHitTesting(false)
+                                    .accessibilityHidden(true)
+                            }
+                        }
 
                         VStack(alignment: .leading, spacing: 32) {
                             VStack(alignment: .leading, spacing: 10) {

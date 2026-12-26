@@ -182,7 +182,6 @@ public struct TVRootView: View {
             }
         }
         .environment(audioSession)
-        .tint(LuminaTheme.ink)
     }
 
     private static let offlineStatus = "Can't reach your server. Trying again…"

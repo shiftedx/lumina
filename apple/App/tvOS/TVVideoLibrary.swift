@@ -415,7 +415,6 @@ struct TVVideoBrowseSheet: View {
             .padding(.vertical, 36)
             .frame(maxWidth: .infinity)
         }
-        .foregroundStyle(LuminaTheme.ink)
         .defaultFocus($allTitlesFocused, true)
         .onAppear { allTitlesFocused = true }
     }

@@ -21,7 +21,9 @@ struct NativeAudioOptions: View {
                             .disabled(session.isRemoteOutput)
                             .accessibilityIdentifier("audioKeepDeviceButton")
                     }
+                    #if !os(tvOS)
                     .buttonStyle(.bordered)
+                    #endif
                 }
                 .padding(.vertical, 20)
             }
@@ -136,7 +138,7 @@ struct NativeAudioOptions: View {
             }
         }
         #if os(tvOS)
-        .buttonStyle(.bordered)
+        .buttonStyle(LuminaQuietActionStyle())
         #else
         .buttonStyle(.plain)
         #endif
@@ -255,7 +257,7 @@ struct NativeAudioDisclosure<Content: View>: View {
                 .contentShape(.rect)
             }
             #if os(tvOS)
-            .buttonStyle(.bordered)
+            .buttonStyle(LuminaQuietActionStyle())
             .padding(.vertical, 12)
             .focused($headingFocused)
             .onChange(of: focusRequest) { _, request in
@@ -267,7 +269,12 @@ struct NativeAudioDisclosure<Content: View>: View {
             #endif
             .accessibilityIdentifier(identifier)
             .accessibilityValue(expanded ? "Expanded" : "Collapsed")
-            if expanded { content.padding(.top, 12).padding(.bottom, 24).buttonStyle(.bordered) }
+            if expanded {
+                content.padding(.top, 12).padding(.bottom, 24)
+                    #if !os(tvOS)
+                    .buttonStyle(.bordered)
+                    #endif
+            }
             Rectangle().fill(.white.opacity(0.14)).frame(height: 1).accessibilityHidden(true)
         }
     }

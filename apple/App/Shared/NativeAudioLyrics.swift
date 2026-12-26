@@ -44,12 +44,19 @@ struct NativeAudioLyrics: View {
                         Button { playback.seek(to: cue.start) } label: {
                             Text(cue.text)
                                 .font(cueFont(index))
+                                #if os(tvOS)
+                                // The button style owns the color: dark on the white fill of the focused line.
+                                .opacity(index == activeCue ? 1 : 0.75)
+                                #else
                                 .foregroundStyle(cueColor(index))
+                                #endif
                                 .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
                                 .padding(.vertical, prominent ? 10 : 6)
                                 .contentShape(.rect)
                         }
-                        #if !os(tvOS)
+                        #if os(tvOS)
+                        .buttonStyle(LuminaQuietActionStyle(selected: index == activeCue))
+                        #else
                         .buttonStyle(.plain)
                         #endif
                         .id(index)

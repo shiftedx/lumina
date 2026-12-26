@@ -11,6 +11,7 @@ struct TVDetailView: View {
 
     @State private var isPreparingPlayback = false
     @State private var playbackError: String?
+    @State private var stateError: String?
     @State private var refreshedItem: MediaItem?
     @State private var relatedItems = [MediaItem]()
     @State private var detailError: String?
@@ -35,7 +36,7 @@ struct TVDetailView: View {
                                 .accessibilityIdentifier("movieDetailFacts")
                         }
                         detailActionRow
-                        detailStatus
+                            .overlay(alignment: .bottomLeading) { TVActionErrors { detailStatus } }
                     }
                     .focusedValue(\.tvHeroRegion, true)
                     .focusSection()
@@ -89,12 +90,13 @@ struct TVDetailView: View {
         HStack(alignment: .top, spacing: 16) {
             playbackButton
             if !currentItem.isAudio {
-                TVWatchlistButton(item: currentItem, store: store)
+                TVWatchlistButton(item: currentItem, store: store, errorMessage: $stateError)
                     .focused($focusedAction, equals: .watchlist)
                 TVDetailOverflowActions(
                     item: currentItem,
                     store: store,
                     isLoading: isLoadingDetail || isPreparingPlayback,
+                    errorMessage: $stateError,
                     onUpdated: { refreshedItem = $0 },
                     onCompatibilityPlayback: { preparePlayback(forceTranscode: true) }
                 )
@@ -121,7 +123,7 @@ struct TVDetailView: View {
                   glyph: .play, variant: .solid, size: 28)
                 .frame(minWidth: 172)
         }
-        .buttonStyle(TVDetailTextActionStyle(primary: true))
+        .buttonStyle(LuminaQuietActionStyle(primary: true))
         .controlSize(.large)
         .disabled(isPreparingPlayback || !currentItem.isPlayable)
         .accessibilityIdentifier("playButton")
@@ -129,15 +131,14 @@ struct TVDetailView: View {
     }
 
     @ViewBuilder private var detailStatus: some View {
+        if let stateError {
+            Label(stateError, glyph: .warning).accessibilityIdentifier("videoStateError")
+        }
         if let detailError {
-            Label(detailError, glyph: .warning)
-                .foregroundStyle(LuminaTheme.accentInk)
-                .accessibilityIdentifier("detailStateError")
+            Label(detailError, glyph: .warning).accessibilityIdentifier("detailStateError")
         }
         if let playbackError {
-            Label(playbackError, glyph: .warning)
-                .foregroundStyle(LuminaTheme.accentInk)
-                .accessibilityIdentifier("playbackError")
+            Label(playbackError, glyph: .warning).accessibilityIdentifier("playbackError")
         }
     }
 
@@ -225,6 +226,7 @@ struct TVVideoCollectionView: View {
     @State private var isLoadingSeason = false
     @State private var isPreparingPlayback = false
     @State private var errorMessage: String?
+    @State private var stateError: String?
     @State private var playbackPreparationTask: Task<Void, Never>?
     @State private var playbackPreparationID: UUID?
     @State private var seasonTask: Task<Void, Never>?
@@ -327,12 +329,16 @@ struct TVVideoCollectionView: View {
                     }
                 }
                 collectionActionRow
-                if let errorMessage, !isLoading {
-                    Label(errorMessage, glyph: .warning)
-                        .font(TVTypography.metadata)
-                        .foregroundStyle(LuminaTheme.accentInk)
-                        .accessibilityIdentifier("collectionError")
-                }
+                    .overlay(alignment: .bottomLeading) {
+                        TVActionErrors {
+                            if let stateError {
+                                Label(stateError, glyph: .warning).accessibilityIdentifier("videoStateError")
+                            }
+                            if let errorMessage, !isLoading {
+                                Label(errorMessage, glyph: .warning).accessibilityIdentifier("collectionError")
+                            }
+                        }
+                    }
             }
         }
     }
@@ -381,15 +387,16 @@ struct TVVideoCollectionView: View {
                       glyph: .play, variant: .solid, size: 28)
                     .frame(minWidth: 216)
             }
-            .buttonStyle(TVDetailTextActionStyle(primary: true))
+            .buttonStyle(LuminaQuietActionStyle(primary: true))
             .disabled(isPreparingPlayback || selectedEpisode == nil || isLoadingSeason)
             .accessibilityIdentifier("playButton")
             .focused($focusedAction, equals: .play)
-            TVWatchlistButton(item: currentItem, store: store)
+            TVWatchlistButton(item: currentItem, store: store, errorMessage: $stateError)
                 .focused($focusedAction, equals: .watchlist)
             TVDetailOverflowActions(
                 item: currentItem, episode: selectedEpisode, store: store,
                 isLoading: isLoading || isPreparingPlayback,
+                errorMessage: $stateError,
                 onUpdated: { refreshedItem = $0 },
                 onMarked: { await showMarked() },
                 onCompatibilityPlayback: { preparePlayback(forceTranscode: true) }
@@ -427,7 +434,7 @@ struct TVVideoCollectionView: View {
                                     Text(season.name)
                                 }
                             }
-                            .buttonStyle(TVDetailTextActionStyle(selected: season.id == selectedSeasonID))
+                            .buttonStyle(LuminaQuietActionStyle(selected: season.id == selectedSeasonID))
                             .focused($focusedAction, equals: .season(season.id))
                             .accessibilityIdentifier("videoCollectionItem-\(season.id)")
                             .accessibilityAddTraits(season.id == selectedSeasonID ? .isSelected : [])
@@ -486,13 +493,8 @@ struct TVVideoCollectionView: View {
                             .tint(LuminaTheme.brand).padding(.horizontal, 10).padding(.bottom, 8)
                     }
                 }
-                .overlay {
-                    if selected {
-                        RoundedRectangle(cornerRadius: 4)
-                            .strokeBorder(LuminaTheme.brand, lineWidth: 4)
-                            .allowsHitTesting(false)
-                            .accessibilityHidden(true)
-                    }
+                .overlay(alignment: .bottom) {
+                    TVSelectionUnderline(isVisible: selected && focusedAction != .episode(episode.id)).offset(y: 7)
                 }
             Text(episodeHeading(episode))
                 .font(TVTypography.cardTitle)
@@ -731,7 +733,7 @@ private struct TVEpisodeSynopsis: View {
                           systemImage: "chevron.right")
                         .font(TVTypography.metadata.weight(.semibold))
                 }
-                .buttonStyle(.borderless)
+                .buttonStyle(LuminaUnderlineTabStyle())
                 .accessibilityIdentifier("collectionEpisodeSynopsisButton")
                 .accessibilityHint("Opens the selected episode’s full details")
 
@@ -836,6 +838,19 @@ private struct TVDetailCastMember: View {
     }
 }
 
+/// Says why an action failed on a line of its own under the buttons, in the space below them, so the buttons stay put.
+private struct TVActionErrors<Content: View>: View {
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) { content }
+            .font(TVTypography.metadata)
+            .foregroundStyle(LuminaTheme.accentInk)
+            .frame(width: 1_200, alignment: .leading)
+            .alignmentGuide(.bottom) { $0[.top] - 8 }
+    }
+}
+
 private struct TVDetailRelatedRail: View {
     let items: [MediaItem]
     let store: LuminaStore
@@ -868,34 +883,27 @@ private struct TVDetailRelatedRail: View {
 private struct TVWatchlistButton: View {
     let item: MediaItem
     let store: LuminaStore
+    @Binding var errorMessage: String?
     @State private var watchlist: LuminaWatchlist?
     @FocusState private var isFocused: Bool
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Button {
-                guard let watchlist else { return }
-                Task { await watchlist.set(itemID: item.id, included: !watchlist.isIncluded) }
-            } label: {
-                Label(watchlist?.isIncluded == true ? "In watchlist" : "Add to watchlist",
-                      glyph: .bookmark, variant: watchlist?.isIncluded == true ? .solid : .outline)
-                    .frame(minWidth: 190)
-            }
-            .buttonStyle(TVDetailTextActionStyle())
-            .tint(.white)
-            .focused($isFocused)
-            .controlSize(.large)
-            .disabled(watchlist == nil || watchlist?.isLoading == true || watchlist?.isSaving == true || watchlist?.errorMessage != nil)
-            .accessibilityIdentifier("videoWatchlistButton")
-            .accessibilityValue(watchlist?.isIncluded == true ? "In watchlist" : "Not in watchlist")
-            .accessibilityHint(watchlist?.isIncluded == true ? "Remove from your watchlist" : "Save to your watchlist")
-
-            if let message = watchlist?.errorMessage {
-                Label(message, glyph: .warning)
-                    .font(TVTypography.metadata)
-                    .foregroundStyle(LuminaTheme.accentInk)
-            }
+        Button {
+            guard let watchlist else { return }
+            Task { await watchlist.set(itemID: item.id, included: !watchlist.isIncluded) }
+        } label: {
+            Label(watchlist?.isIncluded == true ? "In watchlist" : "Add to watchlist",
+                  glyph: .bookmark, variant: watchlist?.isIncluded == true ? .solid : .outline)
+                .frame(minWidth: 190)
         }
+        .buttonStyle(LuminaQuietActionStyle(mediaOverlay: true))
+        .focused($isFocused)
+        .controlSize(.large)
+        .disabled(watchlist == nil || watchlist?.isLoading == true || watchlist?.isSaving == true || watchlist?.errorMessage != nil)
+        .accessibilityIdentifier("videoWatchlistButton")
+        .accessibilityValue(watchlist?.isIncluded == true ? "In watchlist" : "Not in watchlist")
+        .accessibilityHint(watchlist?.isIncluded == true ? "Remove from your watchlist" : "Save to your watchlist")
+        .onChange(of: watchlist?.errorMessage) { _, message in errorMessage = message }
         .task(id: item.id + (store.session?.accessToken ?? "")) {
             let model = LuminaWatchlist(session: store.session)
             watchlist = model
@@ -911,6 +919,7 @@ private struct TVDetailOverflowActions: View {
     var episode: MediaItem?
     let store: LuminaStore
     let isLoading: Bool
+    @Binding var errorMessage: String?
     let onUpdated: (MediaItem) -> Void
     var onMarked: () async -> Void = {}
     let onCompatibilityPlayback: () -> Void
@@ -920,63 +929,52 @@ private struct TVDetailOverflowActions: View {
     /// Fixed when the question opens, so its text cannot change while it is on screen.
     @State private var marksCollectionWatched = true
     @FocusState private var isFocused: Bool
-    @State private var errorMessage: String?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Menu {
-                if let title = item.isCollection ? episode : item {
-                    watchedButton(title, scope: item.isCollection ? "episode " : "") {
-                        update(title, played: title.userData?.played != true)
-                    }
-                    .accessibilityIdentifier("videoWatchedButton")
+        Menu {
+            if let title = item.isCollection ? episode : item {
+                watchedButton(title, scope: item.isCollection ? "episode " : "") {
+                    update(title, played: title.userData?.played != true)
                 }
-                if item.isCollection {
-                    watchedButton(item, scope: item.type == "Season" ? "season " : "show ") {
-                        marksCollectionWatched = item.userData?.played != true
-                        confirmsCollection = true
-                    }
-                    .accessibilityIdentifier("collectionWatchedButton")
+                .accessibilityIdentifier("videoWatchedButton")
+            }
+            if item.isCollection {
+                watchedButton(item, scope: item.type == "Season" ? "season " : "show ") {
+                    marksCollectionWatched = item.userData?.played != true
+                    confirmsCollection = true
                 }
+                .accessibilityIdentifier("collectionWatchedButton")
+            }
 
-                Button {
-                    update(item, favorite: item.userData?.isFavorite != true)
-                } label: {
-                    Label(item.userData?.isFavorite == true ? "Remove favorite" : "Add favorite",
-                          glyph: .favorite,
-                          variant: item.userData?.isFavorite == true ? .solid : .outline)
-                }
-                .accessibilityIdentifier("videoFavoriteButton")
-
-                if item.isPlayable {
-                    Divider()
-                    Button {
-                        onCompatibilityPlayback()
-                    } label: {
-                        Label("Convert for compatibility", systemImage: "arrow.triangle.2.circlepath")
-                    }
-                    .accessibilityIdentifier("convertButton")
-                }
+            Button {
+                update(item, favorite: item.userData?.isFavorite != true)
             } label: {
-                Label("More", glyph: .moreHorizontal)
-                    .frame(minWidth: 132)
+                Label(item.userData?.isFavorite == true ? "Remove favorite" : "Add favorite",
+                      glyph: .favorite,
+                      variant: item.userData?.isFavorite == true ? .solid : .outline)
             }
-            .buttonStyle(TVDetailTextActionStyle())
-            .tint(.white)
-            .focused($isFocused)
-            .controlSize(.large)
-            // Not disabled while saving: that drops the focus, and Back with nothing focused leaves the app.
-            .disabled(isLoading)
-            .accessibilityIdentifier("titleActionsMenu")
-            .accessibilityHint("Mark watched, change favorite, or convert for compatibility")
+            .accessibilityIdentifier("videoFavoriteButton")
 
-            if let errorMessage {
-                Label(errorMessage, glyph: .warning)
-                    .font(TVTypography.metadata)
-                    .foregroundStyle(LuminaTheme.accentInk)
-                    .accessibilityIdentifier("videoStateError")
+            if item.isPlayable {
+                Divider()
+                Button {
+                    onCompatibilityPlayback()
+                } label: {
+                    Label("Convert for compatibility", systemImage: "arrow.triangle.2.circlepath")
+                }
+                .accessibilityIdentifier("convertButton")
             }
+        } label: {
+            Label("More", glyph: .moreHorizontal)
+                .frame(minWidth: 132)
         }
+        .buttonStyle(LuminaQuietActionStyle(mediaOverlay: true))
+        .focused($isFocused)
+        .controlSize(.large)
+        // Not disabled while saving: that drops the focus, and Back with nothing focused leaves the app.
+        .disabled(isLoading)
+        .accessibilityIdentifier("titleActionsMenu")
+        .accessibilityHint("Mark watched, change favorite, or convert for compatibility")
         .alert(marksCollectionWatched ? "Mark every episode watched?" : "Mark every episode unwatched?",
                isPresented: $confirmsCollection) {
             Button(marksCollectionWatched ? "Mark watched" : "Mark unwatched") {
@@ -986,8 +984,6 @@ private struct TVDetailOverflowActions: View {
         } message: {
             Text("This clears your place in any episode you've started.")
         }
-        // The library's white tint makes the focused button unreadable.
-        .tint(nil)
         .onChange(of: confirmsCollection) { _, asking in
             // The question opens while the menu is still closing, so tvOS would return the focus to Play.
             if !asking { isFocused = true }
@@ -1043,41 +1039,5 @@ private func sourceHDRLabel(_ value: String?) -> String? {
     case "HLG": "HLG"
     case "DOVI", "DOVIWITHHDR10", "DOLBYVISION", "DOLBY VISION": "Dolby Vision"
     default: nil
-    }
-}
-
-/// Playback has a filled control; the underline distinguishes focus and season selection elsewhere.
-private struct TVDetailTextActionStyle: ButtonStyle {
-    var primary = false
-    var selected = false
-    @Environment(\.isFocused) private var isFocused
-    @Environment(\.isEnabled) private var isEnabled
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .font(isFocused || primary || selected ? TVTypography.action : TVTypography.body)
-            .padding(.horizontal, primary ? 20 : 4)
-            .frame(minWidth: 64, minHeight: 64)
-            .foregroundStyle(primary ? LuminaTheme.onPrimaryControl : .white.opacity(isFocused ? 1 : 0.82))
-            .background {
-                if primary {
-                    RoundedRectangle(cornerRadius: 12).fill(isFocused ? .white : LuminaTheme.primaryControlFill)
-                }
-            }
-            .overlay(alignment: .bottom) {
-                if primary && isFocused {
-                    RoundedRectangle(cornerRadius: 14)
-                        .strokeBorder(.white, lineWidth: 2)
-                        .padding(-5)
-                } else if !primary {
-                    Rectangle()
-                        .fill(isFocused ? .white : selected ? LuminaTheme.brand : .clear)
-                        .frame(height: isFocused ? 3 : 1)
-                }
-            }
-            .opacity(isEnabled ? configuration.isPressed ? 0.65 : 1 : 0.4)
-            .contentShape(.rect)
-            .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: isFocused)
     }
 }

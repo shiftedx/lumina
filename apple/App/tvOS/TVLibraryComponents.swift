@@ -374,27 +374,26 @@ private struct TVFocusedArtworkCaption: View {
     }
 }
 
-/// Focus follows the artwork; captions stay directly on the page.
+/// Focus follows the artwork; captions stay directly on the page. The ring goes around artwork of the given
+/// aspect at the top of the label. Without an aspect it stands clear of the whole label.
 struct TVArtworkButtonStyle: ButtonStyle {
-    private let focusedScale: CGFloat
-
-    init(aspect: CGFloat) {
-        focusedScale = aspect < 1 ? 1.08 : 1.04
-    }
+    var aspect: CGFloat?
+    private var focusedScale: CGFloat { (aspect ?? 1) < 1 ? 1.08 : 1.04 }
 
     @Environment(\.isFocused) private var isFocused
     @Environment(\.luminaReduceMotion) private var reduceMotion
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
+            .overlay(alignment: .top) {
+                let ring = RoundedRectangle(cornerRadius: 8)
+                    .strokeBorder(.white, lineWidth: 4)
+                    .padding(aspect == nil ? -12 : -4)
+                    .opacity(isFocused ? 1 : 0)
+                if let aspect { ring.aspectRatio(aspect, contentMode: .fit) } else { ring }
+            }
             .scaleEffect(isFocused && !reduceMotion ? focusedScale : 1, anchor: .top)
             .shadow(color: .black.opacity(isFocused ? 0.48 : 0), radius: isFocused ? 18 : 0, y: isFocused ? 10 : 0)
-            .overlay {
-                if reduceMotion && isFocused {
-                    RoundedRectangle(cornerRadius: 4)
-                        .strokeBorder(.white, lineWidth: 3)
-                }
-            }
             .opacity(configuration.isPressed ? 0.75 : 1)
             .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: isFocused)
     }
@@ -492,13 +491,10 @@ struct TVLibraryAlphabetRail: View {
                     ForEach(visibleLetters, id: \.self) { letter in
                         Text(letter)
                             .font(letter == letters[selectedIndex] ? TVTypography.sectionTitle : TVTypography.metadata)
-                            .foregroundStyle(.white.opacity(letter == letters[selectedIndex] ? 1 : 0.72))
-                            .frame(height: 36)
-                            .overlay(alignment: .bottom) {
-                                if isFocused && letter == letters[selectedIndex] {
-                                    Rectangle().frame(width: 26, height: 2)
-                                }
-                            }
+                            .foregroundStyle(isFocused && letter == letters[selectedIndex] ? LuminaTheme.theater
+                                : .white.opacity(letter == letters[selectedIndex] ? 1 : 0.72))
+                            .frame(width: 56, height: 44)
+                            .background(isFocused && letter == letters[selectedIndex] ? .white : .clear, in: .rect(cornerRadius: 10))
                     }
                 } else {
                     Text("A–Z").font(TVTypography.cardTitle).frame(height: 44)
@@ -509,7 +505,7 @@ struct TVLibraryAlphabetRail: View {
             .frame(width: 72, height: 420)
             .contentShape(.rect)
         }
-        .buttonStyle(TVAlphabetButtonStyle())
+        .buttonStyle(FeaturedControlStyle())
         .accessibilityIdentifier("libraryAlphabetIndex")
         .accessibilityLabel("Jump to title letter")
         .accessibilityValue(letters.isEmpty ? "" : letters[selectedIndex])
@@ -531,12 +527,6 @@ struct TVLibraryAlphabetRail: View {
             default: break
             }
         }
-    }
-}
-
-private struct TVAlphabetButtonStyle: ButtonStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label.opacity(configuration.isPressed ? 0.65 : 1)
     }
 }
 

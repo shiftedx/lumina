@@ -24,7 +24,6 @@ private struct NativeMusicList<Content: View>: View {
             .padding(.vertical, 24)
         }
         .background(LuminaTheme.paper.ignoresSafeArea())
-        .foregroundStyle(LuminaTheme.ink)
         .buttonStyle(LuminaQuietActionStyle())
         .focusSection()
         #else
@@ -69,6 +68,7 @@ struct NativeMusicLibraryLinks: View {
                     }
                     #if os(tvOS)
                     .buttonStyle(LuminaUnderlineTabStyle())
+                    .padding(.trailing, 18)
                     #else
                     .font(.footnote.weight(.medium))
                     .foregroundStyle(LuminaTheme.ink)

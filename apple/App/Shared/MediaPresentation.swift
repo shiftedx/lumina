@@ -456,8 +456,9 @@ struct MediaBillboard<Actions: View>: View {
         }
         #if !os(tvOS)
         .onGeometryChange(for: Bool.self) { $0.size.width < minimumWideWidth } action: { compactLayout = $0 }
-        #endif
+        // A white tint makes the focused button of a tvOS alert white on white.
         .tint(.white)
+        #endif
         #if os(tvOS) && LUMINA_UI_TESTING
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("tvHeroBounds")
@@ -542,7 +543,7 @@ struct MediaBillboard<Actions: View>: View {
         if let onOpen {
             Button { onOpen(item) } label: { titleArtwork }
                 #if os(tvOS)
-                .buttonStyle(BillboardTitleButtonStyle())
+                .buttonStyle(TVArtworkButtonStyle())
                 #else
                 .buttonStyle(.plain)
                 #endif
@@ -898,7 +899,7 @@ struct FeaturedShelf<Actions: View>: View {
             ForEach(items) { item in
                 Button { select(item.id) } label: {
                     Capsule()
-                        .fill(selected?.id == item.id ? .white : .white.opacity(0.45))
+                        .fill(controlInk(item.id).opacity(selected?.id == item.id ? 1 : 0.45))
                         .frame(width: selected?.id == item.id ? 30 : 16, height: 3)
                         .frame(width: controlSize, height: controlSize)
                         .background(focusFill(item.id), in: .rect(cornerRadius: 8))
@@ -929,7 +930,20 @@ struct FeaturedShelf<Actions: View>: View {
         24
         #endif
     }
-    private func focusFill(_ id: String) -> Color { .white.opacity(focusedID == id ? 0.22 : 0) }
+    private func focusFill(_ id: String) -> Color {
+        #if os(tvOS)
+        focusedID == id ? .white : .clear
+        #else
+        .white.opacity(focusedID == id ? 0.22 : 0)
+        #endif
+    }
+    private func controlInk(_ id: String) -> Color {
+        #if os(tvOS)
+        focusedID == id ? LuminaTheme.theater : .white
+        #else
+        .white
+        #endif
+    }
     private func focusRing(_ id: String) -> some View {
         RoundedRectangle(cornerRadius: 8).stroke(focusedID == id ? .white : .clear, lineWidth: 2)
     }
@@ -937,6 +951,7 @@ struct FeaturedShelf<Actions: View>: View {
         let id = direction < 0 ? "previous" : "next"
         return Button { step(direction) } label: {
             LuminaIcon(glyph: glyph, size: 16)
+                .foregroundStyle(controlInk(id))
                 .frame(width: controlSize, height: controlSize)
                 .background(focusFill(id), in: .rect(cornerRadius: 8))
                 .overlay(focusRing(id))
@@ -986,7 +1001,7 @@ struct FeaturedShelf<Actions: View>: View {
 
 /// Keep the visible focus ring and the directional target on the same bounds.
 /// tvOS's plain style adds a larger plate that overlaps neighboring hero controls.
-private struct FeaturedControlStyle: ButtonStyle {
+struct FeaturedControlStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label.opacity(configuration.isPressed ? 0.65 : 1)
     }
@@ -1084,22 +1099,7 @@ struct LuminaMediaActionStyle: ButtonStyle {
     }
 }
 
-#if os(tvOS)
-private struct BillboardTitleButtonStyle: ButtonStyle {
-    @Environment(\.isFocused) private var isFocused
-
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .opacity(configuration.isPressed ? 0.7 : 1)
-            .overlay(alignment: .bottomLeading) {
-                Rectangle().fill(isFocused ? .white : .clear)
-                    .frame(height: 2).offset(y: 8)
-            }
-    }
-}
-#endif
-
-/// Category and section navigation uses one underline, without a button plate.
+/// Category and section navigation: an underline marks the selection. On tvOS a white fill marks the focus.
 struct LuminaUnderlineTabStyle: ButtonStyle {
     var selected = false
     var alignsWithMasthead = false
@@ -1119,28 +1119,56 @@ struct LuminaUnderlineTabStyle: ButtonStyle {
                 : 0)
             .frame(minWidth: 44, minHeight: 44)
             #endif
+            #if os(tvOS)
+            .foregroundStyle(isFocused ? LuminaTheme.theater : LuminaTheme.ink.opacity(selected ? 1 : 0.8))
+            .background {
+                // Reaches past the text so that the text keeps its place on the page's left edge.
+                RoundedRectangle(cornerRadius: 10).fill(isFocused ? .white : .clear).padding(.horizontal, -12)
+            }
+            .overlay(alignment: .bottom) { TVSelectionUnderline(isVisible: selected && !isFocused) }
+            .compositingGroup()
+            #else
             .foregroundStyle(LuminaTheme.ink.opacity(selected || isFocused ? 1 : 0.8))
             .overlay(alignment: .bottom) {
                 Rectangle()
                     .fill(isFocused ? LuminaTheme.ink : selected ? LuminaTheme.brand : Color.clear)
                     .frame(height: isFocused ? 3 : 2)
             }
+            #endif
             .opacity(isEnabled ? configuration.isPressed ? 0.65 : 1 : 0.4)
             .contentShape(.rect)
     }
 }
 
+#if os(tvOS)
+/// On tvOS a gold underline always means selected. The focus is a white fill, or a white ring on artwork.
+struct TVSelectionUnderline: View {
+    let isVisible: Bool
+
+    var body: some View {
+        Rectangle().fill(isVisible ? LuminaTheme.brand : .clear).frame(height: 3)
+    }
+}
+#endif
+
 /// Secondary actions stay quiet at rest while keeping an unmistakable TV focus state.
 struct LuminaQuietActionStyle: ButtonStyle {
     @Environment(\.isFocused) private var isFocused
     @Environment(\.isEnabled) private var isEnabled
+    #if !os(tvOS)
     @Environment(\.colorSchemeContrast) private var contrast
+    #endif
     var primary = false
     var selected = false
     var mediaOverlay = false
 
     func makeBody(configuration: Configuration) -> some View {
-        let foreground: Color = configuration.role == .destructive ? .red : isFocused ? LuminaTheme.theater : primary ? LuminaTheme.onPrimaryControl : Color.primary
+        #if os(tvOS)
+        let restingForeground = Color.primary
+        #else
+        let restingForeground = primary ? LuminaTheme.onPrimaryControl : Color.primary
+        #endif
+        let foreground: Color = configuration.role == .destructive ? .red : isFocused ? LuminaTheme.theater : restingForeground
         return configuration.label
             #if os(tvOS)
             .font(primary || selected ? TVTypography.action : TVTypography.body)
@@ -1155,11 +1183,21 @@ struct LuminaQuietActionStyle: ButtonStyle {
             #endif
             .foregroundStyle(foreground)
             .tint(foreground)
+            #if os(tvOS)
+            // Nothing but the focused control is white: the main button is a wash, and dark behind it keeps
+            // its text readable on bright artwork.
+            .background(.white.opacity(isFocused ? 1 : primary ? 0.22 : 0), in: .rect(cornerRadius: 10))
+            .background(.black.opacity(primary || mediaOverlay ? 0.72 : 0), in: .rect(cornerRadius: 10))
+            .overlay(alignment: .bottom) { TVSelectionUnderline(isVisible: selected && !isFocused) }
+            // A banner's text shadow belongs to the button here, not to each dark letter on the white fill.
+            .compositingGroup()
+            #else
             .background(isFocused ? Color.white : primary ? LuminaTheme.primaryControlFill : mediaOverlay ? Color.black.opacity(0.72) : Color.primary.opacity(configuration.isPressed ? 0.18 : selected ? 0.12 : 0), in: .rect(cornerRadius: 10))
             .overlay {
                 RoundedRectangle(cornerRadius: 10)
                     .strokeBorder(isFocused ? Color.white : contrast == .increased ? Color.primary : Color.clear, lineWidth: 2)
             }
+            #endif
             .opacity(isEnabled ? (configuration.isPressed ? 0.75 : 1) : 0.45)
             .contentShape(.rect(cornerRadius: 10))
     }

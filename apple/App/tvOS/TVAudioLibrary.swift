@@ -298,6 +298,7 @@ private struct TVMusicHome: View {
                     }
                     if let errorMessage { Text(errorMessage).foregroundStyle(.secondary) }
                 }
+                .buttonStyle(LuminaQuietActionStyle())
                 .padding(.horizontal, 80)
                 .padding(.vertical, 24)
                 .focusSection()
@@ -349,6 +350,7 @@ private struct TVMusicHome: View {
                                 Text("\(track.artist ?? "Unknown artist") · Track \((resume.currentIndex ?? 0) + 1) · \(Int(resume.positionSeconds)) seconds")
                                     .font(TVTypography.body)
                             }
+                            .padding(.vertical, 12)
                         }
                         .focused($focusedAction, equals: "resume")
                         .accessibilityIdentifier("tvMusicHomeResume")

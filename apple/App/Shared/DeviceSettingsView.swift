@@ -600,7 +600,7 @@ private struct TVDeviceSettingsView: View {
                 Button { path.append(.quality) } label: {
                     TVDeviceSettingsRow(title: "Video quality", value: qualityTitle)
                 }
-                .buttonStyle(TVDeviceSettingsRowStyle())
+                .buttonStyle(LuminaQuietActionStyle())
                 .accessibilityIdentifier("devicePlaybackQualityPicker")
             }
         case .audio:
@@ -611,7 +611,7 @@ private struct TVDeviceSettingsView: View {
                 Button { path.append(.audioLanguage) } label: {
                     TVDeviceSettingsRow(title: "Audio language", value: DeviceLanguages.title(for: preferences.preferredAudioLanguages.first ?? ""))
                 }
-                .buttonStyle(TVDeviceSettingsRowStyle())
+                .buttonStyle(LuminaQuietActionStyle())
                 .accessibilityIdentifier("devicePreferredAudioLanguagePicker")
             }
         case .subtitles:
@@ -622,19 +622,19 @@ private struct TVDeviceSettingsView: View {
                 Button { path.append(.subtitleLanguage) } label: {
                     TVDeviceSettingsRow(title: "Subtitle language", value: DeviceLanguages.title(for: preferences.preferredSubtitleLanguages.first ?? ""))
                 }
-                .buttonStyle(TVDeviceSettingsRowStyle())
+                .buttonStyle(LuminaQuietActionStyle())
                 .accessibilityIdentifier("devicePreferredSubtitleLanguagePicker")
 
                 Button { path.append(.subtitleMode) } label: {
                     TVDeviceSettingsRow(title: "Subtitles", value: preferences.subtitleMode.label)
                 }
-                .buttonStyle(TVDeviceSettingsRowStyle())
+                .buttonStyle(LuminaQuietActionStyle())
                 .accessibilityIdentifier("deviceSubtitleModePicker")
 
                 Button { path.append(.captionAppearance) } label: {
                     TVDeviceSettingsRow(title: "Caption appearance", value: subtitleStyle.isCustom ? "Custom" : "System")
                 }
-                .buttonStyle(TVDeviceSettingsRowStyle())
+                .buttonStyle(LuminaQuietActionStyle())
                 .accessibilityIdentifier("deviceSubtitleAppearanceButton")
             }
         case .storage:
@@ -645,7 +645,7 @@ private struct TVDeviceSettingsView: View {
                 Button { path.append(.downloads) } label: {
                     TVDeviceSettingsRow(title: "Downloads", value: "")
                 }
-                .buttonStyle(TVDeviceSettingsRowStyle())
+                .buttonStyle(LuminaQuietActionStyle())
                 .accessibilityIdentifier("deviceDownloadsButton")
 
                 TVDeviceSettingsRow(
@@ -655,14 +655,14 @@ private struct TVDeviceSettingsView: View {
                 )
                 .accessibilityIdentifier("deviceArtworkCacheUsage")
 
-                Button(action: clearArtworkCache) {
+                Button(role: .destructive, action: clearArtworkCache) {
                     TVDeviceSettingsRow(
                         title: isClearingArtworkCache ? "Clearing artwork cache…" : "Clear artwork cache",
                         value: "",
                         showsDisclosure: false
                     )
                 }
-                .buttonStyle(TVDeviceSettingsRowStyle(destructive: true))
+                .buttonStyle(LuminaQuietActionStyle())
                 .disabled(isClearingArtworkCache)
                 .accessibilityIdentifier("deviceClearArtworkCacheButton")
             }
@@ -674,7 +674,7 @@ private struct TVDeviceSettingsView: View {
                 Button { path.append(.licenses) } label: {
                     TVDeviceSettingsRow(title: "Open-source licenses", value: "")
                 }
-                .buttonStyle(TVDeviceSettingsRowStyle())
+                .buttonStyle(LuminaQuietActionStyle())
                 .accessibilityIdentifier("deviceLicensesButton")
             }
         case .library:
@@ -682,7 +682,7 @@ private struct TVDeviceSettingsView: View {
                 Button { path.append(.defaultLibrary) } label: {
                     TVDeviceSettingsRow(title: "Default library", value: defaultLibrary.label(in: store))
                 }
-                .buttonStyle(TVDeviceSettingsRowStyle())
+                .buttonStyle(LuminaQuietActionStyle())
                 .accessibilityIdentifier("deviceDefaultLibraryPicker")
             }
         case .account:
@@ -691,10 +691,10 @@ private struct TVDeviceSettingsView: View {
                 detail: "This device keeps playback preferences locally. Signing out removes this device session."
             ) {
                 if let onSignOut {
-                    Button(action: onSignOut) {
+                    Button(role: .destructive, action: onSignOut) {
                         TVDeviceSettingsRow(title: "Sign out", value: "", showsDisclosure: false)
                     }
-                    .buttonStyle(TVDeviceSettingsRowStyle(destructive: true))
+                    .buttonStyle(LuminaQuietActionStyle())
                     .accessibilityIdentifier("deviceSignOutButton")
                 }
             }
@@ -877,7 +877,7 @@ private struct TVDeviceSettingsRow: View {
             if !value.isEmpty {
                 Text(value)
                     .font(TVTypography.metadata)
-                    .foregroundStyle(.secondary)
+                    .opacity(0.7)
                     .lineLimit(1)
             }
             if showsDisclosure {
@@ -887,35 +887,6 @@ private struct TVDeviceSettingsRow: View {
         }
         .frame(maxWidth: .infinity, minHeight: 68, alignment: .leading)
         .contentShape(.rect)
-    }
-}
-
-private struct TVDeviceSettingsRowStyle: ButtonStyle {
-    var selected = false
-    var destructive = false
-    @Environment(\.isFocused) private var isFocused
-    @Environment(\.isEnabled) private var isEnabled
-
-    func makeBody(configuration: Configuration) -> some View {
-        let filled = isFocused && !destructive
-        configuration.label
-            .padding(.horizontal, 16)
-            .foregroundStyle(filled ? LuminaTheme.onPrimaryControl
-                : destructive ? Color.red.opacity(isFocused ? 1 : 0.82) : LuminaTheme.ink)
-            .background {
-                if filled {
-                    RoundedRectangle(cornerRadius: 12).fill(LuminaTheme.primaryControlFill)
-                }
-            }
-            .overlay(alignment: .bottom) {
-                if !filled {
-                    Rectangle()
-                        .fill(isFocused ? Color.white : selected ? LuminaTheme.brand : .clear)
-                        .frame(height: isFocused ? 3 : selected ? 2 : 1)
-                }
-            }
-            .opacity(isEnabled ? (configuration.isPressed ? 0.65 : 1) : 0.4)
-            .contentShape(.rect)
     }
 }
 
@@ -946,13 +917,12 @@ private struct TVDeviceChoiceScreen<Value: Hashable>: View {
                             Spacer()
                             if selection == choice {
                                 LuminaIcon(glyph: .check, size: 22)
-                                    .foregroundStyle(LuminaTheme.accentInk)
                             }
                         }
                         .font(TVTypography.body)
                         .frame(maxWidth: .infinity, minHeight: 68, alignment: .leading)
                     }
-                    .buttonStyle(TVDeviceSettingsRowStyle(selected: selection == choice))
+                    .buttonStyle(LuminaQuietActionStyle(selected: selection == choice))
                     .focused($focusedChoice, equals: choice)
                     .accessibilityIdentifier(identifier(choice))
                     .accessibilityValue(selection == choice ? "Selected" : "")
@@ -989,7 +959,7 @@ private struct TVDeviceSubtitleAppearanceView: View {
                 Button { style.isCustom.toggle() } label: {
                     TVDeviceSettingsRow(title: "Customize subtitles", value: style.isCustom ? "On" : "Off", showsDisclosure: false)
                 }
-                .buttonStyle(TVDeviceSettingsRowStyle(selected: style.isCustom))
+                .buttonStyle(LuminaQuietActionStyle(selected: style.isCustom))
                 .accessibilityIdentifier("deviceCustomizeSubtitlesToggle")
                 .accessibilityValue(style.isCustom ? "On" : "Off")
                 .accessibilityAddTraits(style.isCustom ? .isSelected : [])
@@ -999,7 +969,7 @@ private struct TVDeviceSubtitleAppearanceView: View {
                     Button { style.restoreDefaults() } label: {
                         TVDeviceSettingsRow(title: "Reset appearance", value: "", showsDisclosure: false)
                     }
-                    .buttonStyle(TVDeviceSettingsRowStyle())
+                    .buttonStyle(LuminaQuietActionStyle())
                     .accessibilityIdentifier("deviceResetSubtitleAppearanceButton")
                 }
             }
@@ -1033,7 +1003,7 @@ private struct TVDeviceSubtitleAppearanceView: View {
         Button { openRoute(route) } label: {
             TVDeviceSettingsRow(title: title, value: subtitleLabel(selection.wrappedValue))
         }
-        .buttonStyle(TVDeviceSettingsRowStyle())
+        .buttonStyle(LuminaQuietActionStyle())
         .accessibilityIdentifier("deviceSubtitleStyle\(title.replacingOccurrences(of: " ", with: ""))Picker")
     }
 

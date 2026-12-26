@@ -43,7 +43,7 @@ struct TVStreamingView: View {
                 if savedOnly {
                     savedContent
                 } else {
-                    HStack(spacing: 22) {
+                    HStack(spacing: 28) {
                         streamingTab("Saved", tab: .saved, identifier: "streamingDownloadedTab")
                         if remoteAvailable {
                             streamingTab("For you", tab: .recommendations, identifier: "streamingRecommendationsTab")
@@ -185,17 +185,18 @@ private struct TVStreamingRemoteCard: View {
     var body: some View {
         Button(action: action) {
             VStack(alignment: .leading, spacing: 12) {
-                AsyncImage(url: item.artworkURL) { phase in
-                    switch phase {
-                    case let .success(image):
-                        image.resizable().scaledToFill()
-                    default:
-                        Rectangle().fill(.white.opacity(0.08))
-                            .overlay { LuminaIcon(glyph: .play, size: 42).foregroundStyle(LuminaTheme.muted) }
+                Color.clear.aspectRatio(16 / 9, contentMode: .fit).overlay {
+                    AsyncImage(url: item.artworkURL) { phase in
+                        switch phase {
+                        case let .success(image):
+                            image.resizable().scaledToFill()
+                        default:
+                            Rectangle().fill(.white.opacity(0.08))
+                                .overlay { LuminaIcon(glyph: .play, size: 42).foregroundStyle(LuminaTheme.muted) }
+                        }
                     }
                 }
-                .frame(height: 220)
-                .clipShape(.rect(cornerRadius: 14))
+                .clipShape(.rect(cornerRadius: 4))
 
                 Text(item.title)
                     .font(TVTypography.cardTitle.weight(.semibold))
@@ -267,10 +268,8 @@ struct TVVideoFiltersView: View {
                     .accessibilityIdentifier("videoYearField")
                 if !validYear { Text("Enter a year, or leave it blank for all years.").foregroundStyle(LuminaTheme.accentInk) }
                 Toggle("Unwatched only", isOn: $unwatchedOnly)
-                    .tint(LuminaTheme.brand)
                     .accessibilityIdentifier("videoUnwatchedToggle")
                 Toggle("Favorites only", isOn: $favoritesOnly)
-                    .tint(LuminaTheme.brand)
                     .accessibilityIdentifier("videoFavoritesToggle")
             }
             Section {

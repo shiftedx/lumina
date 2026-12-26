@@ -200,6 +200,10 @@ struct TVVideoView: View {
             await ArtworkImageCache.shared.prefetch(upcoming.compactMap { store.posterURL(for: $0, maxWidth: 480) }, limit: 36)
         }
         .onDisappear { alphabetTask?.cancel() }
+        // The outage took the failed load's message away, and the store has asked for this category again.
+        .onChange(of: store.isOffline) { _, offline in
+            if !offline, !hasLoadedCategory { Task { await reload() } }
+        }
         .task(id: requestKey) {
             let requestedKey = requestKey
             alphabetTask?.cancel()

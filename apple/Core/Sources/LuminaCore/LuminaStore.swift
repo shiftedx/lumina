@@ -1022,7 +1022,8 @@ public struct PlaybackRefresh: Equatable, Sendable {
     public func refreshAfterPlayback(of item: MediaItem) async {
         guard !isOffline else { presentOfflineItems(); return }
         guard let active = session else { return }
-        metadataCache?.clear()
+        // Home's saved shelves hold video only, and nothing reloads them after a track.
+        if !item.isAudio { metadataCache?.clear() }
         let seriesID = item.type == "Episode" ? item.seriesID : nil
         // A wall load that began before the progress was saved would bring the old progress back.
         // Waiting for the same load twice would never end: its caller clears `libraryTask` a moment later.

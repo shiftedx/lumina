@@ -938,8 +938,12 @@ extension LuminaCoreTests {
     }
 
     func testPlaybackRefreshOfATrackReloadsNoVideoListAndAFailureChangesNothing() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let cache = MediaMetadataCache(directory: directory)
+        let homeShelf = MediaMetadataCache.key("home/recentItems", session: syntheticKeychainSession())
         let wall = PlayedWall(titles: [("movie-0", "Movie"), ("track-1", "Audio")])
-        let store = try await storeShowing(wall)
+        let store = try await storeShowing(wall, metadataCache: cache)
         await store.loadAudio(kind: .tracks)
         let track = try XCTUnwrap(store.audioItems.first)
         let movie = try XCTUnwrap(store.items.first)
@@ -950,6 +954,8 @@ extension LuminaCoreTests {
         XCTAssertEqual(store.audioItems.map(\.resumeSeconds), [2])
         XCTAssertEqual(wall.listRequests, listRequests)
         XCTAssertEqual(store.lastPlayback?.itemID, "track-1")
+        var saved = await cache.items(for: homeShelf)
+        XCTAssertEqual(saved?.map(\.id), ["movie-0"], "Music must leave Home's saved shelves for the next launch.")
 
         wall.itemStatus = 500
         await store.refreshAfterPlayback(of: movie)
@@ -958,6 +964,8 @@ extension LuminaCoreTests {
         XCTAssertNil(store.errorMessage)
         XCTAssertFalse(store.isOffline)
         XCTAssertEqual(store.lastPlayback?.revision, 1)
+        saved = await cache.items(for: homeShelf)
+        XCTAssertNil(saved, "A film's progress changed, so answers saved before it must go.")
     }
 
     func testOpeningATitleKeepsTheOtherWallsUntilAToggle() async throws {
@@ -1160,11 +1168,12 @@ extension LuminaCoreTests {
         }
     }
 
-    private func storeShowing(_ wall: PlayedWall, configuration: URLSessionConfiguration = mockConfiguration()) async throws -> LuminaStore {
+    private func storeShowing(_ wall: PlayedWall, configuration: URLSessionConfiguration = mockConfiguration(),
+                              metadataCache: MediaMetadataCache? = nil) async throws -> LuminaStore {
         MockURLProtocol.handler = { wall.respond(to: $0) }
         HomeDelayedURLProtocol.handler = { wall.respond(to: $0) }
         let store = LuminaStore(client: LuminaClient(configuration: configuration),
-                                credentials: TestCredentials(session: syntheticKeychainSession()),
+                                credentials: TestCredentials(session: syntheticKeychainSession()), metadataCache: metadataCache,
                                 connectivity: LuminaConnectivity(status: .online, monitoringEnabled: false))
         await store.restore()
         return store

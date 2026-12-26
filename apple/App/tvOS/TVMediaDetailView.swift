@@ -891,21 +891,29 @@ struct TVWatchlistButton: View {
     var identifier = "videoWatchlistButton"
     var onChanged: () async -> Void = {}
     @State private var watchlist: LuminaWatchlist?
+    @State private var hasRequestedChange = false
     @FocusState private var isFocused: Bool
 
     var body: some View {
         Button {
-            guard let watchlist else { return }
+            guard let watchlist, !watchlist.isSaving else { return }
+            hasRequestedChange = true
             errorMessage = nil
             Task {
-                if await watchlist.set(itemID: item.id, included: !watchlist.isIncluded) { await onChanged() }
-                if let message = watchlist.errorMessage { errorMessage = message }
+                if await watchlist.set(itemID: item.id, included: !watchlist.isIncluded) {
+                    await onChanged()
+                } else if self.watchlist === watchlist, let message = watchlist.errorMessage {
+                    errorMessage = message
+                }
             }
         } label: {
-            Label(watchlist?.isSaving == true ? "Saving…" : watchlist?.isIncluded == true ? "In watchlist" : "Add to watchlist",
-                  glyph: .bookmark, variant: watchlist?.isIncluded == true ? .solid : .outline)
-                // Fits every text, so that More keeps its place.
-                .frame(minWidth: 244)
+            ZStack {
+                // Reserve the longest label at the current text weight so More stays put.
+                Label("Add to watchlist", glyph: .bookmark, variant: .outline).hidden()
+                Label(watchlist?.isSaving == true ? "Saving…" : watchlist?.isIncluded == true ? "In watchlist" : "Add to watchlist",
+                      glyph: .bookmark, variant: watchlist?.isIncluded == true ? .solid : .outline)
+            }
+            .frame(minWidth: 244)
         }
         .buttonStyle(LuminaQuietActionStyle(mediaOverlay: true))
         .focused($isFocused)
@@ -918,9 +926,10 @@ struct TVWatchlistButton: View {
         .task(id: item.id + (store.session?.accessToken ?? "")) {
             let model = LuminaWatchlist(session: store.session)
             watchlist = model
+            hasRequestedChange = false
             errorMessage = nil
             await model.load(itemID: item.id)
-            if !Task.isCancelled, errorMessage == nil { errorMessage = model.errorMessage }
+            if !Task.isCancelled, !hasRequestedChange, errorMessage == nil { errorMessage = model.errorMessage }
         }
     }
 }

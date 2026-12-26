@@ -496,9 +496,30 @@ extension NativeProofJourney {
         try browseFromMusicHome()
         try waitForExistence(album, timeout: 25, named: name)
         // SwiftUI can expose the grid item as a group around its actionable button.
-        return album.elementType == .button ? album : album.buttons.firstMatch
+        return try mediaButton(in: album) ?? album
         #endif
     }
+
+    #if os(iOS)
+    private func mediaButton(in control: XCUIElement) throws -> XCUIElement? {
+        if control.elementType == .button { return control }
+        let buttons = control.buttons
+        let count = buttons.count
+        guard count > 1 else { return count == 1 ? buttons.element : nil }
+
+        // MobileAudioLibrary.albumTracks labels the play button with the track's
+        // media label. SwiftUI can put its identifier on the enclosing group.
+        let label = control.label
+        guard control.identifier.hasPrefix("musicItem-"), !label.isEmpty else {
+            throw ProofFailure.ui("Ambiguous media action in \(control.identifier).")
+        }
+        let primary = buttons.matching(NSPredicate(format: "label == %@", label))
+        guard primary.count == 1 else {
+            throw ProofFailure.ui("Expected one primary media button in \(control.identifier).")
+        }
+        return primary.element
+    }
+    #endif
 
     // SwiftUI can expose a visible media button or context-menu row without
     // an AX activation point. Each caller checks the resulting screen or state.
@@ -520,16 +541,11 @@ extension NativeProofJourney {
         guard waitUntil(timeout: 15, condition: { self.hasVisibleFrame(control) && control.isEnabled }) else {
             throw ProofFailure.ui("Media action must be visible and enabled.")
         }
-        // Track identifiers belong to the group, whose button has no identifier.
-        let button = control.elementType == .button ? control : control.buttons.firstMatch
-        if button.exists {
-            guard button.isEnabled else { throw ProofFailure.ui("The media button is disabled.") }
-            if button.isHittable {
-                button.tap()
-                return
-            }
-        } else if control.isHittable {
-            control.tap()
+        let button = try mediaButton(in: control)
+        let action = button ?? control
+        guard action.isEnabled else { throw ProofFailure.ui("The media button is disabled.") }
+        if action.isHittable {
+            action.tap()
             return
         }
 
@@ -538,9 +554,10 @@ extension NativeProofJourney {
         let frame = control.frame
         let point = CGPoint(x: frame.midX, y: frame.midY)
         let identifier = control.identifier
+        let child = control.elementType == .button ? nil : try button?.snapshot()
         guard application!.state == .runningForeground, !identifier.isEmpty,
               !frame.isEmpty, viewport.contains(frame), control.isEnabled,
-              !button.exists || (button.isEnabled && button.frame.contains(point)),
+              child.map({ $0.isEnabled && $0.frame.contains(point) }) ?? true,
               screen.map({ element($0).frame.contains(frame) }) ?? true else {
             throw ProofFailure.ui("Cannot tap a clipped or inactive Media action at \(frame).")
         }
@@ -548,13 +565,19 @@ extension NativeProofJourney {
         // A bar containing the action is fine. An unrelated bar, modal or
         // overlapping button at the same point makes a physical tap unsafe.
         var matches = 0
-        func blocksTap(_ node: XCUIElementSnapshot) -> Bool {
-            if node.identifier == identifier && node.frame == frame {
-                matches += 1
-                return !node.isEnabled
-            }
+        var childMatches = 0
+        func blocksTap(_ node: XCUIElementSnapshot, insideControl: Bool = false) -> Bool {
             let before = matches
-            for child in node.children where blocksTap(child) { return true }
+            let isControl = node.identifier == identifier && node.frame == frame
+            if isControl { matches += 1 }
+            let isPrimary = insideControl && node.elementType == .button
+                && node.frame == child?.frame && node.identifier == child?.identifier
+                && node.label == child?.label
+            if isPrimary { childMatches += 1 }
+            for descendant in node.children {
+                if blocksTap(descendant, insideControl: insideControl || isControl) { return true }
+            }
+            if isControl || isPrimary { return !node.isEnabled }
             guard matches == before, !node.frame.isEmpty else { return false }
             switch node.elementType {
             case .alert, .sheet, .popover, .menu:
@@ -565,7 +588,8 @@ extension NativeProofJourney {
                 return false
             }
         }
-        guard try !blocksTap(application!.snapshot()), matches == 1, control.frame == frame else {
+        guard try !blocksTap(application!.snapshot()), matches == 1,
+              childMatches == (child == nil ? 0 : 1), control.frame == frame else {
             throw ProofFailure.ui("Media action at \(frame) moved or is covered.")
         }
         window.coordinate(withNormalizedOffset: CGVector(

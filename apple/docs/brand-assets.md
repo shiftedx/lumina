@@ -35,14 +35,27 @@ and touch targets stay unchanged.
 | --- | --- | --- |
 | Brand and warm accent | The mark, decorative accents, selection lines, progress, and meaningful state | Rendered sRGB `#DBB688` in all modes. |
 | Icon charcoal | Charcoal-backed icon and mark artwork | `#151517`. |
-| Primary control | Ordinary primary actions, including email | Adaptive neutral fill: dark `#EFE9DD`, light `#15130F`; inverse text: dark `#0F0E0C`, light `#F4F1EA`; high contrast uses black/white inverses. |
-| Secondary control | Ordinary secondary actions | Clear at rest; neutral pressed/selected wash. Keep existing focus, pressed, disabled, destructive, and hit-target behavior. |
+| Primary control | Ordinary primary actions, including email | Adaptive neutral fill: dark `#EFE9DD`, light `#15130F`; inverse text: dark `#0F0E0C`, light `#F4F1EA`; high contrast uses black/white inverses. tvOS is the exception: see [Focus and selection on tvOS](#focus-and-selection-on-tvos). |
+| Secondary control | Ordinary secondary actions | Clear at rest; neutral pressed/selected wash, except on tvOS. Keep existing focus, pressed, disabled, destructive, and hit-target behavior. |
 | Enabled switch | Native switch track | Use the brand accent on the switch itself; keep its system thumb and native state behavior. Ordinary surrounding controls retain neutral tint. |
 | Accessible accent text | Text that needs an accent relationship | Dark appearance uses `#DBB688`; light and high-contrast appearances use neutral readable ink, never a brown legacy accent. |
 
 Native `LuminaTheme.gold` and `LuminaTheme.spotlight` are removed; no native alias describes an alternate palette. Web UI `--g-gold` and website `--gold` names are compatibility aliases to `var(--g-brand)`; text aliases follow the readable accent-text role above. The warm accent must not become a blanket `.tint`, primary fill, or local hex override. Preserve semantic red/destructive treatment and existing focus, pressed, disabled, and target-size behavior.
 
 Selection underlines and decorative state lines use the brand role directly, including in light appearance. Do not route these lines through the adaptive accent-text role. Keep a non-color selected cue such as label weight or the native switch position, and retain accessible neutral focus outlines.
+
+### Focus and selection on tvOS
+
+On tvOS, underline means selected and fill means focused. A viewer must see at a glance which one control has the focus, so nothing else may look like it. iOS and web do not use these rules.
+
+- **Focused control:** a white fill with `LuminaTheme.theater` text or icon.
+- **Focused artwork:** a 4 pt white ring at its edge, with scale and shadow. Reduce Motion removes the scale and keeps the ring.
+- **Selected, not focused:** the 3 pt brand underline. An underline never means focus.
+- **Primary control at rest:** white at 22% with white semibold text, not the cream fill. A 72% black backing keeps the text at 4.5:1 or better over artwork.
+- **Everything else at rest:** no light fill and no outline, also with Increase Contrast.
+- **No blanket tint or text color:** a white `.tint` or `.foregroundStyle` on a container makes system alerts, menus, and text fields white on white when focused. A label inside a styled button must not set its own color either; use opacity.
+
+Use `LuminaQuietActionStyle` for buttons and rows, `LuminaUnderlineTabStyle` for tabs and header items, and `TVArtworkButtonStyle` for artwork.
 
 ## Source of truth and change procedure
 

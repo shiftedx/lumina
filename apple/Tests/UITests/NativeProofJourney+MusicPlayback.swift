@@ -864,7 +864,7 @@ extension NativeProofJourney {
         try waitForExistence(element("nowPlayingBar"), timeout: 15, named: "persistent now-playing bar")
         XCTAssertTrue(element("nowPlayingBar").label.contains(fixture.audioSecondTrackTitle))
         _ = try await waitForServerProgress(api, identity: identity, itemID: fixture.audioSecondTrackID, minimum: 3)
-        try musicBack()
+        try activateMediaControl(application!.navigationBars.buttons["BackButton"].firstMatch)
         try waitForExistence(element("audioScreen"), timeout: 20, named: "Audio catalog while music continues")
         #endif
         try selectDestination("Video", screen: "libraryScreen")

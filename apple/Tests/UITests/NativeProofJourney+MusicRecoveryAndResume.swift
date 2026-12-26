@@ -564,11 +564,17 @@ extension NativeProofJourney {
 
         // A bar containing the action is fine. An unrelated bar, modal or
         // overlapping button at the same point makes a physical tap unsafe.
+        // Snapshot and live frames can differ by a fraction of a point on
+        // three-scale displays. Require the same bounds to within one point.
+        func sameBounds(_ lhs: CGRect, _ rhs: CGRect) -> Bool {
+            abs(lhs.minX - rhs.minX) < 1 && abs(lhs.maxX - rhs.maxX) < 1
+                && abs(lhs.minY - rhs.minY) < 1 && abs(lhs.maxY - rhs.maxY) < 1
+        }
         var matches = 0
         var childMatches = 0
         func blocksTap(_ node: XCUIElementSnapshot, insideControl: Bool = false) -> Bool {
             let before = matches
-            let isControl = node.identifier == identifier && node.frame == frame
+            let isControl = node.identifier == identifier && sameBounds(node.frame, frame)
             if isControl { matches += 1 }
             let isPrimary = insideControl && node.elementType == .button
                 && node.frame == child?.frame && node.identifier == child?.identifier
@@ -589,7 +595,7 @@ extension NativeProofJourney {
             }
         }
         guard try !blocksTap(application!.snapshot()), matches == 1,
-              childMatches == (child == nil ? 0 : 1), control.frame == frame else {
+              childMatches == (child == nil ? 0 : 1), sameBounds(control.frame, frame) else {
             throw ProofFailure.ui("Media action at \(frame) moved or is covered.")
         }
         window.coordinate(withNormalizedOffset: CGVector(

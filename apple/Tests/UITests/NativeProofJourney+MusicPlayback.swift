@@ -15,6 +15,29 @@ import Vision
 #endif
 
 extension NativeProofJourney {
+    #if os(iOS)
+    private func seekOnVisibleTimeline() throws {
+        let slider = application!.sliders["Track position"]
+        try waitForExistence(slider, timeout: 10, named: "track position")
+        let window = try applicationWindow()
+        let bounds = window.frame
+        let frame = slider.frame
+        guard slider.isEnabled, !frame.isEmpty, bounds.contains(frame),
+              element("audioTimeline").frame.intersects(frame), application!.state == .runningForeground else {
+            throw ProofFailure.ui("Track position must be visible and enabled.")
+        }
+        // MusicTimelineSlider accepts touch anywhere on its track, even when
+        // XCTest reports no activation point for its invisible idle thumb.
+        func point(_ fraction: CGFloat) -> XCUICoordinate {
+            window.coordinate(withNormalizedOffset: CGVector(
+                dx: (frame.minX + frame.width * fraction - bounds.minX) / bounds.width,
+                dy: (frame.midY - bounds.minY) / bounds.height
+            ))
+        }
+        point(0.3).press(forDuration: 0.1, thenDragTo: point(0.6))
+    }
+    #endif
+
     func journeyAlbumPlayStartsFromIdle(restoredQueueUnavailable: Bool = false, requiresCompatibleAudio: Bool = false) async throws {
         var completed = false
         defer { captureScreenshot(succeeded: completed) }
@@ -199,9 +222,7 @@ extension NativeProofJourney {
             for control in [timeline, transport, queue, element("audioPreviousButton"), element("audioNextButton")] {
                 XCTAssertTrue(hasVisibleFrame(control), "Wide player controls must persist after the compact timeline timeout.")
             }
-            let slider = application!.sliders["Track position"]
-            try waitForHittable(slider, timeout: 15, named: "wide track position")
-            slider.adjust(toNormalizedSliderPosition: 0.6)
+            try seekOnVisibleTimeline()
             _ = try waitForPlaybackValue(element("playbackTime"), timeout: 10) { $0 >= 45 }
             try activateMediaControl(element("audioNextButton"))
             XCTAssertTrue(waitUntil(timeout: 20) { self.currentAudioTitle() == fixture.audioSecondTrackTitle },
@@ -247,9 +268,7 @@ extension NativeProofJourney {
             XCTAssertTrue(hasVisibleFrame(timeline), "Phone track progress must remain visible while idle.")
             try activateMediaControl(transport)
             XCTAssertTrue(waitUntil(timeout: 8) { transport.label == "Play" })
-            let slider = application!.sliders["Track position"]
-            try waitForHittable(slider, timeout: 10, named: "phone track position")
-            slider.adjust(toNormalizedSliderPosition: 0.6)
+            try seekOnVisibleTimeline()
             _ = try waitForPlaybackValue(element("playbackTime"), timeout: 10) { $0 >= 45 }
             try activateMediaControl(transport)
             XCTAssertTrue(waitUntil(timeout: 8) { transport.label == "Pause" })

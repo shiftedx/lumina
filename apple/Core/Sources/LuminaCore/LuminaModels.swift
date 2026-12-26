@@ -405,6 +405,7 @@ public struct PlaybackStream: Identifiable, Hashable, Sendable {
 }
 
 public struct PlaybackRequest: Identifiable, Sendable {
+    public internal(set) var playbackOwnerID: UUID?
     public let id: String
     public let item: MediaItem
     public let url: URL

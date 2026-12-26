@@ -285,17 +285,76 @@ extension LuminaCoreTests {
         let request = try client.playbackRequest(origin: session.serverURL, token: session.accessToken, item: item, result: info)
 
         do {
-            try await store.reportPlayback(event: .progress, request: request, positionSeconds: 5, isPaused: false)
+            try await store.reportPlayback(ownerID: store.playbackOwnerID, event: .progress, request: request, positionSeconds: 5, isPaused: false)
             XCTFail("A report that did not reach the server must surface the sync warning.")
         } catch {
             XCTAssertEqual((error as? URLError)?.code, .timedOut)
         }
         XCTAssertFalse(store.isOffline)
 
-        try await store.reportPlayback(event: .progress, request: request, positionSeconds: 10, isPaused: false)
+        try await store.reportPlayback(ownerID: store.playbackOwnerID, event: .progress, request: request, positionSeconds: 10, isPaused: false)
 
         XCTAssertEqual(paths.count(for: "/Sessions/Playing/Progress"), 2)
         XCTAssertEqual(paths.count(for: "/Users/Me"), 1, "A failed report must not start a connection check.")
+    }
+
+    func testPendingStopCannotRefreshOrRetryAfterAccountSwitch() async throws {
+        let item = try JSONDecoder().decode(MediaItem.self, from: json(movie()))
+        let first = syntheticKeychainSession()
+        let second = LuminaSession(serverURL: first.serverURL, accessToken: "test-other", userID: "user-2",
+                                   username: "other", serverName: first.serverName, deviceID: first.deviceID)
+        let path = "/Sessions/Playing/Stopped"
+        for fails in [true, false] {
+            let started = expectation(description: "First member's stop reached transport")
+            let release = DispatchSemaphore(value: 0)
+            let paths = PathCounter()
+            HomeDelayedURLProtocol.handler = { request in
+                if request.url?.path == path, paths.next(path) == 1 {
+                    started.fulfill()
+                    guard release.wait(timeout: .now() + 4) == .success else {
+                        XCTFail("Account switch did not complete before the stop")
+                        throw URLError(.timedOut)
+                    }
+                    if fails { throw URLError(.timedOut) }
+                }
+                return coreResponse(request, status: 204)
+            }
+            // Offline restore avoids unrelated Home requests. Streamed stops still reach transport.
+            let credentials = TestCredentials(session: first)
+            let store = LuminaStore(client: LuminaClient(configuration: homeConfiguration()), credentials: credentials,
+                                    connectivity: LuminaConnectivity(status: .offline, monitoringEnabled: false))
+            await store.restore()
+            let original = PlaybackRequest(id: "play-1", item: item, url: first.serverURL,
+                                           startPositionSeconds: 5, mediaSourceID: item.id,
+                                           isTranscoding: false, methodLabel: "Direct")
+            let request = try await store.preparePlaybackFromBeginning(after: original)
+            let owner = try XCTUnwrap(request.playbackOwnerID)
+            let stop = Task {
+                try await store.reportPlayback(ownerID: owner, event: .stop, request: request, positionSeconds: 12, isPaused: true)
+            }
+            await fulfillment(of: [started], timeout: 2)
+            await store.signOut()
+            credentials.stored = second
+            await store.restore()
+            release.signal()
+            XCTAssertEqual(store.session?.userID, second.userID)
+            do {
+                try await stop.value
+                XCTFail("A stale acknowledgement must not trigger a library refresh")
+            } catch LuminaError.notSignedIn {
+                XCTAssertFalse(fails)
+            } catch {
+                XCTAssertTrue(fails)
+                XCTAssertEqual((error as? URLError)?.code, .timedOut)
+            }
+            for candidate in [owner, store.playbackOwnerID] {
+                do {
+                    try await store.reportPlayback(ownerID: candidate, event: .stop, request: request, positionSeconds: 12, isPaused: true)
+                    XCTFail("The old stop cannot be retried or rebound to the new account")
+                } catch LuminaError.notSignedIn {}
+            }
+            XCTAssertEqual(paths.count(for: path), 1)
+        }
     }
 
     func testPlaybackInfoUsesInjectedNativeCodecAndRangeCapabilities() async throws {

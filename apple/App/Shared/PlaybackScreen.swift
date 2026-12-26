@@ -664,6 +664,7 @@ final class PlaybackModel {
 
     var request: PlaybackRequest
     let store: LuminaStore
+    let playbackOwnerID: UUID
     weak var audioOwner: NativeAudioSession?
     var audioTransport: NativeMusicTransport?
     var reportedAudioStart = false
@@ -828,6 +829,7 @@ final class PlaybackModel {
     init(request: PlaybackRequest, store: LuminaStore, queue: [MediaItem], queueIndex: Int? = nil, initiallyPaused: Bool = false) {
         self.request = request
         self.store = store
+        playbackOwnerID = request.playbackOwnerID ?? store.playbackOwnerID
         let resolvedQueue = request.item.isAudio && queue.isEmpty ? [request.item] : queue
         let resolvedOccurrences = resolvedQueue.map { _ in UUID() }
         self.queue = resolvedQueue

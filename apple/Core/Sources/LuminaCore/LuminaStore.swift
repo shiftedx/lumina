@@ -17,9 +17,11 @@ public struct PlaybackRefresh: Equatable, Sendable {
 }
 
 @MainActor @Observable public final class LuminaStore {
+    public private(set) var playbackOwnerID = UUID()
     public private(set) var session: LuminaSession? {
         didSet {
             if oldValue?.serverURL != session?.serverURL || oldValue?.accessToken != session?.accessToken || oldValue?.userID != session?.userID {
+                playbackOwnerID = UUID()
                 stopServerChecks()
                 ArtworkImageCache.shared.removeAll(includingDisk: oldValue != nil)
                 if oldValue != nil { metadataCache?.clear() }
@@ -1031,6 +1033,7 @@ public struct PlaybackRefresh: Equatable, Sendable {
         while wallLoad != libraryTask {
             wallLoad = libraryTask
             await wallLoad?.value
+            guard isCurrent(active) else { return }
         }
         async let played = refetch(item.id, for: active)
         async let playedSeries = refetch(seriesID, for: active)

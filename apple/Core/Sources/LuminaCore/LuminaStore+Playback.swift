@@ -7,19 +7,25 @@ extension LuminaStore {
                                 mediaSourceID: String? = nil, startPositionSeconds: Double? = nil,
                                 forceCompatibleVideo: Bool = false,
                                 usesServerVideoRecovery: Bool = false) async throws -> PlaybackRequest {
+        let owner = playbackOwnerID
+        func owned(_ request: PlaybackRequest) -> PlaybackRequest {
+            var request = request
+            request.playbackOwnerID = owner
+            return request
+        }
         if let local = offline.localURL(for: item.id) {
-            return PlaybackRequest(id: UUID().uuidString, item: item, url: local,
+            return owned(PlaybackRequest(id: UUID().uuidString, item: item, url: local,
                                    startPositionSeconds: startPositionSeconds ?? (item.isAudio ? 0 : offline.resumeSeconds(for: item.id)),
                                    mediaSourceID: item.id, isTranscoding: false,
                                    methodLabel: item.isAudio ? "Downloaded audio" : "Downloaded video",
                                    usesClientDemux: !item.isAudio && local.pathExtension.lowercased() == "mkv",
-                                   sourceContainer: local.pathExtension.isEmpty ? nil : local.pathExtension)
+                                   sourceContainer: local.pathExtension.isEmpty ? nil : local.pathExtension))
         }
         guard !isOffline, let active = session else { throw LuminaError.notSignedIn }
         do {
             let current = try await client.item(origin: active.serverURL, token: active.accessToken, deviceID: active.deviceID, id: item.id, userID: active.userID)
             guard isCurrent(active) else { throw LuminaError.notSignedIn }
-            if current.isAudio { return try client.audioRequest(origin: active.serverURL, token: active.accessToken, item: current, forceCompatible: forceTranscode) }
+            if current.isAudio { return owned(try client.audioRequest(origin: active.serverURL, token: active.accessToken, item: current, forceCompatible: forceTranscode)) }
             let resolvedQuality = quality ?? playbackPreferences.quality
             let result = try await client.playbackInfo(origin: active.serverURL, token: active.accessToken,
                                                         deviceID: active.deviceID, item: current,
@@ -71,18 +77,18 @@ extension LuminaStore {
                                                           usesCompatibleVideo: forceCompatibleVideo,
                                                           usesServerVideoRecovery: usesServerVideoRecovery)
                 guard !requiresServerHLS || request.isTranscoding else { throw LuminaError.malformedResponse }
-                return request
+                return owned(request)
             }
             let selectedSourceChapters = try await chaptersForSelectedPlaybackSource(
                 source, loadedItem: current, active: active
             )
-            return try client.playbackRequest(origin: active.serverURL, token: active.accessToken, item: current,
+            return owned(try client.playbackRequest(origin: active.serverURL, token: active.accessToken, item: current,
                                               result: result, quality: resolvedQuality,
                                               audioStreamIndex: preferredAudio, subtitleStreamIndex: preferredSubtitle,
                                               mediaSourceID: source.id, startPositionSeconds: startPositionSeconds,
                                               selectedSourceChapters: selectedSourceChapters,
                                               usesCompatibleVideo: forceCompatibleVideo,
-                                              usesServerVideoRecovery: usesServerVideoRecovery)
+                                              usesServerVideoRecovery: usesServerVideoRecovery))
         } catch {
             // The page shows its own message. This only finds out whether the server is gone.
             if !Task.isCancelled, isCurrent(active), Self.isConnectionFailure(error) { checkServer(for: active) }
@@ -92,10 +98,11 @@ extension LuminaStore {
 
     /// Keeps the source and selections approved by the resume chooser.
     public func preparePlaybackFromBeginning(after request: PlaybackRequest) async throws -> PlaybackRequest {
+        try validatePlaybackOwner(of: request)
         // Original-file URLs have no server-owned start offset. Reuse the decision
         // already made for this chooser instead of repeating potentially slow probes.
         if !request.isTranscoding {
-            return PlaybackRequest(
+            var replacement = PlaybackRequest(
                 id: request.id, item: request.item, url: request.url,
                 startPositionSeconds: 0, mediaSourceID: request.mediaSourceID,
                 isTranscoding: false, methodLabel: request.methodLabel,
@@ -110,6 +117,8 @@ extension LuminaStore {
                 chapters: request.chapters, resolvedQuality: request.resolvedQuality,
                 negotiationDiagnostics: request.negotiationDiagnostics
             )
+            replacement.playbackOwnerID = playbackOwnerID
+            return replacement
         }
         // HLS sessions carry the original offset and must be negotiated at zero.
         return try await preparePlayback(
@@ -129,6 +138,7 @@ extension LuminaStore {
     public func prepareCompatiblePlayback(after request: PlaybackRequest, error: Error,
                                           positionSeconds: Double? = nil,
                                           hasAdvanced: Bool = false) async throws -> PlaybackRequest {
+        try validatePlaybackOwner(of: request)
         guard request.canRetryCompatibleVideo(after: error, hasAdvanced: hasAdvanced) else {
             throw LuminaError.malformedResponse
         }
@@ -150,15 +160,17 @@ extension LuminaStore {
     /// Retry a rejected one-variant HLS master through its already selected
     /// media playlist, retaining the existing server session and negotiation.
     public func prepareServerMediaRecovery(after request: PlaybackRequest, error: Error) async throws -> PlaybackRequest? {
+        try validatePlaybackOwner(of: request)
         guard request.isTranscoding, !request.usesClientDemux,
               !request.usesCompatibleVideo, !request.usesServerMediaRecovery,
               request.canRetryCompatibleVideo(after: error),
               request.mediaStreams.first(where: { $0.index == request.subtitleStreamIndex })?.hasExternalSubtitle != true else {
             return nil
         }
+        let owner = playbackOwnerID
         let mediaURL = try await hlsMediaVariant(for: request)
         guard mediaURL != request.url else { return nil }
-        return PlaybackRequest(
+        var replacement = PlaybackRequest(
             id: request.id, item: request.item, url: mediaURL,
             startPositionSeconds: request.startPositionSeconds, mediaSourceID: request.mediaSourceID,
             isTranscoding: true, methodLabel: request.methodLabel,
@@ -171,6 +183,8 @@ extension LuminaStore {
             chapters: request.chapters, resolvedQuality: request.resolvedQuality,
             negotiationDiagnostics: request.negotiationDiagnostics
         )
+        replacement.playbackOwnerID = owner
+        return replacement
     }
 
     /// Mints a brief, receiver-scoped Chromecast capability. The returned media URL is safe to
@@ -290,8 +304,14 @@ extension LuminaStore {
         return episode
     }
 
+    private func validatePlaybackOwner(of request: PlaybackRequest) throws {
+        if let owner = request.playbackOwnerID, owner != playbackOwnerID { throw LuminaError.notSignedIn }
+    }
+
     /// Without a position the server ends the session and keeps the saved place.
-    public func reportPlayback(event: PlaybackEvent, request: PlaybackRequest, positionSeconds: Double?, isPaused: Bool) async throws {
+    public func reportPlayback(ownerID: UUID, event: PlaybackEvent, request: PlaybackRequest, positionSeconds: Double?, isPaused: Bool) async throws {
+        guard ownerID == playbackOwnerID else { throw LuminaError.notSignedIn }
+        try validatePlaybackOwner(of: request)
         if offline.localURL(for: request.item.id) != nil {
             if let positionSeconds { offline.recordPlaybackPosition(id: request.item.id, seconds: positionSeconds) }
             // Keep the on-device resume durable first, but still reconcile it
@@ -302,5 +322,6 @@ extension LuminaStore {
         guard let active = session else { throw LuminaError.notSignedIn }
         try await client.report(origin: active.serverURL, token: active.accessToken, deviceID: active.deviceID,
                                 event: event, request: request, positionSeconds: positionSeconds, isPaused: isPaused)
+        guard ownerID == playbackOwnerID else { throw LuminaError.notSignedIn }
     }
 }

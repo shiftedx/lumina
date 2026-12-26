@@ -572,18 +572,24 @@ extension NativeProofJourney {
         }
         var matches = 0
         var childMatches = 0
+        var wrappedButtons = 0
         func blocksTap(_ node: XCUIElementSnapshot, insideControl: Bool = false) -> Bool {
             let before = matches
-            let isControl = node.identifier == identifier && sameBounds(node.frame, frame)
+            let isControl = !insideControl && node.identifier == identifier && sameBounds(node.frame, frame)
             if isControl { matches += 1 }
             let isPrimary = insideControl && node.elementType == .button
                 && node.frame == child?.frame && node.identifier == child?.identifier
                 && node.label == child?.label
             if isPrimary { childMatches += 1 }
+            // SwiftUI menus and poster cards can wrap an anonymous button
+            // with identical bounds. A second button is still ambiguous.
+            let isWrapper = insideControl && child == nil && node.elementType == .button
+                && node.identifier.isEmpty && node.label.isEmpty && sameBounds(node.frame, frame)
+            if isWrapper { wrappedButtons += 1 }
             for descendant in node.children {
                 if blocksTap(descendant, insideControl: insideControl || isControl) { return true }
             }
-            if isControl || isPrimary { return !node.isEnabled }
+            if isControl || isPrimary || isWrapper { return !node.isEnabled }
             guard matches == before, !node.frame.isEmpty else { return false }
             switch node.elementType {
             case .alert, .sheet, .popover, .menu:
@@ -594,7 +600,7 @@ extension NativeProofJourney {
                 return false
             }
         }
-        guard try !blocksTap(application!.snapshot()), matches == 1,
+        guard try !blocksTap(application!.snapshot()), matches == 1, wrappedButtons <= 1,
               childMatches == (child == nil ? 0 : 1), sameBounds(control.frame, frame) else {
             throw ProofFailure.ui("Media action at \(frame) moved or is covered.")
         }

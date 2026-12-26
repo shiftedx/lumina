@@ -363,7 +363,9 @@ extension PlaybackScreen {
         let hasOutputStatus = audioSession.isSonos || audioSession.pendingSpeakerStop != nil || audioSession.casting.isRemoteOutput || audioSession.casting.canReturnToDevice
         // Align artwork with the prominent lyrics' first line, keeping room for controls below.
         let primaryTopInset: CGFloat = 48
-        let artworkSide = max(180, min(columnWidth, height - primaryTopInset - (hasOutputStatus ? 288 : 224)))
+        // Reserve the quality readout and its stack spacing above the output row.
+        let controlsHeight: CGFloat = (hasOutputStatus ? 288 : 224) + 32 + 12
+        let artworkSide = max(180, min(columnWidth, height - primaryTopInset - controlsHeight))
         return HStack(alignment: .top, spacing: gap) {
             VStack(spacing: 12) {
                 expandedAudioArtwork(side: artworkSide)

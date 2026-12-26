@@ -602,22 +602,24 @@ extension NativeProofJourney {
             let actions = element("titleActionsMenu")
             try waitForExistence(actions, timeout: 20, named: "title actions menu")
             #if os(iOS)
-            try revealDetailControl(actions, named: "title actions menu")
-            #endif
+            try activateMediaControl(actions, in: "detailScreen")
+            #else
             try activate(actions)
+            #endif
         }
         let button = element(buttonIdentifier)
         try waitForExistence(button, timeout: 20, named: buttonIdentifier)
         #if os(iOS)
-        if buttonIdentifier != "convertButton" {
-            if element("detailScreen").exists {
-                try revealDetailControl(button, named: buttonIdentifier)
-            } else if element("videoCollectionScreen").exists {
-                try revealDetailElement(button, in: element("videoCollectionScreen"), named: buttonIdentifier, requiresHittable: true)
-            }
+        if buttonIdentifier != "convertButton", element("detailScreen").exists {
+            try activateMediaControl(button, in: "detailScreen")
+        } else if buttonIdentifier != "convertButton", element("videoCollectionScreen").exists {
+            try activateMediaControl(button, in: "videoCollectionScreen")
+        } else {
+            try activate(button)
         }
-        #endif
+        #else
         try activate(button)
+        #endif
         // Existing playback journeys explicitly keep their saved position; choice semantics have their own workflow.
         let resumeChoice = element("resumePlaybackChoice")
         XCTAssertTrue(waitUntil(timeout: 35) { resumeChoice.exists || self.element("playbackScreen").exists })

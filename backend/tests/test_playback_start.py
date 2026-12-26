@@ -96,7 +96,11 @@ def test_a_started_session_reports_its_kind(household: None) -> None:  # noqa: F
             response = client.post(f"/api/library/{item_id}/playback-sessions")
             assert response.status_code == 201, response.text
             body = response.json()
-            assert body["kind"] == lps.sessions.get(body["session_id"], "alice").kind
+            session = lps.sessions.get(body["session_id"], "alice")
+            assert body["kind"] == session.kind and not session.prune_history
+            # The hls.js player asks for pruned history; native HLS and Chromecast never do.
+            again = client.post(f"/api/library/{item_id}/playback-sessions", params={"prune_history": "true"})
+            assert again.json()["session_id"] == body["session_id"] and session.prune_history
     finally:
         lps.sessions.close_all()
 

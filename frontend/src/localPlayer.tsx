@@ -312,13 +312,19 @@ export function LocalLibraryPlayer({ itemId, kind, poster, extensions, onLoadedM
       });
       stopFirstFrame = onFirstFrame(media, () => { if (player.config) player.config.maxBufferLength = NORMAL_BUFFER_SECONDS; });
       hls = player;
-      // Registered before hls.js attaches, so this runs before it reacts to the seek.
-      onSeeking = () => {
-        if (!needsRestart(media.currentTime, session.start, player.latestLevelDetails?.edge)) return;
+      let restarting = false;
+      const restartHere = () => {
+        restarting = true;
         player.stopLoad();
         resumePlayingRef.current = !media.paused;
         restartedRef.current = true;
         setTarget((current) => ({ ...current, start: Math.floor(media.currentTime) }));
+      };
+      // Registered before hls.js attaches, so this runs before it reacts to the seek.
+      onSeeking = () => {
+        // Once a restart has stopped loading, only another one follows a second seek (a drag on the timeline).
+        if (!restarting && !needsRestart(media.currentTime, session.start, player.latestLevelDetails?.edge)) return;
+        restartHere();
       };
       media.addEventListener('seeking', onSeeking);
       // hls.js treats an event playlist (no #EXT-X-ENDLIST while ffmpeg still writes it) as
@@ -349,10 +355,15 @@ export function LocalLibraryPlayer({ itemId, kind, poster, extensions, onLoadedM
       }
       player.on(Hls.Events.FRAG_LOADED, () => { arrivingRef.current = true; });
       player.on(Hls.Events.ERROR, (_event, data) => {
+        // hls.js leaves an error's body on the request: bytes for a segment, text for a playlist.
+        const raw: string | ArrayBuffer = data.networkDetails?.response || '';
+        const body = typeof raw === 'string' ? raw : new TextDecoder().decode(raw);
+        // The server keeps about a minute behind the player (prune_history); a seek further back restarts there. Never
+        // fatal at first: hls.js retries the segment or skips it as a gap.
+        if (data.response?.code === 404 && body.includes('Playback segment not found')) { restartHere(); return; }
         if (!data.fatal) return;
         player.destroy();
         if (data.type === Hls.ErrorTypes.MEDIA_ERROR && fallBackRef.current()) return;
-        const body = typeof data.response?.data === 'string' ? data.response.data : data.response?.text;
         const stop = accessStopCode(data.response?.code, body);
         if (stop) reportAccessStop(stop); // the app stops the player and shows the viewing-hours or time-up state
         else if (isStoppedByAdmin(data.response?.code, body)) setStoppedByAdmin(true);

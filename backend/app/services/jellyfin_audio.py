@@ -44,7 +44,7 @@ def rendition_file(session: PlaybackSession, name: str, ffmpeg: str) -> Path | N
                 command = [ffmpeg, "-nostdin", "-v", "error", "-copyts", "-protocol_whitelist", "file,concat",
                            "-i", f"concat:{session.directory / 'init.mp4'}|{segment}", "-sn", "-dn"]
                 for kind in ("video", "audio"):
-                    command += ["-map", f"0:{kind[0]}:0", "-c", "copy", "-f", "hls", "-hls_time", "3600",
+                    command += ["-map", f"0:{kind[0]}:0", "-c", "copy", "-avoid_negative_ts", "disabled", "-f", "hls", "-hls_time", "3600",
                                 "-hls_segment_type", "fmp4", "-hls_segment_options", "movflags=+frag_discont",
                                 "-hls_fmp4_init_filename", f"{kind}-init.mp4",
                                 "-hls_segment_filename", str(root / f"{kind}-seg%d.m4s"), str(root / f"{kind}.m3u8")]

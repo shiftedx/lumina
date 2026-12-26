@@ -7,8 +7,10 @@ from __future__ import annotations
 import bisect
 import contextlib
 import functools
+import itertools
 import json
 import logging
+import math
 import os
 import re
 import secrets
@@ -40,6 +42,9 @@ SEGMENT_SECONDS = 4
 FIRST_SEGMENT_SECONDS = 1  # An encode cuts 1 s segments for its first SHORT_SEGMENTS, then 4 s ones
 SHORT_SEGMENTS = 4
 MANIFEST_POLL_SECONDS = 0.025
+AAC_FRAME = 1024  # samples
+AUDIO_RATE = 48_000  # runs that must join share this rate, whatever the source has
+AUDIO_LEAD_FRAMES = 4
 MASTER_PROBE_TIMEOUT_SECONDS = 2
 # hls.js first re-polls a growing playlist ~2 target durations after loading it, and plays only what that first one
 # listed until then. So a session answers once this many segments are listed (or the playlist ended): an encode's three
@@ -93,6 +98,8 @@ class PlaybackSession:
     key: tuple = ()  # the choices a reused session must match
     bandwidth: int = 8_000_000  # advertised in a Jellyfin master playlist
     max_requested: int = -1  # highest segment index the player asked for
+    prune_history: bool = False  # a growing web playlist whose player restarts at a pruned segment (hls.js)
+    pruned: int = 0  # how many of its first segments are gone for good; no other player may join it then
     throttled: bool = False
     hw: str = "none"  # none | qsv | vaapi: what encoded the video, for the admin Activity page
     info: dict = field(default_factory=dict)  # {"video": {...}, "audio": {...}} playback decision summary
@@ -267,6 +274,45 @@ def _video_graph(
     )
 
 
+def _joined_run(run: HlsRun, decision: Decision) -> tuple[list[str], list[str], list[str]]:
+    """Input options, audio filters and output options that make a run of copied video end exactly where the next begins.
+
+    Every run is its own ffmpeg process, and AVPlayer plays all the audio it is given: whatever two runs both contain
+    delays the sound at their join, and the delays add up over a film. An AAC encoder pads its start and only ends on whole
+    frames, so encoded audio shares one grid of frames from 0 s, and each run keeps only its own.
+
+    Timestamps are the source's (-copyts). Where a seek lands depends on the container and on B-frames, so a run reads from
+    a second early, which also lets the audio encoder settle, and drops what comes before its own keyframe.
+    """
+    first, last = run.seek, run.seek + run.length if run.length else None
+    read = max(0, first - 1)
+    seek = ["-noaccurate_seek", "-seek_timestamp", "1", "-ss", f"{read:.6f}"] if read else []
+    # Only stops the reading, in the source's time. As an input option it would count from the first sound decoded.
+    stop_reading = ["-t", f"{last + 0.2:.6f}"] if last is not None else []
+    # Half a millisecond early everywhere: Matroska rounds its timestamps to one. The state is 0 before the run's keyframe,
+    # 1 in the run and 2 from the next one's on. It goes by decode order: with open GOPs, pictures shown before a keyframe
+    # follow it. They also need a decode time before their display time, or ffmpeg moves them later. The first packet's
+    # distance between the two is in init.mp4, which all runs share, and decode times must keep rising from run to run.
+    begins = f"key*gte(pts*tb,{first - 0.0005:.6f})" if first else "key"
+    ends = f"key*gte(pts*tb,{last - 0.0005:.6f})" if last is not None else "0"
+    video = f"noise=drop='not(eq(st(0,if({ends},2,if(ld(0),ld(0),{begins}))),1))',setts=pts=PTS:dts='max(if(N,DTS,PTS)-0.5/TB,PREV_OUTDTS+1)'"
+    filters: list[str] = []
+    if decision.audio == "encode":
+        frame = AAC_FRAME / AUDIO_RATE
+        start, end = (math.ceil(at / frame - 1e-6) if at is not None else None for at in (first, last))
+        lead = max(0, start - AUDIO_LEAD_FRAMES)
+        # The frame after the last one kept also shapes it. The second aresample counts samples instead of trusting
+        # Matroska's millisecond timestamps, and fills gaps with silence; first_pts counts at its input's rate.
+        stop = f":{(end + 1) * frame:.6f}" if end is not None else ""
+        filters = [f"atrim={lead * frame:.6f}{stop}", f"aresample={AUDIO_RATE}"]
+        # The film's first sound goes to the nearest frame of the grid instead of 0: a transport stream's clock starts late.
+        filters += [f"aresample=async=1:first_pts={lead * AAC_FRAME}"] if first else ["aresample=async=1", f"asetpts=PTS-STARTPTS+round(STARTPTS/{AAC_FRAME})*{AAC_FRAME}"]
+        first, last = (start - 0.5) * frame, (end - 0.5) * frame if end is not None else None
+    after = f"+gte(pts*tb,{last - 0.0005:.6f})" if last is not None else ""
+    audio = ["-bsf:a", f"noise=drop='lt(pts*tb,{first - 0.0005:.6f}){after}'"] if decision.audio else []
+    return seek, filters, [*stop_reading, "-bsf:v", video, *audio]
+
+
 def ffmpeg_command(ffmpeg: str, source: Path, facts: dict[str, Any], directory: Path, decision: Decision, *, hw: str = "none", tonemap: str = "none", start: float = 0, audio_gain_db: float | None = None, run: HlsRun | None = None, hw_decode: bool = True, hdr_hw_decode: bool = False, zero_copy: bool = False) -> list[str]:
     """One command for any decision: copy what the client plays, encode H.264/HEVC/AV1 plus AAC.
 
@@ -275,18 +321,13 @@ def ffmpeg_command(ffmpeg: str, source: Path, facts: dict[str, Any], directory: 
     """
     # Copied video starts at the keyframe before ``start``; -noaccurate_seek starts encoded audio there too, or the first
     # segment's audio begins seconds after its video and hls.js misplaces fragments (playback hangs after a restart).
-    # A run of a Jellyfin whole-file playlist starts at its segment's first timestamp (``run.seek``). ffmpeg seeks a stream
-    # with B-frames 3/23 s before the time asked (it matches keyframes by DTS), so copied video asks that much past the
-    # keyframe to land on it rather than the one before, and the output offset is that same time so a timestamp stays itself.
-    # Planned copy cuts are absolute packet times. Do not add the container start time to -ss: audio encoder delay can
-    # make it negative and move the seek just before the keyframe, sending the run back an entire segment.
+    # A run of a Jellyfin whole-file playlist starts at its segment's first timestamp (``run.seek``); see _joined_run.
     start = run.seek if run else start
-    seek_at = start + 3 / 23 + 0.002 if run and decision.video == "copy" else start
     places = ".6f" if run else ".3f"
-    copy_seek = ["-noaccurate_seek", *(["-seek_timestamp", "1"] if run else [])] if decision.video == "copy" else []
-    seek = [*copy_seek, "-ss", f"{seek_at:{places}}"] if start else []
-    offset = ["-output_ts_offset", f"{seek_at if run else start:{places}}"] if start else []
+    seek = [*(["-noaccurate_seek"] if decision.video == "copy" else []), "-ss", f"{start:{places}}"] if start else []
+    offset = ["-output_ts_offset", f"{start:{places}}"] if start else []
     length = ["-t", f"{run.length:.6f}"] if run and run.length else []
+    audio_filters: list[str] = []
     video = next((s for s in facts.get("streams") or [] if s.get("index") == decision.video_index), {})
     codec = video.get("codec")
     output = output_codec(decision)
@@ -308,13 +349,19 @@ def ffmpeg_command(ffmpeg: str, source: Path, facts: dict[str, Any], directory: 
         ]
     elif decision.video == "copy":
         out += ["-map", f"0:{decision.video_index}", "-c:v", "copy", *(["-tag:v", "hvc1"] if codec == "hevc" else ["-tag:v", "av01"] if codec == "av1" else [])]
+        if run:
+            seek, audio_filters, options = _joined_run(run, decision)
+            out += options
+            pre, offset, length = ["-copyts"], ["-avoid_negative_ts", "disabled"], []
     if decision.audio == "copy":
         out += ["-map", f"0:{decision.audio_index}", "-c:a", "copy"]
     elif decision.audio == "encode":
         channels = decision.audio_channels or 2
         out += ["-map", f"0:{decision.audio_index}", "-c:a", "aac", "-b:a", "160k" if channels <= 2 else "384k", "-ac", str(channels)]
         if audio_gain_db:  # only Jellyfin clients get server-side gain, and only when audio is encoded anyway
-            out += ["-af", f"volume={audio_gain_db:.1f}dB"]
+            audio_filters.append(f"volume={audio_gain_db:.1f}dB")
+        if audio_filters:
+            out += ["-af", ",".join(audio_filters)]
     # An EVENT playlist applies hls_init_time to every segment when video is copied, so only an encode (whose forced
     # keyframes already cut 1, 1, 1, 1, 4, 4 …, or 1, 4, 4 … for a seekable run) asks for the short first segments.
     first_segment = ["-hls_init_time", str(FIRST_SEGMENT_SECONDS)] if decision.video == "encode" and not (run and run.index) else []
@@ -606,7 +653,7 @@ class LocalPlaybackSessions:
         self, *, user_id: str, item_id: str, ffmpeg: str, source: Path, facts: dict[str, Any], decision: Decision, cap: int,
         start: float = 0, device: str = "web", play_session_id: str | None = None, hwaccel_mode: str = "auto",
         min_free_bytes: int = 0, cache_cap_bytes: int | None = None, audio_gain_db: float | None = None, ffprobe: str | None = None,
-        plan: Plan | None = None, resume: float = 0, resource_admission: Any = None,
+        plan: Plan | None = None, resume: float = 0, resource_admission: Any = None, prune_history: bool = False,
     ) -> PlaybackSession:
         """``plan`` makes the session seekable (Jellyfin clients): ffmpeg starts at the segment holding ``resume`` seconds."""
         if decision.mode == "unavailable":  # nothing to map: ffmpeg would fail anyway
@@ -646,12 +693,14 @@ class LocalPlaybackSessions:
             self._spawn, user_id=user_id, item_id=item_id, device=device, play_session_id=play_session_id, ffmpeg=ffmpeg,
             source=source, facts=facts, decision=decision, start=start, audio_gain_db=audio_gain_db, key=key,
             plan=plan, run=plan.run_for(plan.index_at(resume)) if plan else None, resource_admission=resource_admission,
+            prune_history=prune_history,
         )
         with self._lock:
             for session in self._sessions.values():
-                if (session.user_id, session.device, session.item_id, session.start, session.key) == (user_id, device, item_id, start, key) and session.process.poll() in (None, 0):
+                if (session.user_id, session.device, session.item_id, session.start, session.key) == (user_id, device, item_id, start, key) and session.process.poll() in (None, 0) and not session.pruned:
                     session.last_access = time.monotonic()
                     session.play_session_id = play_session_id or session.play_session_id
+                    session.prune_history = prune_history
                     return session
             # One conversion per member device: its previous one (another item, start or choice) yields the slot.
             stale = [s for s in self._sessions.values() if s.user_id == user_id and s.device == device]
@@ -729,7 +778,7 @@ class LocalPlaybackSessions:
     def _spawn(
         self, *, user_id: str, item_id: str, device: str, play_session_id: str | None, ffmpeg: str, source: Path,
         facts: dict[str, Any], decision: Decision, start: float, audio_gain_db: float | None, key: tuple, hw: str, tonemap: str, hw_decode: bool, hdr_hw_decode: bool, zero_copy: bool,
-        plan: Plan | None = None, run: HlsRun | None = None, resource_admission: Any = None,
+        plan: Plan | None = None, run: HlsRun | None = None, resource_admission: Any = None, prune_history: bool = False,
     ) -> PlaybackSession:
         """Launch one ffmpeg child in a fresh directory. The caller holds the lock."""
         session_id = secrets.token_urlsafe(24)
@@ -756,7 +805,7 @@ class LocalPlaybackSessions:
             session_id, user_id, item_id, decision.mode, directory, process, start, start,
             device=device, play_session_id=play_session_id, kind=kind, key=key, bandwidth=bandwidth,
             hw=hw, info=info, plan=plan, run=run, respawn=launch if plan else None,
-            resource_admission=resource_admission,
+            resource_admission=resource_admission, prune_history=prune_history,
         )
         self._sessions[session_id] = session
         return session
@@ -924,8 +973,12 @@ class LocalPlaybackSessions:
             try:
                 self._throttle(session)
                 plan = session.plan
-                if plan is None or not 0 <= session.max_requested < len(plan.starts):
-                    continue  # growing web playlists still advertise their entire history
+                if plan is None:
+                    if session.prune_history:  # its player restarts the conversion at a segment pruned from the playlist
+                        self._prune_web_history(session)
+                    continue  # other growing web playlists still advertise their entire history
+                if not 0 <= session.max_requested < len(plan.starts):
+                    continue
                 cutoff = plan.starts[session.max_requested] - RETAIN_BEHIND_SECONDS
                 for path in session.directory.glob("*seg*.m4s"):
                     match = BUFFER_SEGMENT.fullmatch(path.name)
@@ -937,6 +990,16 @@ class LocalPlaybackSessions:
                             path.unlink()
             finally:
                 session.seek_lock.release()
+
+    @staticmethod
+    def _prune_web_history(session: PlaybackSession) -> None:
+        """Keep RETAIN_BEHIND_SECONDS of a growing playlist behind the player, by its listed lengths: a copy is cut at source keyframes."""
+        with contextlib.suppress(OSError):
+            lengths = map(float, re.findall(r"#EXTINF:([\d.]+)", (session.directory / "index.m3u8").read_text()))
+            starts = [0.0, *itertools.accumulate(lengths)][:max(0, session.max_requested) + 1]
+            for index in range(session.pruned, bisect.bisect_left(starts, starts[-1] - RETAIN_BEHIND_SECONDS) - 1):
+                session.pruned = index + 1  # before the file goes: start() must not reuse a session with a hole
+                (session.directory / f"seg{index}.m4s").unlink(missing_ok=True)
 
     def stop(self, session_id: str, user_id: str | None = None) -> bool:
         with self._lock:

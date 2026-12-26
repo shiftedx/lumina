@@ -1,5 +1,5 @@
 import { ChevronDown, ChevronUp, ListMusic, Play, Plus, Radio, RefreshCw, Save, Trash2, X } from '../../luminaIcons';
-import { type FormEvent, useCallback, useEffect, useRef, useState } from 'react';
+import { type FormEvent, memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 
 import * as api from '../../api';
 import { Button, TextButton } from '../../ui/Button';
@@ -67,7 +67,15 @@ function rulesFrom(form: HTMLFormElement, artistId: string | null): MusicPlaylis
 }
 
 export function MusicPlaylists({ owner }: { owner: string }) {
-  const session = useMusicSession();
+  const { queue, playback } = useMusicSession();
+  return <PlaylistBrowser key={owner} owner={owner} currentTrack={queue[playback.index] ?? null} queueLength={queue.length} />;
+}
+
+const PlaylistBrowser = memo(function PlaylistBrowser({ owner, currentTrack, queueLength }: {
+  owner: string;
+  currentTrack: MusicTrack | null;
+  queueLength: number;
+}) {
   const [playlists, setPlaylists] = useState<MusicPlaylist[] | null>(null);
   const [selected, setSelected] = useState<MusicPlaylist | null>(null);
   const [tracks, setTracks] = useState<MusicTrack[] | null>(null);
@@ -81,6 +89,11 @@ export function MusicPlaylists({ owner }: { owner: string }) {
   const [problem, setProblem] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const request = useRef(0);
+  const mixGeneration = useRef(0);
+
+  useLayoutEffect(() => {
+    return () => { mixGeneration.current += 1; };
+  }, [owner]);
 
   const refresh = useCallback(async (preferId?: string) => {
     const current = ++request.current;
@@ -136,13 +149,18 @@ export function MusicPlaylists({ owner }: { owner: string }) {
   const playMix = async (kind: MixKind) => {
     const current = musicSession().queue[musicSession().playback.index] ?? null;
     if (kind === 'radio' && !current) { setProblem('Play a track first to start Track radio.'); return; }
+    const generation = ++mixGeneration.current;
     setBusy(`mix:${kind}`); setProblem(null); setNotice(null);
     try {
       const queue = await api.getMusicMix(kind, kind === 'radio' ? current?.id : undefined);
+      if (generation !== mixGeneration.current) return;
       if (!queue.length) { setProblem(kind === 'radio' ? 'No related tracks were found.' : `There are no tracks in ${MIXES.find((mix) => mix.kind === kind)?.name}.`); return; }
       await play(queue);
-    } catch (error) { setProblem(messageFor(error, 'play')); }
-    finally { setBusy(null); }
+    } catch (error) {
+      if (generation === mixGeneration.current) setProblem(messageFor(error, 'play'));
+    } finally {
+      if (generation === mixGeneration.current) setBusy(null);
+    }
   };
 
   const create = async (event: FormEvent<HTMLFormElement>) => {
@@ -191,7 +209,6 @@ export function MusicPlaylists({ owner }: { owner: string }) {
     const next = [...current]; const [track] = next.splice(from, 1); next.splice(to, 0, track); return next;
   });
 
-  const currentTrack = session.queue[session.playback.index] ?? null;
   return <section aria-labelledby="music-playlists-title" className="music-playlists">
     <header className="music-playlists-heading">
       <div><p className="g-kicker">Your listening room</p><h2 id="music-playlists-title">Playlists & mixes</h2><p>Keep a queue, build a rule-based playlist, or start a mix made from your library.</p></div>
@@ -232,7 +249,7 @@ export function MusicPlaylists({ owner }: { owner: string }) {
       <form onSubmit={(event) => void create(event)}>
         <label><span>Name</span><input maxLength={120} onChange={(event) => setCreateName(event.target.value)} placeholder="Sunday morning" value={createName} /></label>
         <fieldset><legend>Playlist type</legend><label><input checked={!createSmart} onChange={() => setCreateSmart(false)} name="playlist-type" type="radio" /> Regular</label><label><input checked={createSmart} onChange={() => setCreateSmart(true)} name="playlist-type" type="radio" /> Smart</label></fieldset>
-        {!createSmart ? <label className="music-playlist-check"><input checked={includeQueue} onChange={(event) => setIncludeQueue(event.target.checked)} type="checkbox" /> Start with current queue ({session.queue.length} tracks)</label> : <div className="music-smart-rules">
+        {!createSmart ? <label className="music-playlist-check"><input checked={includeQueue} onChange={(event) => setIncludeQueue(event.target.checked)} type="checkbox" /> Start with current queue ({queueLength} tracks)</label> : <div className="music-smart-rules">
           <label><span>Genres <small>separate with commas</small></span><input name="genres" placeholder="Jazz, Soul" /></label>
           <label><span>From year</span><input inputMode="numeric" max={2200} min={1000} name="year-from" type="number" /></label>
           <label><span>Through year</span><input inputMode="numeric" max={2200} min={1000} name="year-to" type="number" /></label>
@@ -245,4 +262,4 @@ export function MusicPlaylists({ owner }: { owner: string }) {
       </form>
     </section>
   </section>;
-}
+});

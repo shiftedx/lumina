@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from '@testing-library/react';
+import { act, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -20,6 +20,7 @@ const person = (id: string, name: string | null): api.PhotoPerson => ({ id, name
 
 describe('PhotoViewer face corrections', () => {
   beforeEach(() => {
+    vi.clearAllMocks();
     vi.mocked(api.listPhotoAlbums).mockResolvedValue({ items: [] });
     vi.mocked(api.listPhotoFaces).mockResolvedValue({ items: [{ id: 'face-1', person_id: 'person-1', box: { x: 0.1, y: 0.1, width: 0.2, height: 0.2 }, confidence: 0.95, thumbnail_url: '/api/photo-faces/face-1/image' }] });
     vi.mocked(api.listPhotoPeople).mockResolvedValue({ items: [person('person-1', 'Alex'), person('person-2', 'Sam')], next_offset: null });
@@ -36,20 +37,56 @@ describe('PhotoViewer face corrections', () => {
     await userEvent.click(screen.getByRole('option', { name: 'Sam' }));
     expect(api.assignPhotoFace).toHaveBeenCalledWith('face-1', 'person-2');
     await userEvent.click(screen.getByRole('button', { name: 'Separate into new group' }));
+    await waitFor(() => expect(api.listPhotoPeople).toHaveBeenCalledTimes(3));
     expect(api.splitPhotoPerson).toHaveBeenCalledWith('person-2', ['face-1']);
   });
 
-  it('loads later people pages for the correction picker', async () => {
-    vi.mocked(api.listPhotoPeople).mockImplementation(async (_includeHidden, _signal, offset) => offset === 100
-      ? { items: [person('person-101', 'Morgan')], next_offset: null }
-      : { items: [person('person-1', 'Alex')], next_offset: 100 });
-    render(<PhotoViewer onClose={vi.fn()} onNearEnd={vi.fn()} onPatch={vi.fn()} photoId={photo.id} photos={[photo]} />);
+  it('shows faces during pagination and shares 2,000 people across ten editable photos', async () => {
+    let finish!: () => void;
+    const pending = new Promise<void>((resolve) => { finish = resolve; });
+    vi.mocked(api.listPhotoPeople).mockImplementation(async (_includeHidden, _signal, offset = 0, limit = 200) => {
+      const next = offset + limit;
+      if (next === 2000) await pending;
+      return {
+        items: Array.from({ length: limit }, (_, i) => person(`person-${offset + i + 1}`, `Person ${offset + i + 1}`)),
+        next_offset: next < 2000 ? next : null,
+      };
+    });
+    const photos = Array.from({ length: 10 }, (_, i) => ({ ...photo, id: `photo-${i + 1}` }));
+    const faces = vi.mocked(api.listPhotoFaces).getMockImplementation()!;
+    vi.mocked(api.listPhotoFaces).mockImplementation((id, signal) =>
+      id === photos[0].id || id === photos[9].id ? faces(id, signal) : Promise.resolve({ items: [] }));
+    const viewer = (index: number) => <PhotoViewer onClose={vi.fn()} onNearEnd={vi.fn()} onPatch={vi.fn()} photoId={photos[index].id} photos={photos} />;
+    const { rerender } = render(viewer(0));
     await userEvent.click(screen.getByRole('button', { name: 'Show photo details' }));
-    const assignment = await screen.findByRole('combobox', { name: 'Person for face 1' });
-    await userEvent.click(assignment);
-    await waitFor(() => expect(api.listPhotoPeople).toHaveBeenCalledWith(true, expect.any(AbortSignal), 100, 200));
-    expect(vi.mocked(api.listPhotoPeople).mock.calls.at(-1)?.[1]?.aborted).toBe(false);
-    expect(await screen.findByRole('option', { name: 'Morgan' })).toBeTruthy();
+    const picker = () => screen.findByRole('combobox', { name: 'Person for face 1' });
+    await picker();
+    expect(api.listPhotoPeople).toHaveBeenLastCalledWith(true, expect.any(AbortSignal), 1800, 200);
+    rerender(viewer(1));
+    await waitFor(() => expect(api.listPhotoFaces).toHaveBeenLastCalledWith(photos[1].id, expect.any(AbortSignal)));
+    await act(async () => { finish(); });
+    for (let index = 2; index < photos.length; index++) {
+      rerender(viewer(index));
+      await waitFor(() => expect(api.listPhotoFaces).toHaveBeenLastCalledWith(photos[index].id, expect.any(AbortSignal)));
+    }
+    await userEvent.click(await picker());
+    expect(await screen.findByRole('option', { name: 'Person 2000' })).toBeTruthy();
+    expect(api.listPhotoPeople).toHaveBeenCalledTimes(10);
+  });
+
+  it('drops owner suggestions when edit access changes on the same photo', async () => {
+    const viewer = (editable: boolean) => <PhotoViewer onClose={vi.fn()} onNearEnd={vi.fn()} onPatch={vi.fn()} photoId={photo.id} photos={[{ ...photo, can_edit: editable }]} />;
+    const { rerender } = render(viewer(true));
+    await userEvent.click(screen.getByRole('button', { name: 'Show photo details' }));
+    await screen.findAllByText('Alex');
+    rerender(viewer(false));
+    expect(screen.queryByText('People in this photo')).toBeNull();
+    expect(api.listPhotoFaces).toHaveBeenCalledTimes(1);
+    expect(api.listPhotoPeople).toHaveBeenCalledTimes(1);
+    vi.mocked(api.listPhotoPeople).mockResolvedValue({ items: [person('person-1', 'Morgan')], next_offset: null });
+    rerender(viewer(true));
+    await screen.findAllByText('Morgan');
+    expect(screen.queryAllByText('Alex')).toHaveLength(0);
   });
 
   it('names a single ungrouped face as a new person', async () => {

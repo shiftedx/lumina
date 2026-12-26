@@ -35,7 +35,7 @@ struct TVFeaturedView: View {
             showsMetadata: false,
             showsProgress: false,
             wideMinimumHeight: minimumHeight,
-            onOpen: onOpen,
+            onOpen: nil,
             selection: $heroSelection
         ) { item in
             VStack(alignment: .leading, spacing: 16) {
@@ -48,7 +48,6 @@ struct TVFeaturedView: View {
                 HStack(spacing: 24) {
                     heroActionButtons(for: item)
                 }
-                .focusedValue(\.tvUsesUp, true)
             }
             if let playbackError { Text(playbackError).font(TVTypography.body) }
         }
@@ -84,6 +83,14 @@ struct TVFeaturedView: View {
         TVWatchlistButton(item: item, store: store, errorMessage: $playbackError, identifier: "featuredWatchlistButton",
                           onChanged: onWatchlistChanged)
         .focused($focusedAction, equals: "watchlist")
+
+        Button { onOpen(item) } label: {
+            Label("Details", glyph: .info, size: 28)
+        }
+        .buttonStyle(LuminaQuietActionStyle())
+        .accessibilityIdentifier("featuredDetailsButton")
+        .accessibilityValue(item.homeHeroTitle)
+        .focused($focusedAction, equals: "details")
     }
 
     private var selectedItem: MediaItem? {

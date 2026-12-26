@@ -405,29 +405,46 @@ extension BillboardArtworkPreparationTests {
         let firstURL = try XCTUnwrap(URL(string: "https://images.example/Items/one/Images/Primary?tag=current&ApiKey=member-one"))
         let anotherMemberURL = try XCTUnwrap(URL(string: "https://images.example/Items/one/Images/Primary?tag=current&ApiKey=member-two"))
 
-        let firstCache = ArtworkImageCache(session: session, diskCache: diskCache)
+        var writes = [Task<Void, Never>]()
+        func makeCache() -> ArtworkImageCache {
+            let cache = ArtworkImageCache(session: session, diskCache: diskCache)
+            cache.onDiskWriteScheduled = { writes.append($0) }
+            return cache
+        }
+
+        let firstCache = makeCache()
         let firstImage = await firstCache.image(for: firstURL)
         XCTAssertNotNil(firstImage)
         XCTAssertEqual(recorder.requestCount, 1)
 
-        let warmCache = ArtworkImageCache(session: session, diskCache: diskCache)
+        XCTAssertEqual(writes.count, 1)
+        for write in writes { await write.value }
+        writes.removeAll()
+
+        let warmCache = makeCache()
         let warmImage = await warmCache.image(for: firstURL)
         XCTAssertNotNil(warmImage)
         XCTAssertEqual(recorder.requestCount, 1, "A new cache instance reuses the persisted compressed rendition")
+        XCTAssertTrue(writes.isEmpty, "A disk hit should refresh recency without scheduling a replacement")
+
         let anotherMemberImage = await warmCache.image(for: anotherMemberURL)
         XCTAssertNotNil(anotherMemberImage)
         XCTAssertEqual(recorder.requestCount, 2, "The full signed URL, including member credential, is part of the disk key")
+        XCTAssertEqual(writes.count, 1)
+        for write in writes { await write.value }
+        writes.removeAll()
         let usageBeforeClear = await warmCache.diskUsageBytes()
-        XCTAssertGreaterThan(usageBeforeClear, 0)
+        XCTAssertEqual(usageBeforeClear, data.count * 2)
 
         await warmCache.clearAllArtwork()
         let usageAfterClear = await warmCache.diskUsageBytes()
         XCTAssertEqual(usageAfterClear, 0)
 
-        let afterClear = ArtworkImageCache(session: session, diskCache: diskCache)
+        let afterClear = makeCache()
         let afterClearImage = await afterClear.image(for: firstURL)
         XCTAssertNotNil(afterClearImage)
         XCTAssertEqual(recorder.requestCount, 3, "An explicit clear prevents a persisted rendition from satisfying the next request")
+        for write in writes { await write.value }
     }
 
     @MainActor

@@ -433,7 +433,7 @@ def test_search_loads_only_candidate_items_not_the_whole_library() -> None:
     assert len(loaded_ids) <= 10
 
 
-@pytest.mark.parametrize("types", [{"movie"}, None])
+@pytest.mark.parametrize("types", [{"movie"}, {"movie", "moment"}, None])
 def test_title_search_does_not_hydrate_unused_item_records(types) -> None:  # noqa: ANN001
     """A typed title search needs item link fields for scoring, not full item/channel records."""
     from sqlalchemy import event
@@ -589,7 +589,57 @@ def test_episode_search_keeps_full_item_payload_for_moment_hits() -> None:
     assert (moment.library_item.uploader, moment.library_item.metadata_json) == ("Studio", {"description": "full payload"})
 
 
-def test_partial_moment_scope_loads_item_candidates_once() -> None:
+def test_movie_search_hydrates_only_the_transcript_hit() -> None:
+    from sqlalchemy import event
+
+    from app.services.transcripts import TranscriptService
+
+    session = make_session()
+    member = User(id="member", username="member", display_name="Member", role="viewer", is_active=True)
+    session.add(member)
+    for i in range(200):
+        session.add(MediaTitle(id=f"movie-{i}", type="movie", key=f"test:{i}", name=f"Film {i:03}", metadata_json={}))
+        session.add(LibraryItem(
+            id=f"version-{i}", user_id=member.id, visibility="private", title="Aurora Benchmark",
+            title_id=f"movie-{i}", uploader="Studio", metadata_json={"description": "full payload"}, status="available",
+        ))
+    session.commit()
+    TranscriptService(session).store(
+        "version-0", language="en", source_kind="source_caption", cues=[(61_000, 62_000, "Aurora Benchmark")],
+    )
+    session.commit()
+    reindex(session)
+    session.expunge_all()
+    member = session.get(User, "member")
+    assert member is not None
+
+    loaded_items: list[str] = []
+
+    @event.listens_for(LibraryItem, "load")
+    def _record_item(target, _context) -> None:  # noqa: ANN001
+        loaded_items.append(target.id)
+
+    try:
+        result = SemanticDiscovery().search(session, member, "aurora benchmark", limit=30, types={"movie", "moment"})
+    finally:
+        event.remove(LibraryItem, "load", _record_item)
+
+    assert [match.record_id for match in result.matches] == ["version-0@61000", *(f"movie-{i}" for i in range(29))]
+    moment = result.matches[0]
+    assert (moment.kind, moment.start_ms) == ("moment", 61_000)
+    assert moment.library_item is not None
+    assert (moment.library_item.uploader, moment.library_item.metadata_json) == ("Studio", {"description": "full payload"})
+    assert loaded_items == ["version-0"]
+
+
+@pytest.mark.parametrize(
+    ("types", "filename"),
+    [
+        ({"episode", "moment"}, "Workshop recording"),
+        ({"moment"}, "Workshop recording vermilion stapler"),
+    ],
+)
+def test_partial_moment_scope_loads_item_candidates_once(types: set[str], filename: str) -> None:
     """Moment-capable scopes should not project links and then hydrate the same items again."""
     from sqlalchemy import event
 
@@ -600,7 +650,7 @@ def test_partial_moment_scope_loads_item_candidates_once() -> None:
     member = User(id="member", username="member", display_name="Member", role="viewer", is_active=True)
     episode = MediaTitle(id="episode", type="episode", key="test:episode", name="Workshop", metadata_json={})
     item = LibraryItem(
-        id="episode-version", user_id=member.id, visibility="private", title="Workshop recording",
+        id="episode-version", user_id=member.id, visibility="private", title=filename,
         title_id=episode.id, uploader="Studio", metadata_json={"description": "full payload"}, status="available",
     )
     session.add_all([member, episode, item])
@@ -620,7 +670,7 @@ def test_partial_moment_scope_loads_item_candidates_once() -> None:
 
     try:
         result = SemanticDiscovery().search(
-            session, member, "vermilion stapler", limit=10, types={"episode", "moment"},
+            session, member, "vermilion stapler", limit=10, types=types,
         )
     finally:
         event.remove(session.get_bind(), "before_cursor_execute", _record_sql)

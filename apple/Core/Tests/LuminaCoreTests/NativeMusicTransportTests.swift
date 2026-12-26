@@ -128,6 +128,53 @@ final class NativeMusicTransportTests: XCTestCase {
         }
     }
 
+    func testBufferedProgressiveSuccessorSkipsBoundaryChecksUntilWaitPolicyChanges() async throws {
+        var fixture = try audioFixture(duration: 3)
+        fixture.track.codec = "pcm_f32le"
+        defer { try? FileManager.default.removeItem(at: fixture.url) }
+        let server = try ProgressiveAudioHTTPFixture(bytes: Data(contentsOf: fixture.url), delay: 0)
+        let url = try await server.start()
+        defer { server.stop() }
+        let tracks = [fixture.track, fixture.track]
+        var resolutions = [Int](), played = [Int]()
+        let transport = NativeMusicTransport(tracks: tracks, index: 0, position: 0) { index in
+            resolutions.append(index)
+            return PlaybackRequest(id: "occurrence-\(index)", item: tracks[index].mediaItem, url: url,
+                startPositionSeconds: 0, mediaSourceID: "synthetic", isTranscoding: false, methodLabel: "Test WAV")
+        }
+        defer { transport.stop() }
+        transport.configure(repeatMode: "off", crossfade: 0, normalize: true, volume: 0)
+        var checks = 0
+        var wait = false
+        var blocked = false
+        transport.allowsAdvance = { _, next in
+            checks += 1
+            return !wait || next != 1
+        }
+        transport.onTrack = { _, index in played.append(index) }
+        transport.onBlockedAdvance = { from, next in
+            XCTAssertEqual(from, 0)
+            XCTAssertEqual(next, 1)
+            blocked = true
+        }
+        await transport.start()
+        try await observe(timeout: 5) { resolutions == [0, 1] && transport.state.position > 0 }
+        XCTAssertEqual(transport.mode, .progressive)
+        let bufferedChecks = checks
+        let position = transport.state.position
+        try await observe(timeout: 2) { transport.state.position > position + 0.4 }
+        XCTAssertEqual(checks, bufferedChecks)
+
+        wait = true
+        transport.replaceUpcoming(tracks)
+        try await observe(timeout: 5) { blocked }
+        XCTAssertGreaterThan(checks, bufferedChecks)
+        XCTAssertEqual(resolutions, [0, 1])
+        XCTAssertEqual(played, [0])
+        XCTAssertFalse(transport.state.playing)
+        XCTAssertFalse(transport.state.finished)
+    }
+
     func testInvalidStreamingAssetNeverAcknowledgesAnOutputHandoff() async throws {
         var fixture = try audioFixture(duration: 0.5)
         defer { try? FileManager.default.removeItem(at: fixture.url) }

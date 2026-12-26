@@ -2,6 +2,7 @@ import { fireEvent, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 
+import { getPendingRequestCount } from '../features/requests/requestsApi';
 import type { ServerNavigation } from '../types';
 import { MobileTabs, navGroups, NavigationPopover } from './Navigation';
 
@@ -62,10 +63,16 @@ describe('NavigationPopover', () => {
 });
 
 describe('Requests badge', () => {
-  it('shows an admin how many requests are waiting, and nothing at zero', () => {
+  it('shows an admin how many requests are waiting, and nothing at zero', async () => {
+    const fetchBadge = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(Response.json({
+      items: [], counts: { pending: 51 }, page: 1, total_pages: 2,
+    }));
+    const count = await getPendingRequestCount(new AbortController().signal);
+    expect(fetchBadge).toHaveBeenCalledWith(expect.stringContaining('/api/requests?scope=all&status=pending&counts_only=true'), expect.anything());
+    fetchBadge.mockRestore();
     const props = { navigation: enabledNavigation, activeDownloads: 0, onClose: vi.fn(), onNavigate: vi.fn(), open: true, surface: 'home' as const };
-    const { rerender } = render(<NavigationPopover {...props} pendingRequests={3} />);
-    expect(screen.getByRole('button', { name: 'Requests, 3 waiting' })).toBeTruthy();
+    const { rerender } = render(<NavigationPopover {...props} pendingRequests={count} />);
+    expect(screen.getByRole('button', { name: 'Requests, 51 waiting' })).toBeTruthy();
     rerender(<NavigationPopover {...props} pendingRequests={0} />);
     expect(screen.getByRole('button', { name: 'Requests' })).toBeTruthy();
   });

@@ -1,3 +1,4 @@
+import { collectExploreResults, EXPLORE_PAGE, EXPLORE_MAX, NO_EXPLORE_RESULTS, type ExploreResults } from './app/exploreResults';
 import type { PhotosRoute } from './features/photos/routes';
 import { WatchFullscreenHost } from './fullscreenHost';
 import { AccessProvider, allStreamingBlocked, BlockedSurface, providerBlocked, TimeLeftNotice, useMyAccess, watchGate, WatchStopState } from './features/access/access';
@@ -6,7 +7,7 @@ import { SurfaceBoundary } from './app/SurfaceBoundary';
 import { type ComponentType, type ReactNode, lazy, Suspense, useCallback, useEffect, useInsertionEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 import { ApiRequestError, keepaliveWritesSettled, updateDisplayName, clearSearchHistory, deleteSearchHistoryEntry, getSearchHistory, recordSearchHistory, redeemInvitation, redeemPasswordReset, cancelJob, clearCompletedJobs, clearPlaybackProgress, completeOnboarding, createAutomation, createLibraryTag, deleteAutomation, deleteLibraryTag, getChannelSuggestions, getHomeRecommendations, getLibraryItem, getLiveDiscovery, getMemberInterests, getPlaybackProgress, getPopularDiscovery, getSuppressions, hideContinueWatching, listAutomations, listLibraryTags, loginSession, logoutSession, pauseAutomation, restoreSuppression, resumeAutomation, retryAcquisitionEntry, retryJob, runAutomation, searchChannels, searchLibrary, setAutomationAutoDownload, sourceSearch, skipOnboarding, suppressRecommendation, unhideContinueWatching, updateLibraryItemVisibility, updateMemberInterests, updateMySettings, updatePlaybackProgress } from './api';
-import { type SearchHistoryEntry, type CategoryChannelSuggestions, type ChannelCandidate, type DownloadJob, type FollowChannelRequest, type LibraryItem, type LiveSnapshot, type SearchSourceError, type WatchQueueEntry, type MemberInterests, type MemberOnboardingState, type MemberRecommendationSnapshot, type OnboardingStatus, type PlaybackProgress, type PopularSnapshot, type RemotePlaybackCachePreferences, type SourceAutomation, type SuppressRecommendationInput, type SuppressionList, type TitleCategory, type TitleSummary, type TitleType, type UserProfile, type UserTag, type YouTubeSearchResult } from './types';
+import { type SearchHistoryEntry, type CategoryChannelSuggestions, type ChannelCandidate, type DownloadJob, type FollowChannelRequest, type LibraryItem, type LiveSnapshot, type WatchQueueEntry, type MemberInterests, type MemberOnboardingState, type MemberRecommendationSnapshot, type OnboardingStatus, type PlaybackProgress, type PopularSnapshot, type RemotePlaybackCachePreferences, type SourceAutomation, type SuppressRecommendationInput, type SuppressionList, type TitleCategory, type TitleSummary, type TitleType, type UserProfile, type UserTag, type YouTubeSearchResult } from './types';
 import { flushRecoEvents, recordRecoOpen, resetRecoEvents } from './features/reco/recoEvents';
 import { RecoFeedbackProvider } from './features/reco/recoFeedback';
 import { ArtActionsProvider } from './features/gallery/ArtMenu';
@@ -51,7 +52,7 @@ import { forgetMusicCast, stopMusicCast } from './features/music/musicCastSessio
 import { clearOfflineMusic } from './features/music/musicOffline';
 import { confirmLeaveSettings } from './features/settings/unsavedChanges';
 import { titleDestination } from './features/titles/titleModel';
-import { listRequests } from './features/requests/requestsApi';
+import { getPendingRequestCount } from './features/requests/requestsApi';
 import { cachedTitle, forgetTitles, rememberSummary, summaryFor } from './features/gallery/titleCache';
 import type { EpisodeAutoplayRun, WatchSelection } from './features/watch/WatchSurface';
 import { queuedAsRemote, resetWatchQueue } from './features/watch/WatchQueue';
@@ -226,12 +227,6 @@ function useMediaQuery(query: string): boolean {
   return matches;
 }
 
-
-// Explore asks for one page, then "More results" asks once for the server maximum.
-const EXPLORE_PAGE = 12;
-const EXPLORE_MAX = 24;
-type ExploreResults = { items: YouTubeSearchResult[]; errors: SearchSourceError[]; library: LibraryItem[]; titles: TitleSummary[]; limit: number };
-const NO_EXPLORE_RESULTS: ExploreResults = { items: [], errors: [], library: [], titles: [], limit: EXPLORE_PAGE };
 type WatchStartPhase = 'idle' | 'resolving' | 'choosingResume' | 'stoppingPrevious' | 'starting' | 'active' | 'failed';
 type WatchStartIntent = { request: number; token: number };
 type WatchStartState =
@@ -848,6 +843,8 @@ export default function LuminaApp() {
   /** Everything per-member the next member must not inherit (the workspace, acquisition, refs, surface, search). */
   function resetMemberState() {
     invalidateWatchStart();
+    ++exploreRequestRef.current;
+    setExploreQuery(''); setExploreResults(NO_EXPLORE_RESULTS); setExploreError(null); setExploreLoading(false);
     offlineToasted.current = null; toast.clear(); // the leaving member's toasts and their Undo must not reach the next member
     ++memberInterestsRequestRef.current;
     setMemberInterests(null); setMemberInterestsLoading(true); setMemberInterestsError(null);
@@ -1098,8 +1095,8 @@ export default function LuminaApp() {
   const booksRouteStable = useStableCallback((route: BooksRoute, replace?: boolean) => { if (replace) replaceHistoryRef.current = true; setBooksRoute(route); });
   const requestsQueueChangedStable = useStableCallback(() => setRequestsQueueGeneration((value) => value + 1));
   // The admin's Requests badge: how many requests wait for a decision, every 30 s while signed in as an admin.
-  usePolledSnapshot(state.currentUser?.role === 'admin' ? `requests-pending:${state.currentUser.id}:${requestsQueueGeneration}` : null, workspace, (isCurrent, signal) => listRequests({ scope: 'all', status: 'pending' }, signal).then((page) => {
-    if (isCurrent()) setPendingRequests(page.counts.pending ?? page.items.length);
+  usePolledSnapshot(state.currentUser?.role === 'admin' ? `requests-pending:${state.currentUser.id}:${requestsQueueGeneration}` : null, workspace, (isCurrent, signal) => getPendingRequestCount(signal).then((count) => {
+    if (isCurrent()) setPendingRequests(count);
   }, () => undefined));
   function startForegroundMusic(owner: string, playback: Promise<void>): void {
     const token = workspace.captureSessionToken();
@@ -1449,16 +1446,13 @@ export default function LuminaApp() {
     if (limit === EXPLORE_PAGE) recordSearchHistoryStable(query);
     // Only the newest search may land: a slow earlier response never replaces it.
     const request = ++exploreRequestRef.current;
-    const [remote, local] = await Promise.allSettled([sourceSearch({ query, limit }), searchLibrary(query)]);
-    if (request !== exploreRequestRef.current) return;
+    const token = workspace.captureSessionToken();
+    const localKey = JSON.stringify([token, state.currentUser?.id, query]);
+    const reuse = limit === EXPLORE_MAX && exploreResults.localKey === localKey;
+    const [remote, local] = await Promise.allSettled([sourceSearch({ query, limit }), reuse ? null : searchLibrary(query)]);
+    if (request !== exploreRequestRef.current || !workspace.isSessionTokenCurrent(token)) return;
     if (remote.status === 'rejected') setExploreError(remote.reason instanceof Error ? remote.reason.message : 'Unable to search videos');
-    setExploreResults({
-      items: remote.status === 'fulfilled' ? remote.value.items || [] : [],
-      errors: remote.status === 'fulfilled' ? remote.value.errors || [] : [],
-      library: local.status === 'fulfilled' ? local.value.items.filter((item) => item.status !== 'missing') : [],
-      titles: local.status === 'fulfilled' ? (local.value.matches ?? []).flatMap((match) => (match.kind === 'title' && match.media_title ? [match.media_title] : [])) : [],
-      limit,
-    });
+    setExploreResults(collectExploreResults(remote, local, localKey, reuse, exploreResults, limit));
     setExploreLoading(false);
   }
 
@@ -1689,7 +1683,7 @@ export default function LuminaApp() {
   const collectionAnnouncer = <CollectionAnnouncer jobsRetrying={state.jobsRetrying} jobsState={state.jobsState} libraryRetrying={state.libraryRetrying} libraryState={state.libraryState} />;
   // Memoised above the signed-out return (hooks stay unconditional) so memo(NavigationPopover) sees stable account shortcuts.
   const moreName = state.currentUser ? state.currentUser.display_name || state.currentUser.username : '';
-  const setStreamingProviders = useCallback((streamingProviders: OptionalProvider[]) => workspace.dispatch({ type: 'preferences/patch', patch: { streamingProviders } }), [workspace]);
+  const setStreamingProviders = useCallback((streamingProviders: OptionalProvider[]) => dispatch({ type: 'preferences/patch', patch: { streamingProviders } }), [dispatch]);
   const moreSwitch = useStableCallback(() => { closeNavigation(); openMemberPicker(); });
   const moreAddLink = useStableCallback(() => { closeNavigation(); openPaletteMode('link'); });
   const moreSignOut = useStableCallback(() => { closeNavigation(); void handleLogout(); });

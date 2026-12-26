@@ -5,7 +5,7 @@
  * reports every changed item.
  */
 import { Disc3, MonitorPlay, Radio, Search } from '../../luminaIcons';
-import { type FormEvent, type ReactNode, type RefObject, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { type FormEvent, type ReactNode, type RefObject, memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 
 import { deleteLibraryFile, type LibraryPageQuery, listLibrary, restoreLibraryFile } from '../../api';
 import { ContextualSearch } from '../../app/ContextualSearch';
@@ -22,6 +22,10 @@ import { HeroFrame } from './HeroFrame';
 import { StillCard, type StillKind } from './StillCard';
 import { useMediaQuery } from './WallGrid';
 import '../library/youtubeBrowse.css';
+
+// Each page appends 60 items. Keep the previously mounted cards out of
+// subsequent loading and append renders while retaining their keyboard targets.
+const WallCard = memo(StillCard);
 
 export type StillWallProps = {
   kind: StillKind;
@@ -170,27 +174,28 @@ export function StillWall({ kind, embedded = false, shape, wall, onWallChange, l
     event.preventDefault();
     change({ ...query, search: searchDraft.trim().slice(0, 200) || undefined });
   };
-  const changed = (item: LibraryItem) => { paged.patch(item); onItemChanged(item); };
-  async function queue(item: LibraryItem) {
+  const { patch } = paged;
+  const changed = useCallback((item: LibraryItem) => { patch(item); onItemChanged(item); }, [patch, onItemChanged]);
+  const queue = useCallback(async (item: LibraryItem) => {
     const added = await queueMedia({ kind: 'library', library_item_id: item.id }, 'end');
     toast(added ? { tone: 'success', message: 'Added to your watchlist.' } : { tone: 'error', message: 'Lumina could not update your watchlist. Try again.' });
-  }
-  async function remove(item: LibraryItem) {
-    try {
-      changed(await deleteLibraryFile(item.id));
-      toast({ tone: 'success', message: `Deleted “${item.title}”. It stays restorable for a while.`, action: { label: 'Undo', onAction: () => void restore(item) } });
-    } catch (failure) {
-      toast({ tone: 'error', message: failure instanceof Error ? failure.message : 'Lumina could not delete this file.' });
-    }
-  }
-  async function restore(item: LibraryItem) {
+  }, [toast]);
+  const restore = useCallback(async (item: LibraryItem) => {
     try {
       changed(await restoreLibraryFile(item.id));
       toast({ tone: 'success', message: `Restored “${item.title}”.` });
     } catch (failure) {
       toast({ tone: 'error', message: failure instanceof Error ? failure.message : 'Lumina could not restore this file.' });
     }
-  }
+  }, [changed, toast]);
+  const remove = useCallback(async (item: LibraryItem) => {
+    try {
+      changed(await deleteLibraryFile(item.id));
+      toast({ tone: 'success', message: `Deleted “${item.title}”. It stays restorable for a while.`, action: { label: 'Undo', onAction: () => void restore(item) } });
+    } catch (failure) {
+      toast({ tone: 'error', message: failure instanceof Error ? failure.message : 'Lumina could not delete this file.' });
+    }
+  }, [changed, restore, toast]);
 
   const sortedBy = `Sorted by ${query.sort === 'title' ? 'title' : 'recently added'}`;
   const kicker = [query.search ? `Saved video results for “${query.search}”` : query.source ? 'Filtered' : count === null ? null : countNoun(count, NOUNS[kind]), sortedBy].filter(Boolean).join(' · ');
@@ -208,12 +213,12 @@ export function StillWall({ kind, embedded = false, shape, wall, onWallChange, l
       <>
         <div className="g-still-grid" style={grid}>
           {visible.map((item, index) => (
-            <StillCard
+            <WallCard
               item={item}
               key={item.id}
               kind={kind}
-              onDelete={canDelete(item) ? (target) => void remove(target) : undefined}
-              onQueue={(target) => void queue(target)}
+              onDelete={canDelete(item) ? remove : undefined}
+              onQueue={queue}
               onPlay={onPlay}
               position={Math.floor(index / columns) * 1000 + (index % columns)}
               priority={index < 2 * columns ? 1 : 2}

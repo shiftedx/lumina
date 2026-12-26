@@ -1176,7 +1176,9 @@ def title_candidates(
     tokens = {title.id: title.tokens for title in titles}
     choice = embeddings.serving(db)
     stored = embeddings.vector_map(db, choice.model_id) if choice is not None else {}
-    vectors = {title_id: stored[title_id][1] for title_id in tokens if title_id in stored and stored[title_id][0] == "title"}
+    vectors = {
+        title_id: stored[title_id][1] for title_id in tokens if title_id in stored and stored[title_id][0] == "title"
+    } if stored else {}
 
     picked: set[str] = set()
     if anchor is None:
@@ -1211,5 +1213,5 @@ def title_candidates(
         Candidate(key=title.id, target_kind="title", title=title.name, channel_key=title.boxset_id, channel_name=None,
                   tokens=title.tokens, published_at=title.arrived_at, sources=SOURCE_LIBRARY, rating=title.rating,
                   vector=vectors.get(title.id), media_type=title.type)
-        for title in sorted(titles, key=lambda title: title.id) if title.id in picked
+        for title in sorted((title for title in titles if title.id in picked), key=lambda title: title.id)
     ]

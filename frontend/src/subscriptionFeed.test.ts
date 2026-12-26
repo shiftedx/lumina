@@ -1,4 +1,4 @@
-import { renderHook, waitFor } from '@testing-library/react';
+import { act, renderHook, waitFor } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 
 import { ApiRequestError, refreshFollows } from './api';
@@ -91,15 +91,60 @@ describe('follow refresh hook', () => {
     const before = channel('one');
     vi.mocked(refreshFollows).mockReset().mockResolvedValue([before]);
     const feedOptions = options([before], 1);
-    const { result, rerender } = renderHook((props) => useSubscriptionAcquisitionFeed(props), { initialProps: feedOptions });
+    const { result, rerender } = renderHook((props) => useSubscriptionAcquisitionFeed(props), {
+      initialProps: feedOptions, reactStrictMode: true,
+    });
 
     await waitFor(() => expect(result.current.refreshing).toBe(true));
     expect(refreshFollows).toHaveBeenCalledTimes(1);
-    rerender({ ...feedOptions, channels: [{ ...before, last_checked_at: '2026-01-01T00:05:00', feed_entries: [entry('fresh')] }] });
+    const fresh = { ...feedOptions, channels: [{ ...before, last_checked_at: '2026-01-01T00:05:00', feed_entries: [entry('fresh')] }] };
+    rerender(fresh);
 
     await waitFor(() => expect(result.current.refreshing).toBe(false));
     expect(feedOptions.onSettled).toHaveBeenCalledTimes(1);
     expect(result.current.videos.map((item) => item.id)).toEqual(['fresh']);
+
+    for (let visit = 0; visit < 10; visit++) {
+      rerender({ ...fresh, enabled: false });
+      rerender(fresh);
+    }
+    expect(refreshFollows).toHaveBeenCalledTimes(1);
+    rerender({ ...fresh, enabled: false, refreshGeneration: 2 });
+    expect(refreshFollows).toHaveBeenCalledTimes(1);
+    rerender({ ...fresh, refreshGeneration: 2 });
+    await waitFor(() => expect(feedOptions.onSettled).toHaveBeenCalledTimes(2));
+    expect(refreshFollows).toHaveBeenCalledTimes(2);
+  });
+
+  it('allows an explicit retry after failure and scopes refreshes to the owner', async () => {
+    vi.mocked(refreshFollows).mockReset().mockRejectedValueOnce(new Error('Unavailable')).mockResolvedValue([]);
+    const first = options([], 1);
+    const { rerender } = renderHook(useSubscriptionAcquisitionFeed, { initialProps: first });
+    await waitFor(() => expect(first.onFailure).toHaveBeenCalledTimes(1));
+    rerender({ ...first, enabled: false });
+    rerender(first);
+    expect(refreshFollows).toHaveBeenCalledTimes(1);
+    rerender({ ...first, refreshGeneration: 2 });
+    await waitFor(() => expect(first.onSettled).toHaveBeenCalledTimes(1));
+
+    const next = { ...options([], 2), sessionIdentity: 'user-2' };
+    rerender(next);
+    await waitFor(() => expect(next.onSettled).toHaveBeenCalledTimes(1));
+    expect(refreshFollows).toHaveBeenCalledTimes(3);
+  });
+
+  it('ignores a late refresh from the previous owner', async () => {
+    let resolveFirst!: (channels: SourceAutomation[]) => void;
+    const request = new Promise<SourceAutomation[]>((resolve) => { resolveFirst = resolve; });
+    vi.mocked(refreshFollows).mockReset().mockReturnValueOnce(request).mockResolvedValue([]);
+    const first = options([], 1);
+    const { rerender } = renderHook(useSubscriptionAcquisitionFeed, { initialProps: first });
+    const next = { ...options([], 1), sessionIdentity: 'user-2' };
+    rerender(next);
+    await waitFor(() => expect(next.onSettled).toHaveBeenCalledTimes(1));
+    await act(async () => { resolveFirst([]); await request; });
+    expect(first.onSettled).not.toHaveBeenCalled();
+    expect(next.onSettled).toHaveBeenCalledTimes(1);
   });
 
   it('hands an expired session to the caller', async () => {

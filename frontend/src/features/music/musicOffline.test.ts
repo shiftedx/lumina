@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { MusicTrack } from './musicTypes';
 import {
   MAX_OFFLINE_AUDIO_BYTES, OFFLINE_DATABASE_NAME, OFFLINE_STORE_NAME, clearOfflineMusic, enableOfflineShell,
-  lastOfflineOwner, offlineOwners, offlineTrack, offlineTracks, removeOfflineTrack, saveOfflineTrack,
+  lastOfflineOwner, offlineOwners, offlineTrack, offlineTrackCount, offlineTracks, removeOfflineTrack, saveOfflineTrack,
 } from './musicOffline';
 
 type Stored = Record<string, unknown> & { key: string; owner: string };
@@ -35,6 +35,16 @@ class FakeTransaction {
 
 class FakeIndex {
   public constructor(private readonly values: Map<string, Stored>) {}
+  public count(owner: string): IDBRequest<number> {
+    const request = new FakeRequest<number>();
+    request.succeed([...this.values.values()].filter((entry) => entry.owner === owner).length);
+    return request as unknown as IDBRequest<number>;
+  }
+  public getAllKeys(owner: string): IDBRequest<string[]> {
+    const request = new FakeRequest<string[]>();
+    request.succeed([...this.values.values()].filter((entry) => entry.owner === owner).map((entry) => entry.key));
+    return request as unknown as IDBRequest<string[]>;
+  }
   public getAll(owner: string): IDBRequest<Stored[]> {
     const request = new FakeRequest<Stored[]>();
     request.succeed([...this.values.values()].filter((entry) => entry.owner === owner));
@@ -183,6 +193,30 @@ describe('music offline storage', () => {
     expect(await offlineOwners()).toEqual(['member-a', 'member-b']);
     expect((await offlineTrack('member-a', 'a'))?.lyrics).toEqual(lyrics);
     expect(lastOfflineOwner()).toBe('member-b');
+  });
+
+  it('counts and removes saved tracks without loading audio from either owner', async () => {
+    const reads = vi.spyOn(FakeIndex.prototype, 'getAll');
+    const allReads = vi.spyOn(FakeStore.prototype, 'getAll');
+    const { signal } = new AbortController();
+    await expect(offlineTrackCount(' ')).rejects.toThrow('An account is required');
+    await saveOfflineTrack('member-a', track('a'), signal);
+    expect(await offlineTrackCount('member-b')).toBe(0);
+    await saveOfflineTrack('member-b', track('a'), signal);
+    await saveOfflineTrack('member-b', track('b'), signal);
+    expect(await offlineTrackCount('member-b')).toBe(2);
+    await removeOfflineTrack('member-b', 'a');
+    expect(lastOfflineOwner()).toBe('member-b');
+    await removeOfflineTrack('member-b', 'b');
+    expect(lastOfflineOwner()).toBeNull();
+    expect(await offlineTrackCount('member-a')).toBe(1);
+    await saveOfflineTrack('member-b', track('a'), signal);
+    await saveOfflineTrack('member-b', track('b'), signal);
+    await clearOfflineMusic('member-b');
+    expect(await offlineTrackCount('member-b')).toBe(0);
+    expect(await offlineTrackCount('member-a')).toBe(1);
+    expect(reads).not.toHaveBeenCalled();
+    expect(allReads).not.toHaveBeenCalled();
   });
 
   it('removes only the requested owner and clears the last-owner marker when their library is empty', async () => {

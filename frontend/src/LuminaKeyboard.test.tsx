@@ -25,6 +25,55 @@ it('a failed search-history write never blocks the search or adds a recent item'
   await openPalette(browser);
   expect(screen.queryByRole('group', { name: 'Recent searches' })).toBeNull();
 });
+it('More results expands remote search while retaining the local match', async () => {
+  const browser = userEvent.setup();
+  const items = Array.from({ length: 13 }, (_, id) => ({
+    id: String(id), title: `Harbour ${id}`, uploader: 'Channel', source: 'youtube', kind: 'video', webpage_url: `https://example.test/${id}`,
+  }));
+  mocks.sourceSearch
+    .mockResolvedValueOnce({ items: items.slice(0, 12), errors: [] })
+    .mockResolvedValueOnce({ items, errors: [] });
+  render(<LuminaApp />);
+  await browser.type(await openPalette(browser), 'harbour');
+  await browser.keyboard('{Meta>}{Enter}{/Meta}');
+
+  await browser.click(await screen.findByRole('button', { name: 'More results' }));
+  expect(await screen.findByRole('button', { name: /^Harbour 12/ })).toBeTruthy();
+  expect(screen.getByRole('button', { name: /^Film in the vault/ })).toBeTruthy();
+  expect(mocks.sourceSearch.mock.calls).toEqual([[{ query: 'harbour', limit: 12 }], [{ query: 'harbour', limit: 24 }]]);
+  expect(mocks.searchLibrary.mock.calls).toEqual([['harbour']]);
+});
+
+it('hides the previous member’s Explore matches while the next member searches', async () => {
+  const browser = userEvent.setup();
+  const two = { ...user, id: 'user-2', username: 'two', display_name: 'Two Person' };
+  mocks.getDeviceMembers.mockResolvedValue([
+    { user_id: user.id, display_name: user.display_name, username: user.username, role: user.role, switch: 'instant', active: true },
+    { user_id: two.id, display_name: two.display_name, username: two.username, role: two.role, switch: 'instant', active: false },
+  ]);
+  mocks.switchMember.mockResolvedValue({ user: two });
+  const view = render(<LuminaApp />);
+  const workspace = mocks.useAuthenticatedWorkspace.mock.results[0].value;
+  await browser.type(await openPalette(browser), 'film');
+  await browser.keyboard('{Meta>}{Enter}{/Meta}');
+  expect(await screen.findByRole('button', { name: /^Film in the vault/ })).toBeTruthy();
+
+  act(() => openMemberPicker());
+  await browser.click(await screen.findByRole('button', { name: 'Continue as Two Person' }));
+  await waitFor(() => expect(workspace.loadAuthenticated).toHaveBeenCalled());
+  mocks.useAuthenticatedWorkspace.mockReturnValue({ ...workspace, state: { ...workspaceState, currentUser: two } });
+  view.rerender(<LuminaApp />);
+
+  let finish!: (value: { items: LibraryItem[] }) => void;
+  mocks.searchLibrary.mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
+  await browser.type(await openPalette(browser), 'film');
+  await browser.keyboard('{Meta>}{Enter}{/Meta}');
+  expect(await screen.findByRole('heading', { name: 'Results for “film”' })).toBeTruthy();
+  expect(screen.queryByRole('button', { name: /^Film in the vault/ })).toBeNull();
+  await act(async () => { finish({ items: [{ ...libraryItem, id: 'library-2', title: 'Second film' }] }); });
+  expect(await screen.findByRole('button', { name: /^Second film/ })).toBeTruthy();
+});
+
 it('a late Explore response never replaces the newer query', async () => {
   const browser = userEvent.setup();
   let finishSlow!: (value: { items: YouTubeSearchResult[]; errors: [] }) => void;

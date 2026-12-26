@@ -18,6 +18,7 @@ import threading
 import time
 from collections.abc import Callable
 from contextlib import suppress
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote
@@ -39,6 +40,17 @@ EXTRACT_TIMEOUT_SECONDS = 300  # An embedded track is read from the whole file o
 MAX_VTT_BYTES = 20 * 1024 * 1024
 CACHE_MAX_BYTES = 500 * 1024 * 1024
 _extract_slots = threading.BoundedSemaphore(2)
+
+
+@dataclass
+class _Extraction:
+    demand: threading.Event = field(default_factory=threading.Event)
+    done: threading.Event = field(default_factory=threading.Event)
+    error: str | None = None
+
+
+_pending: dict[Path, _Extraction] = {}
+_pending_lock = threading.Lock()
 
 
 class SubtitleError(RuntimeError):
@@ -138,11 +150,45 @@ def vtt_body(
         raise LookupError(track_id)  # t: tracks are answered by the route; i: tracks are burned in, never VTT
     layout_version = "-layout2" if positioned else ""
     cache = subtitle_cache_root() / f"{artifact_id}-{version.replace(':', '-')}-{kind}{value}{layout_version}.vtt"
-    if not cache.is_file():
-        _extract(
-            ffmpeg, args, stream_specifier, cache, positioned=positioned, background=background, backfill=backfill,
-            check_active=check_active, interactive=interactive,
-        )
+    while not cache.is_file():
+        with _pending_lock:
+            pending = _pending.get(cache)
+            owner = pending is None
+            if pending is None:
+                pending = _pending[cache] = _Extraction()
+
+        if not owner:
+            # A playback request itself pauses optional work. Promote the shared child.
+            while True:
+                if not background or (interactive and interactive()):
+                    pending.demand.set()
+                done = pending.done.wait(0.1)
+                if check_active:
+                    check_active()
+                if done:
+                    break
+            if pending.error is not None:
+                raise SubtitleError(pending.error)
+            continue  # Retry if the owner's job was cancelled before publication.
+
+        try:
+            if not cache.is_file():  # A previous owner may have finished before registration.
+                _extract(
+                    ffmpeg, args, stream_specifier, cache, positioned=positioned, background=background,
+                    backfill=backfill, check_active=check_active,
+                    interactive=lambda: pending.demand.is_set() or (interactive is not None and interactive()),
+                )
+            break
+        except OSError:
+            pending.error = "subtitle_failed"
+            raise SubtitleError(pending.error) from None
+        except SubtitleError as exc:
+            pending.error = str(exc)
+            raise
+        finally:
+            with _pending_lock:
+                del _pending[cache]
+                pending.done.set()
     os.utime(cache)  # prune_cache() drops the least recently used first
     return cache.read_text(encoding="utf-8", errors="replace")
 

@@ -20,7 +20,7 @@ public final class ArtworkImageCache {
         init(_ image: CGImage) { self.image = image }
     }
 
-    private typealias PreparedImage = (image: CGImage, encoded: Data)
+    private typealias PreparedImage = (image: CGImage, encoded: Data, shouldPersist: Bool)
 
     private final class InFlight {
         let identifier = UUID()
@@ -41,6 +41,8 @@ public final class ArtworkImageCache {
     private let decode: @Sendable (Data, URL) -> CGImage?
     private let diskCache: ArtworkDiskCache?
     private var diskGeneration: Int?
+    // Report each write before resuming image consumers so tests can await the actual store.
+    var onDiskWriteScheduled: ((Task<Void, Never>) -> Void)?
     private let images = NSCache<NSURL, CachedImage>()
     private let encodedImages = NSCache<NSURL, NSData>()
     private var inFlight = [URL: InFlight]()
@@ -202,7 +204,7 @@ public final class ArtworkImageCache {
                         if cached.count <= BillboardArtworkPreparation.maximumEncodedBytes,
                            let image = decode(cached, url) {
                             guard !Task.isCancelled else { return nil }
-                            return (image, cached)
+                            return (image, cached, shouldPersist: false)
                         }
                         guard !Task.isCancelled else { return nil }
                         await diskCache.remove(for: url, generation: diskGeneration)
@@ -214,7 +216,7 @@ public final class ArtworkImageCache {
                     else { data = try await transport.data(from: url, maximumBytes: BillboardArtworkPreparation.maximumEncodedBytes) }
                     guard !Task.isCancelled, data.count <= BillboardArtworkPreparation.maximumEncodedBytes,
                           let image = decode(data, url), !Task.isCancelled else { return nil }
-                    return (image, data)
+                    return (image, data, shouldPersist: retained == nil)
                 } catch { return nil }
             }
             entry.task = task
@@ -236,9 +238,10 @@ public final class ArtworkImageCache {
             if !isBackgrounded, result.encoded.count <= maximumEncodedBytes {
                 encodedImages.setObject(result.encoded as NSData, forKey: url as NSURL, cost: result.encoded.count)
             }
-            if let diskCache, let diskGeneration,
+            if result.shouldPersist, let diskCache, let diskGeneration,
                result.encoded.count <= BillboardArtworkPreparation.maximumEncodedBytes {
-                Task.detached { await diskCache.store(result.encoded, for: url, generation: diskGeneration) }
+                let write = Task.detached { await diskCache.store(result.encoded, for: url, generation: diskGeneration) }
+                onDiskWriteScheduled?(write)
             }
             if !isBackgrounded, let cost = decodedByteCost(of: result.image) {
                 images.setObject(CachedImage(result.image), forKey: url as NSURL, cost: cost)

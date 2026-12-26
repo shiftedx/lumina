@@ -30,6 +30,7 @@ vi.mock('../../perfMetrics', async (importOriginal) => ({ ...(await importOrigin
 vi.mock('../../playbackPrefetch', () => ({ prefetchPlaybackOptions: vi.fn(), speculativeStart: vi.fn(), cancelSpeculativeStart: vi.fn() }));
 
 const { ApiRequestError } = await import('../../api');
+const { PosterCard, INTENT_DELAY_MS } = await import('./PosterCard');
 const { GalleryTitlePage } = await import('./GalleryTitlePage');
 const { SPECULATE_AFTER_MS } = await import('./TitleActions');
 const { forgetTitle, rememberSummary } = await import('./titleCache');
@@ -47,6 +48,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   vi.useRealTimers(); // a test that fails while on fake timers must not leave them to the next
+  vi.unstubAllGlobals();
   vi.resetAllMocks();
   art.props.length = 0;
   for (const id of ['movie-1', 'movie-click', 'movie-long', 'plain-1', 'series-1', 'boxset-1', 'album-1', 'artist-1']) forgetTitle(id);
@@ -72,6 +74,23 @@ const lastArt = (kind: GalleryArtProps['kind']) => art.props.filter((props) => p
 const settle = () => act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
 
 describe('GalleryTitlePage: hero, headline and states', () => {
+  it('warms the same high-density backdrop on hover and open', () => {
+    vi.useFakeTimers();
+    vi.stubGlobal('innerWidth', 1024);
+    vi.stubGlobal('devicePixelRatio', 2);
+    vi.stubGlobal('matchMedia', (query: string) => ({ matches: query.includes('pointer: fine') }));
+    const title = movieSummary('movie-click');
+    api.getTitle.mockReturnValue(new Promise<TitleDetail>(() => {}));
+    const { rerender } = render(<PosterCard onOpen={noop} priority={2} sizes="180px" title={title} />);
+    const button = screen.getByRole('button');
+    fireEvent.pointerEnter(button);
+    act(() => { vi.advanceTimersByTime(INTENT_DELAY_MS); });
+    fireEvent.click(button);
+    rerender(page({ id: title.id }));
+    const src = resolveArtworkUrl(renditionUrl(title.backdrop, 1920));
+    expect(loader.prefetchImage.mock.calls).toEqual([[src, 3], [src, 1]]);
+  });
+
   it('paints the clicked summary at once, fills in the detail, focuses the headline and times the hero as a click', async () => {
     const summary = movieSummary('movie-click');
     rememberSummary(summary);

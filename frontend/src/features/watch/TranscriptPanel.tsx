@@ -1,4 +1,4 @@
-import { type FormEvent, type ReactNode, useEffect, useRef, useState } from 'react';
+import { type FormEvent, type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { AudioLines, ChevronDown, ChevronUp, LoaderCircle, LocateFixed, RotateCcw, Search } from '../../luminaIcons';
 import {
   ApiRequestError, type AsrJob, type EnrichmentCapabilities, getEnrichmentCapabilities, getLatestAsrJob, listTranscriptCues, listTranscripts,
@@ -180,6 +180,18 @@ function TranscriptView({ transcripts, currentTime, onSeek }: PanelProps) {
   const active = activeCueIndex(cues, nowMs);
   const currentMatch = search?.matches[search.index];
 
+  // WatchSurface recreates onSeek on each tick. Cached rows still need the latest committed handler.
+  const seekRef = useRef(onSeek);
+  useLayoutEffect(() => { seekRef.current = onSeek; }, [onSeek]);
+  const rows = useMemo(() => cues.map((cue, index) => (
+    <li data-ordinal={cue.ordinal} key={cue.ordinal}>
+      <button aria-current={index === active ? 'true' : undefined} className={cue.ordinal === currentMatch?.ordinal ? 'current-match' : undefined} onClick={() => seekRef.current(cue.start_ms / 1000)} type="button">
+        <span className="transcript-time">{cueTime(cue.start_ms)}</span>
+        <span>{highlight(cue.text, search?.query || '')}</span>
+      </button>
+    </li>
+  )), [active, cues, currentMatch, search]);
+
   useEffect(() => {
     if (!follow || error) return;
     const last = pages.current.cues.at(-1);
@@ -268,14 +280,7 @@ function TranscriptView({ transcripts, currentTime, onSeek }: PanelProps) {
         <p className="transcript-state" role="alert">Couldn’t load this transcript. <button className="g-text-button" onClick={() => { setError(false); void loadWhile((loaded) => loaded.length === 0); }} type="button">Try again</button></p>
       ) : !cues.length ? <p className="transcript-state">Loading transcript…</p> : null}
       <ol aria-label="Transcript" className="transcript-cues" onScroll={onListScroll} ref={listRef}>
-        {cues.map((cue, index) => (
-          <li data-ordinal={cue.ordinal} key={cue.ordinal}>
-            <button aria-current={index === active ? 'true' : undefined} className={cue.ordinal === currentMatch?.ordinal ? 'current-match' : undefined} onClick={() => onSeek(cue.start_ms / 1000)} type="button">
-              <span className="transcript-time">{cueTime(cue.start_ms)}</span>
-              <span>{highlight(cue.text, search?.query || '')}</span>
-            </button>
-          </li>
-        ))}
+        {rows}
       </ol>
     </div>
   );

@@ -881,13 +881,17 @@ extension NativeProofJourney {
         // The expanded player owns its controls; browsing controls must not
         // appear over it, including when playback is paused.
         try revealInLibraryViewport([element("audioPlayPauseButton")], in: element("audioPlayerStage"))
-        try activateMediaControl(element("audioPlayPauseButton"))
+        let pause = element("audioPlayPauseButton")
+        guard pause.label == "Pause" else {
+            throw ProofFailure.ui("The reopened track must still be playing before Pause.")
+        }
+        try activateMediaControl(pause)
         guard waitUntil(timeout: 15, condition: {
             self.hasVisibleFrame(self.element("audioPlayerStage"))
                 && self.element("audioPlayPauseButton").label == "Play"
                 && !self.hasVisibleFrame(self.element("nowPlayingBar"))
         }) else {
-            throw ProofFailure.ui("Pausing on iPhone did not retain the expanded player and hide the compact now-playing bar.")
+            throw ProofFailure.ui("Pausing did not retain the expanded player and hide the compact now-playing bar.")
         }
         try attachFrame(named: "Paused iPhone audio keeps its expanded player without a compact bar")
         #endif

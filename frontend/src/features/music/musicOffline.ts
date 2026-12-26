@@ -44,7 +44,7 @@ function storageError(error: unknown, fallback: string): Error {
   return new Error(fallback);
 }
 
-async function database(): Promise<IDBDatabase> {
+function database(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
     let request: IDBOpenDBRequest;
     try {
@@ -67,20 +67,22 @@ async function database(): Promise<IDBDatabase> {
   });
 }
 
-async function read<T>(run: (store: IDBObjectStore) => IDBRequest<T>): Promise<T> {
+async function transact<T>(
+  mode: 'readonly' | 'readwrite',
+  run: (store: IDBObjectStore, transaction: IDBTransaction, resolve: (value: T) => void, fail: (error: unknown) => void) => void,
+): Promise<T> {
   const db = await database();
   try {
     return await new Promise<T>((resolve, reject) => {
-      let transaction: IDBTransaction;
+      const fail = (error: unknown) => reject(storageError(error, mode === 'readonly'
+        ? 'Offline music could not be read.'
+        : 'Offline music could not be saved.'));
       try {
-        transaction = db.transaction(OFFLINE_STORE_NAME, 'readonly');
-        const request = run(transaction.objectStore(OFFLINE_STORE_NAME));
-        request.onsuccess = () => resolve(request.result);
-        request.onerror = () => reject(storageError(request.error, 'Offline music could not be read.'));
-        transaction.onerror = () => reject(storageError(transaction.error, 'Offline music could not be read.'));
-        transaction.onabort = () => reject(storageError(transaction.error, 'Offline music could not be read.'));
+        const transaction = db.transaction(OFFLINE_STORE_NAME, mode);
+        transaction.onerror = transaction.onabort = () => fail(transaction.error);
+        run(transaction.objectStore(OFFLINE_STORE_NAME), transaction, resolve, fail);
       } catch (error) {
-        reject(storageError(error, 'Offline music could not be read.'));
+        fail(error);
       }
     });
   } finally {
@@ -88,24 +90,19 @@ async function read<T>(run: (store: IDBObjectStore) => IDBRequest<T>): Promise<T
   }
 }
 
-async function write(run: (store: IDBObjectStore) => void): Promise<void> {
-  const db = await database();
-  try {
-    await new Promise<void>((resolve, reject) => {
-      let transaction: IDBTransaction;
-      try {
-        transaction = db.transaction(OFFLINE_STORE_NAME, 'readwrite');
-        run(transaction.objectStore(OFFLINE_STORE_NAME));
-        transaction.oncomplete = () => resolve();
-        transaction.onerror = () => reject(storageError(transaction.error, 'Offline music could not be saved.'));
-        transaction.onabort = () => reject(storageError(transaction.error, 'Offline music could not be saved.'));
-      } catch (error) {
-        reject(storageError(error, 'Offline music could not be saved.'));
-      }
-    });
-  } finally {
-    db.close();
-  }
+function read<T>(run: (store: IDBObjectStore) => IDBRequest<T>): Promise<T> {
+  return transact<T>('readonly', (store, _, resolve, fail) => {
+    const request = run(store);
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => fail(request.error);
+  });
+}
+
+function write(run: (store: IDBObjectStore) => void): Promise<void> {
+  return transact<void>('readwrite', (store, transaction, resolve) => {
+    run(store);
+    transaction.oncomplete = () => resolve();
+  });
 }
 
 function requireOwner(owner: string): void {
@@ -131,6 +128,11 @@ export async function offlineOwners(): Promise<string[]> {
   return [...new Set(entries.map((entry) => entry.owner).filter((owner) => typeof owner === 'string' && owner.length > 0))].sort();
 }
 
+export async function offlineTrackCount(owner: string): Promise<number> {
+  requireOwner(owner);
+  return read((store) => store.index('owner').count(owner));
+}
+
 export async function offlineTracks(owner: string): Promise<OfflineTrack[]> {
   requireOwner(owner);
   return (await read<OfflineTrack[]>((store) => store.index('owner').getAll(owner))).sort((a, b) => b.savedAt - a.savedAt);
@@ -144,13 +146,13 @@ export const offlineTrack = (owner: string, id: string): Promise<OfflineTrack | 
 export async function removeOfflineTrack(owner: string, id: string): Promise<void> {
   requireOwner(owner);
   await write((store) => { store.delete(`${owner}:${id}`); });
-  if (!(await offlineTracks(owner)).length) clearLastOfflineOwner(owner);
+  if ((await offlineTrackCount(owner)) === 0) clearLastOfflineOwner(owner);
 }
 
 export async function clearOfflineMusic(owner: string): Promise<void> {
   requireOwner(owner);
-  const entries = await offlineTracks(owner);
-  await write((store) => entries.forEach((entry) => store.delete(entry.key)));
+  const keys = await read((store) => store.index('owner').getAllKeys(owner));
+  if (keys.length) await write((store) => keys.forEach((key) => store.delete(key)));
   clearLastOfflineOwner(owner);
 }
 
@@ -380,16 +382,13 @@ export async function saveOfflineTrack(owner: string, track: MusicTrack, signal:
   if (track.artwork_url) artwork = await artworkData(track.artwork_url, signal);
   assertNotAborted(signal);
 
-  try {
-    const estimate = await navigator.storage?.estimate?.();
-    const artworkBytes = artwork ? Math.ceil(artwork.length * 0.75) : 0;
-    const required = audio.byteLength + artworkBytes;
-    if (estimate?.quota !== undefined && Number.isFinite(estimate.quota) && estimate.quota - (estimate.usage ?? 0) < required) {
-      throw new Error('There is not enough offline storage for this track.');
-    }
-  } catch (error) {
-    if (error instanceof Error && error.message === 'There is not enough offline storage for this track.') throw error;
-    // StorageManager.estimate is advisory and may be unavailable; IndexedDB remains the final quota check.
+  // Estimation is advisory. IndexedDB enforces quota if the browser cannot estimate it.
+  let estimate: StorageEstimate | undefined;
+  try { estimate = await navigator.storage?.estimate?.(); } catch { /* unavailable */ }
+  const artworkBytes = artwork ? Math.ceil(artwork.length * 0.75) : 0;
+  const required = audio.byteLength + artworkBytes;
+  if (estimate?.quota !== undefined && Number.isFinite(estimate.quota) && estimate.quota - (estimate.usage ?? 0) < required) {
+    throw new Error('There is not enough offline storage for this track.');
   }
 
   assertNotAborted(signal);
@@ -415,33 +414,30 @@ function shellMessageError(data: unknown): Error {
   return new Error('The offline listening page could not be prepared.');
 }
 
-async function awaitShellAck(worker: ServiceWorker): Promise<void> {
-  const serviceWorkers = navigator.serviceWorker;
-  await new Promise<void>((resolve, reject) => {
+function awaitShellAck(worker: ServiceWorker): Promise<void> {
+  return new Promise<void>((resolve, reject) => {
+    const serviceWorkers = navigator.serviceWorker;
     let settled = false;
     let channel: MessageChannel | null = null;
-    let finish: (error?: Error) => void;
     const timeout = window.setTimeout(() => finish(new Error('The offline listening page did not become ready in time.')), SHELL_ACK_TIMEOUT_MS);
-    const handle = (data: unknown) => {
+    const onMessage = ({ data }: MessageEvent<unknown>) => {
       if (!data || typeof data !== 'object' || !('type' in data)) return;
       if (data.type === OFFLINE_SHELL_READY) finish();
       else if (data.type === OFFLINE_SHELL_ERROR) finish(shellMessageError(data));
     };
-    const onMessage = (event: MessageEvent) => handle(event.data);
-    finish = (error?: Error) => {
+    function finish(error?: Error) {
       if (settled) return;
       settled = true;
       window.clearTimeout(timeout);
       serviceWorkers.removeEventListener('message', onMessage);
       channel?.port1.close();
       if (error) reject(error); else resolve();
-    };
+    }
     serviceWorkers.addEventListener('message', onMessage);
     channel = typeof MessageChannel === 'undefined' ? null : new MessageChannel();
-    if (channel) channel.port1.onmessage = (event) => handle(event.data);
+    if (channel) channel.port1.onmessage = onMessage;
     try {
-      if (channel) worker.postMessage({ type: OFFLINE_SHELL_MESSAGE }, [channel.port2]);
-      else worker.postMessage({ type: OFFLINE_SHELL_MESSAGE });
+      worker.postMessage({ type: OFFLINE_SHELL_MESSAGE }, channel ? [channel.port2] : []);
     } catch (error) {
       finish(storageError(error, 'The offline listening page could not be prepared.'));
     }
@@ -455,5 +451,5 @@ export async function enableOfflineShell(): Promise<void> {
   const ready = await navigator.serviceWorker.ready;
   const worker = ready.active ?? registration.active ?? navigator.serviceWorker.controller;
   if (!worker) throw new Error('The offline listening service is not active yet. Reload this page and try again.');
-  await awaitShellAck(worker);
+  return awaitShellAck(worker);
 }

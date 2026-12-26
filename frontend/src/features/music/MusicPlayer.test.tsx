@@ -282,6 +282,29 @@ describe('MusicPlayer', () => {
     expect(screen.getByText(/Queue conflict/)).toBeTruthy();
   });
 
+  it('reuses recommendation labels across playback ticks and distinguishes duplicate occurrences', async () => {
+    const provenance = vi.fn(() => ({ source: 'contextual_mix', reason: 'same_artist' } as const));
+    const repeated = Array<MusicTrack>(1000).fill(queue[0]);
+    music = { ...music, queue: repeated, sharedEntries: repeated.map((entry, i) => ({
+      kind: 'track', item_id: entry.id, state: 'playable',
+      get provenance() { return i === 0 ? provenance() : undefined; },
+    })) };
+    const view = render(<MusicPlayer {...props} />);
+    await waitFor(() => expect(mocks.lyrics).toHaveBeenCalled());
+    provenance.mockClear();
+    for (let tick = 1; tick <= 120; tick++) {
+      music = { ...music, playback: { ...music.playback, position: 12 + tick / 4 } };
+      view.rerender(<MusicPlayer {...props} />);
+    }
+    expect(provenance).not.toHaveBeenCalled();
+    music = { ...music, queue: repeated.slice(0, 2), sharedEntries: music.sharedEntries.slice(0, 2).reverse() };
+    view.rerender(<MusicPlayer {...props} />);
+    await userEvent.click(screen.getByRole('button', { name: 'Open queue' }));
+    const rows = within(screen.getByRole('dialog')).getAllByRole('listitem');
+    expect(rows[0].textContent).not.toContain('Recommended');
+    expect(rows[1].textContent).toContain('Recommended');
+  });
+
   it('opens playlist management from the queue and explains bounded Sonos transfers', async () => {
     const many = Array.from({ length: 105 }, (_, index) => track(`t-${index}`));
     music = { ...music, queue: many };

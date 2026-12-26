@@ -10,7 +10,7 @@ const mocks = vi.hoisted(() => ({ home: vi.fn(), save: vi.fn(), restore: vi.fn()
 } }));
 vi.mock('../../api', async (original) => ({ ...(await original<typeof import('../../api')>()), getMusicHome: mocks.home, saveMusicHomeLayout: mocks.save }));
 vi.mock('./musicSession', () => ({ restoreMusicSharedSession: mocks.restore, toggleMusic: mocks.toggle, musicSession: () => mocks.session, useMusicSession: () => mocks.session }));
-vi.mock('./musicOffline', () => ({ offlineTracks: mocks.offline }));
+vi.mock('./musicOffline', () => ({ offlineTrackCount: mocks.offline }));
 
 const home = (): MusicHomeData => ({
   layout: { order: ['resume', 'recent', 'playlists', 'downloads', 'mixes'], hidden: [] },
@@ -25,7 +25,20 @@ describe('MusicHome', () => {
     vi.clearAllMocks();
     mocks.home.mockResolvedValue(home());
     mocks.save.mockImplementation(async (layout) => layout);
-    mocks.offline.mockResolvedValue([]);
+    mocks.offline.mockResolvedValue(0);
+  });
+
+  it.each([
+    [0, /Save a track or queue/],
+    [1, /1 track is saved on this device/],
+    [100, /100 tracks are saved on this device/],
+    [null, /Downloads are unavailable in this browser/],
+  ] as const)('shows the member download status for count %s', async (count, message) => {
+    if (count === null) mocks.offline.mockRejectedValue(new Error('Storage unavailable'));
+    else mocks.offline.mockResolvedValue(count);
+    render(<MusicHome onBrowse={vi.fn()} onOpenPlaylists={vi.fn()} onOpenTitle={vi.fn()} owner="member" />);
+    expect(await screen.findByText(message)).toBeTruthy();
+    expect(mocks.offline).toHaveBeenCalledWith('member');
   });
 
   it('shows all five shelves and resumes the matching paused session explicitly', async () => {

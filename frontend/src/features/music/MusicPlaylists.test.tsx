@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -31,7 +31,7 @@ const playlist = (over: Partial<MusicPlaylist> = {}): MusicPlaylist => ({ id: 'p
 
 beforeEach(() => {
   vi.clearAllMocks();
-  mocks.session.owner = 'u1'; mocks.session.queue = []; mocks.session.playback.index = -1;
+  mocks.session.owner = 'u1'; mocks.session.queue = []; mocks.session.playback.index = -1; mocks.session.playback.position = 0;
   mocks.list.mockResolvedValue([]); mocks.tracks.mockResolvedValue([]); mocks.mix.mockResolvedValue([]); mocks.play.mockResolvedValue(undefined);
 });
 
@@ -56,6 +56,49 @@ describe('MusicPlaylists', () => {
     expect(mocks.setOwner).toHaveBeenCalledWith('u1');
     expect(mocks.play).toHaveBeenCalledWith([expect.objectContaining({ id: 'mix-1' })]);
     expect(mocks.setOwner.mock.invocationCallOrder.at(-1)).toBeLessThan(mocks.play.mock.invocationCallOrder.at(-1)!);
+  });
+
+  it('discards a pending mix after switching members and lets the new member play', async () => {
+    let finishOld!: (tracks: MusicTrack[]) => void;
+    const old = new Promise<MusicTrack[]>((resolve) => { finishOld = resolve; });
+    mocks.mix.mockReturnValueOnce(old).mockResolvedValueOnce([track('new')]);
+    const view = render(<MusicPlaylists owner="u1" />);
+    const rotation = () => screen.getByRole('button', { name: 'Play In rotation' });
+    await userEvent.click(rotation());
+    expect(mocks.mix).toHaveBeenCalledTimes(1);
+
+    mocks.session.owner = 'u2';
+    view.rerender(<MusicPlaylists owner="u2" />);
+    await act(async () => { finishOld([track('old')]); await old; });
+    expect(mocks.setOwner).not.toHaveBeenCalled();
+    expect(mocks.play).not.toHaveBeenCalled();
+
+    await userEvent.click(rotation());
+    expect(mocks.setOwner).toHaveBeenCalledWith('u2');
+    expect(mocks.play).toHaveBeenCalledWith([track('new')]);
+  });
+
+  it('skips playlist row reads on position updates but follows queue and track changes', async () => {
+    const title = vi.fn(() => 'Opening song');
+    const tracks = Array.from({ length: 1000 }, (_, i) => track(String(i)));
+    Object.defineProperty(tracks[0], 'title', { get: title });
+    mocks.list.mockResolvedValue([playlist({ can_edit: false, count: tracks.length })]);
+    mocks.tracks.mockResolvedValue(tracks);
+    const view = render(<MusicPlaylists owner="u1" />);
+    await userEvent.click(await screen.findByRole('button', { name: /Morning/ }));
+    await screen.findByText('Opening song');
+    title.mockClear();
+    for (let tick = 1; tick <= 120; tick++) {
+      mocks.session.playback.position = tick / 4;
+      view.rerender(<MusicPlaylists owner="u1" />);
+    }
+    expect(title).not.toHaveBeenCalled();
+    mocks.session.queue = tracks;
+    view.rerender(<MusicPlaylists owner="u1" />);
+    expect(screen.getByLabelText(/Start with current queue .*1000 tracks/)).toBeTruthy();
+    mocks.session.playback.index = 0;
+    view.rerender(<MusicPlaylists owner="u1" />);
+    expect(screen.getByRole('button', { name: 'Play Track radio' })).toBeTruthy();
   });
 
   it('reorders and removes tracks, then saves the exact optimistic revision', async () => {

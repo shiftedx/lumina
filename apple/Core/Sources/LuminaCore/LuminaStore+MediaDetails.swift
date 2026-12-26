@@ -256,8 +256,15 @@ extension LuminaStore {
     }
 
     /// Warms the next visible slice without making scrolling views own fetch tasks per cell.
-    public func prefetchArtwork(after itemID: String?, in items: [MediaItem], maxWidth: Int = 400, count: Int = 16, movingForward: Bool = true) async {
-        guard !Task.isCancelled, let itemID, let index = items.firstIndex(where: { $0.id == itemID }) else { return }
+    public func prefetchArtwork(after itemID: String?, in items: [MediaItem], indexHint: Int? = nil, maxWidth: Int = 400, count: Int = 16, movingForward: Bool = true) async {
+        guard !Task.isCancelled, let itemID else { return }
+        let index: Int
+        if let indexHint, items.indices.contains(indexHint), items[indexHint].id == itemID {
+            index = indexHint
+        } else {
+            guard let resolved = items.firstIndex(where: { $0.id == itemID }) else { return }
+            index = resolved
+        }
         let count = min(72, max(0, count))
         let candidates = movingForward
             ? Array(items.dropFirst(index + 1).prefix(count))

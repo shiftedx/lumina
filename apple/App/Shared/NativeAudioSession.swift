@@ -859,7 +859,7 @@ final class NativeAudioSession {
                         conflict = saved
                         message = "The shared queue changed while playing. Choose which queue to keep."
                     } else { await install(saved, store: store, restoreTaskID: restoreTaskID) }
-                } else { snapshot.entries = saved.entries; snapshot.entryIndex = saved.entryIndex }
+                } else { adoptSavedEntries(saved) }
             }
             persist()
         } catch MusicAPIError.conflict(let server) {
@@ -1046,6 +1046,18 @@ final class NativeAudioSession {
         playback?.configureAudioQueue(tracks.map(\.mediaItem), index: playback?.queueIndex ?? 0, repeatMode: snapshot.repeatMode)
         transport?.replaceUpcoming(tracks)
         changed()
+    }
+    private func adoptSavedEntries(_ saved: MusicListeningSnapshot) {
+        // Pruning a pending request can unblock Repeat All without changing any track IDs.
+        func blocksNext() -> Bool {
+            guard snapshot.unavailablePolicy == "wait", let from = transport?.state.index else { return false }
+            let to = MusicPlaybackPolicy.nextIndex(current: from, count: tracks.count, repeatMode: snapshot.repeatMode)
+            return pendingBoundary(from: from, to: to) != nil
+        }
+        let wasBlocked = blocksNext()
+        snapshot.entries = saved.entries
+        snapshot.entryIndex = saved.entryIndex
+        if wasBlocked != blocksNext() { transport?.replaceUpcoming(tracks) }
     }
     private func logicalIndex(for flat: Int) -> Int? {
         var cursor = 0

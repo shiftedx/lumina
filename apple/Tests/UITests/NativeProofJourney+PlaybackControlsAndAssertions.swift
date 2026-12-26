@@ -435,6 +435,9 @@ extension NativeProofJourney {
         let close = element("closePlayerButton").frame
         let mute = element("videoMuteButton").frame
         let settings = element("videoSettingsButton").frame
+        for target in [close, settings] {
+            XCTAssertGreaterThanOrEqual(min(target.width, target.height), 44, "The whole utility button must accept taps.")
+        }
         if viewport.width < 600, viewport.height > viewport.width {
             let timeline = element("videoTimeline").frame
             XCTAssertLessThanOrEqual(timeline.minX - viewport.minX, 24,

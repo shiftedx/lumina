@@ -217,7 +217,7 @@ export function GalleryTitlePage({ id, season, user, backLabel, onBack, onEdit, 
   useEffect(() => { if (data || failed) headingRef.current?.focus({ preventScroll: true }); }, [data?.id, failed]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
     // Hero preload: the clicked summary already names the backdrop rendition.
-    const src = resolveArtworkUrl(renditionUrl(summaryFor(id)?.backdrop, backdropWidthFor(window.innerWidth)));
+    const src = resolveArtworkUrl(renditionUrl(summaryFor(id)?.backdrop, backdropWidthFor(window.innerWidth, window.devicePixelRatio)));
     if (src) prefetchImage(src, 1);
   }, [id]);
   // With no backdrop, the colour field is the finished hero.

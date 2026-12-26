@@ -1062,10 +1062,10 @@ extension NativeProofJourney {
         try revealInLibraryViewport([choice])
         try activate(choice)
         #endif
-        guard waitUntil(timeout: 5, condition: { self.featuredTitleElement.label == fixture.directItemTitle }) else {
+        guard waitUntil(timeout: 5, condition: { self.selectedFeaturedTitle == fixture.directItemTitle }) else {
             throw ProofFailure.ui("The selected Home feature did not update before opening Details.")
         }
-        let details = element("featuredTitleButton")
+        let details = featuredDetailsControl
         #if os(iOS)
         try revealInLibraryViewport([details])
         #endif
@@ -1095,7 +1095,7 @@ extension NativeProofJourney {
             throw ProofFailure.ui("Removing the detail item did not update the native watchlist action.")
         }
         try returnToLibrary()
-        XCTAssertEqual(featuredTitleElement.label, fixture.directItemTitle,
+        XCTAssertEqual(selectedFeaturedTitle, fixture.directItemTitle,
                        "Changing the watchlist must preserve the selected Home feature.")
         completed = true
     }

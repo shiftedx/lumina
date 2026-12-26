@@ -1,5 +1,5 @@
 import { ArrowLeft, Bookmark, BookOpen, Check, ChevronLeft, ChevronRight, List, Maximize, Minus, Plus, Settings2, X } from '../../luminaIcons';
-import { createElement, type CSSProperties, type ReactNode, useCallback, useEffect, useRef, useState } from 'react';
+import { createElement, memo, type CSSProperties, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import { getSessionUserId } from '../../api';
 import { BrandMark, Button, ErrorState, IconButton, Select, Skeleton } from '../../ui';
@@ -29,7 +29,7 @@ function savedAppearance(userId: string): Appearance {
 }
 
 /** Only structured prose and local archive images can become elements. Archive HTML never reaches the DOM. */
-export function BookProse({ nodes, bookId, onLink, depth = 0 }: { nodes: BookNode[]; bookId: string; onLink: (chapter: number | undefined, anchor: string | undefined) => void; depth?: number }) {
+export const BookProse = memo(function BookProse({ nodes, bookId, onLink, depth = 0 }: { nodes: BookNode[]; bookId: string; onLink: (chapter: number | undefined, anchor: string | undefined) => void; depth?: number }) {
   if (depth > 40 || !Array.isArray(nodes)) return null;
   return <>{nodes.map((node, index): ReactNode => {
     if (!node || typeof node !== 'object') return null;
@@ -41,7 +41,7 @@ export function BookProse({ nodes, bookId, onLink, depth = 0 }: { nodes: BookNod
       : <span key={index}>{content}</span>;
     return ALLOWED_TAGS.has(node.tag) ? createElement(node.tag, { key: index, id }, node.tag === 'br' || node.tag === 'hr' ? undefined : content) : <span key={index}>{content}</span>;
   })}</>;
-}
+});
 
 function hasChapterContent(nodes: BookNode[], depth = 0): boolean {
   return depth <= 40 && Array.isArray(nodes) && nodes.some((node) => node && typeof node === 'object' && (
@@ -255,8 +255,9 @@ export function BookReader({ bookId, userId, onBack, onBookChange, onFileChange,
 
   turnPageRef.current = turnPage;
 
-  function go(next: number, anchor?: string, offset = 0, focusPage = true) {
-    if (!manifest || next < 0 || next >= count || busy || getSessionUserId() !== userId) return;
+  const hasManifest = manifest !== null;
+  const go = useCallback((next: number = unit, anchor?: string, offset = 0, focusPage = true) => {
+    if (!hasManifest || next < 0 || next >= count || busy || getSessionUserId() !== userId) return;
     restore.current = anchor ?? offset;
     checkpoint.current = { unit_index: next, offset };
     checkpointDirty.current = true; checkpointRevision.current += 1;
@@ -271,7 +272,8 @@ export function BookReader({ bookId, userId, onBack, onBookChange, onFileChange,
       if (window.innerWidth < 1000) setContentsOpen(false);
       reading.current?.focus({ preventScroll: true });
     }
-  }
+  }, [busy, count, hasManifest, schedulePersist, unit, userId]);
+  const emptyOpening = useMemo(() => unit === 0 && nodes !== null && !hasChapterContent(nodes), [nodes, unit]);
   const spread = book?.format !== 'epub' && appearance.layout === 'spread';
   const spreadStart = spread && unit > 0 && unit % 2 === 0 ? unit - 1 : unit;
   const displayedPages = spread && spreadStart > 0 && spreadStart + 1 < count ? [spreadStart, spreadStart + 1] : [spreadStart];
@@ -309,7 +311,7 @@ export function BookReader({ bookId, userId, onBack, onBookChange, onFileChange,
         {book.format === 'epub' ? <ol>{manifest.chapters.map((chapter, index) => <li key={index}><button aria-current={unit === index ? 'location' : undefined} onClick={() => { void go(index); }} type="button"><span>{index + 1}</span>{chapter.label}</button></li>)}</ol> : <>{illustratedChapters.length ? <ol>{illustratedChapters.map((chapter, index) => { const end = illustratedChapters[index + 1]?.start_page ?? count; return <li key={`${chapter.start_page}:${chapter.label}`}><button aria-current={unit >= chapter.start_page && unit < end ? 'location' : undefined} onClick={() => { void go(chapter.start_page); }} type="button"><span>{chapter.start_page + 1}</span>{chapter.label}</button></li>; })}</ol> : null}<div className="books-reader-page-jump"><label htmlFor="book-page-input">Go to page</label><input id="book-page-input" max={count} min={1} onChange={(event) => setPageDraft(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter') { event.preventDefault(); const value = Number(pageDraft); if (Number.isInteger(value)) void go(value - 1); } }} type="number" value={pageDraft} /><Button disabled={!Number.isInteger(Number(pageDraft)) || Number(pageDraft) < 1 || Number(pageDraft) > count || busy} onClick={() => { void go(Number(pageDraft) - 1); }} variant="quiet">Go to page</Button><p>{count} pages · {manifest.reading_direction === 'rtl' ? 'Right to left' : 'Left to right'}</p></div></>}
       </aside> : null}
       <div aria-label={book.format === 'epub' ? 'Book chapter' : book.kind === 'manga' ? 'Manga pages' : 'Book pages'} className={`books-reader-page is-${appearance.fit}`} onScroll={recordScroll} ref={reading} tabIndex={0}>
-        {book.format === 'epub' ? chapterError ? <ErrorState body={chapterError} onRetry={() => setChapterRetry((value) => value + 1)} title="This chapter could not be loaded" /> : !nodes ? <Skeleton count={6} label="Loading chapter…" shape="row" /> : <article className={`books-prose${appearance.layout === 'spread' ? ' is-spread' : ''}`} id="book-prose"><p className="books-chapter-label">Chapter {unit + 1} of {count}</p>{unit === 0 && !hasChapterContent(nodes) && bookCoverUrl(book.cover_url) ? <img alt={`Cover of ${book.title}`} className="books-prose-cover" src={bookCoverUrl(book.cover_url)!} /> : null}<BookProse bookId={bookId} nodes={nodes} onLink={(chapter, anchor) => { void go(chapter ?? unit, anchor); }} /></article>
+        {book.format === 'epub' ? chapterError ? <ErrorState body={chapterError} onRetry={() => setChapterRetry((value) => value + 1)} title="This chapter could not be loaded" /> : !nodes ? <Skeleton count={6} label="Loading chapter…" shape="row" /> : <article className={`books-prose${appearance.layout === 'spread' ? ' is-spread' : ''}`} id="book-prose"><p className="books-chapter-label">Chapter {unit + 1} of {count}</p>{emptyOpening && bookCoverUrl(book.cover_url) ? <img alt={`Cover of ${book.title}`} className="books-prose-cover" src={bookCoverUrl(book.cover_url)!} /> : null}<BookProse bookId={bookId} nodes={nodes} onLink={go} /></article>
           : imageError ? <ErrorState body="The page image could not be loaded." onRetry={() => { setImageError(false); setChapterRetry((value) => value + 1); }} title="Page unavailable" /> : <BookPages bookId={bookId} count={count} direction={manifest.reading_direction} key={`${scope}:${chapterRetry}`} onError={() => setImageError(true)} pages={displayedPages} userId={userId} />}
       </div>
       {appearanceOpen ? <aside aria-label="Reading appearance" className="books-reader-aside books-reader-appearance" id="book-appearance">

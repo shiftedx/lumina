@@ -79,39 +79,59 @@ export function followOutcome(channel: SourceAutomation): SubscriptionChannelOut
 export function useSubscriptionAcquisitionFeed(options: SubscriptionAcquisitionFeedOptions) {
   const outcomes = useMemo(() => options.channels.map(followOutcome), [options.channels]);
   // Follow id -> last check time when a refresh was requested; settled once each moved on.
-  const [pending, setPending] = useState<Map<string, string | null> | null>(null);
+  const [pending, setPending] = useState<{ owner: string; checks: Map<string, string | null> } | null>(null);
+  const refresh = useRef<{
+    owner: string;
+    generation: number;
+    token: number;
+    request: Promise<SourceAutomation[]> | null;
+  } | null>(null);
   const callbacks = useRef(options);
   callbacks.current = options;
 
   useEffect(() => {
-    if (!options.refreshGeneration || !options.enabled || !options.sessionIdentity) return undefined;
+    const { sessionIdentity: owner, refreshGeneration: generation } = options;
+    if (!owner || !generation) {
+      refresh.current = null;
+      return undefined;
+    }
+    if (!options.enabled) return undefined;
+    // Reattach after StrictMode cleanup or navigation without repeating the POST.
+    let current = refresh.current;
+    if (current?.owner !== owner || current.generation !== generation || !callbacks.current.isSessionTokenCurrent(current.token)) {
+      current = { owner, generation, token: callbacks.current.captureSessionToken(), request: refreshFollows() };
+      refresh.current = current;
+    }
+    if (!current.request) return undefined;
     let cancelled = false;
-    const token = callbacks.current.captureSessionToken();
-    refreshFollows().then((follows) => {
+    const { token } = current;
+    current.request.then((follows) => {
       if (cancelled || !callbacks.current.isSessionTokenCurrent(token)) return;
-      setPending(new Map(follows.map((follow) => [follow.id, follow.last_checked_at || null])));
+      current.request = null;
+      setPending({ owner, checks: new Map(follows.map((follow) => [follow.id, follow.last_checked_at || null])) });
     }).catch((failure) => {
       if (cancelled || !callbacks.current.isSessionTokenCurrent(token)) return;
+      current.request = null;
       if (failure instanceof ApiRequestError && failure.status === 401) callbacks.current.onSessionExpired();
       else callbacks.current.onFailure(failure);
     });
     return () => { cancelled = true; };
   }, [options.enabled, options.refreshGeneration, options.sessionIdentity]);
 
-  const refreshing = pending !== null && options.channels.some(
-    (channel) => pending.has(channel.id) && (channel.last_checked_at || null) === pending.get(channel.id),
+  const refreshing = pending?.owner === options.sessionIdentity && options.channels.some(
+    (channel) => pending.checks.has(channel.id) && (channel.last_checked_at || null) === pending.checks.get(channel.id),
   );
 
   useEffect(() => {
     if (pending === null) return undefined;
     if (!refreshing) {
       setPending(null);
-      callbacks.current.onSettled(outcomes);
+      if (pending.owner === options.sessionIdentity) callbacks.current.onSettled(outcomes);
       return undefined;
     }
     const timeout = window.setTimeout(() => setPending(null), REFRESH_SETTLE_TIMEOUT_MS);
     return () => window.clearTimeout(timeout);
-  }, [outcomes, pending, refreshing]);
+  }, [outcomes, pending, refreshing, options.sessionIdentity]);
 
   return {
     outcomes,

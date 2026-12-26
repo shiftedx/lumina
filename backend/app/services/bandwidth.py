@@ -94,11 +94,6 @@ class BandwidthLimiter:
             raise ValueError("byte_count must not exceed burst_bytes")
 
         while True:
-            if current_rates is not None:
-                rates = await current_rates()
-                if rates is None:
-                    return
-                household_bps, member_bps = rates
             async with self._lock:
                 now = self._clock()
                 buckets = [self._bucket("household", household_bps, now)]
@@ -119,3 +114,8 @@ class BandwidthLimiter:
                 ]
                 delay = max(waits)
             await self._sleep(min(delay, 0.25) if current_rates is not None else delay)
+            if current_rates is not None:
+                rates = await current_rates()
+                if rates is None:
+                    return
+                household_bps, member_bps = rates

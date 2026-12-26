@@ -23,7 +23,9 @@ AUDIO_ARTIST = "The Synthetic Lantern Ensemble"
 AUDIO_ALBUM = "Signals from a Quiet Observatory"
 AUDIO_TRACK = "First Light in the Listening Room"
 AUDIO_SECOND_TRACK = "A Signal Answered at Dawn"
-AUDIO_TRACK_DURATION_SECONDS = 90
+# The background-and-browse journey can spend over 90 seconds away from
+# the player before it verifies Pause. Keep natural-end fixtures unchanged.
+AUDIO_TRACK_DURATION_SECONDS = 240 if os.environ.get("LUMINA_NATIVE_LONG_AUDIO") == "1" else 90
 SHARED_MUSIC_PLAYLIST = "Observatory household listening"
 SYNTHETIC_LYRIC = "A lantern answers through the quiet night"
 MUSIC_HOME_FIXTURE_ENV = "LUMINA_MUSIC_HOME_FIXTURE"

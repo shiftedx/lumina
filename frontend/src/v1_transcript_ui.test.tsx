@@ -1,3 +1,4 @@
+import { Profiler } from 'react';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, expect, it, vi } from 'vitest';
@@ -64,4 +65,49 @@ it('test_transcript_keyboard_language', async () => {
   await waitFor(() => expect(screen.getByText('Morgen auf dem Grat')).toBeTruthy());
   expect(screen.queryByText('Morning on the ridge')).toBeNull();
   expect(listTranscriptCues).toHaveBeenLastCalledWith('de', null);
+});
+
+it('skips row work during same-cue playback while keeping search, focus and seeking live', async () => {
+  const reads = vi.fn();
+  const items = Array.from({ length: 1000 }, (_, index) => ({
+    ...cue(index, ''),
+    get text() {
+      reads();
+      return index === 900 ? 'Across the bridge' : `Line ${index}`;
+    },
+  }));
+  vi.mocked(listTranscriptCues).mockResolvedValueOnce({ items, next_cursor: null });
+  vi.mocked(searchTranscript).mockResolvedValueOnce([items[900]]);
+  const commits = vi.fn();
+  const panel = (time: number, seek = vi.fn()) => (
+    <Profiler id="transcript" onRender={commits}>
+      <TranscriptPanel currentTime={time} onSeek={seek} transcripts={[transcript('en', 'en')]} />
+    </Profiler>
+  );
+  const { rerender } = render(panel(3601));
+  const row = (await screen.findByText('Across the bridge')).closest('button')!;
+  const list = row.closest('ol')!;
+  expect(row.getAttribute('aria-current')).toBe('true');
+  fireEvent.scroll(list);
+  scrollTo.mockClear();
+  rerender(panel(3605));
+  expect(list.querySelector('[aria-current]')?.textContent).toContain('Line 901');
+  rerender(panel(3601));
+  expect(row.getAttribute('aria-current')).toBe('true');
+  expect(scrollTo).not.toHaveBeenCalled();
+
+  fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'BRIDGE' } });
+  fireEvent.submit(screen.getByRole('search'));
+  await waitFor(() => expect(row.querySelector('mark')?.textContent).toBe('bridge'));
+  row.focus();
+  expect(reads).toHaveBeenCalled();
+  reads.mockClear();
+  commits.mockClear();
+  const latest = vi.fn();
+  for (let tick = 1; tick <= 20; tick++) rerender(panel(3601 + tick / 10, tick === 20 ? latest : vi.fn()));
+  expect(commits).toHaveBeenCalledTimes(20);
+  expect(reads).not.toHaveBeenCalled();
+  expect(document.activeElement).toBe(row);
+  fireEvent.click(row);
+  expect(latest).toHaveBeenCalledWith(3600.5);
 });

@@ -141,9 +141,7 @@ struct LibraryFeaturedView: View {
             }
         }
         .onScrollVisibilityChange(threshold: 0.2) { heroIsVisible = $0 }
-        .nativePlayback(request: $request, store: store) {
-            Task { await store.refresh() }
-        }
+        .nativePlayback(request: $request, store: store) {}
         .navigationDestination(item: $detailItem) { item in
             TitleDetailView(item: item, store: store)
                 .toolbarVisibility(.visible, for: .navigationBar)
@@ -722,10 +720,11 @@ struct TitleDetailView: View {
         }
         .task(id: item.id + "-\(store.metadata.revision)") { await refreshItem() }
         .nativePlayback(request: $playbackRequest, store: store) {
-            Task {
-                await store.refresh()
-                await refreshItem()
-            }
+            // Shows the last progress report, also when the final position never reaches the server.
+            Task { await refreshItem() }
+        }
+        .onChange(of: store.lastPlayback) { _, playback in
+            if playback?.itemID == item.id { Task { await refreshItem() } }
         }
     }
 

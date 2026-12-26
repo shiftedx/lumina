@@ -308,10 +308,26 @@ extension LuminaStore {
         if let owner = request.playbackOwnerID, owner != playbackOwnerID { throw LuminaError.notSignedIn }
     }
 
+    public struct SupersededPlaybackStop: Error {}
+
+    private struct PlaybackTitle: Hashable {
+        let owner: UUID
+        let item: String
+    }
+
+    // Player queues are independent. Keep a retry token only while a positioned stop is in flight.
+    private static var retryableStops: [PlaybackTitle: UUID] = [:]
+
     /// Without a position the server ends the session and keeps the saved place.
     public func reportPlayback(ownerID: UUID, event: PlaybackEvent, request: PlaybackRequest, positionSeconds: Double?, isPaused: Bool) async throws {
         guard ownerID == playbackOwnerID else { throw LuminaError.notSignedIn }
         try validatePlaybackOwner(of: request)
+        let title = PlaybackTitle(owner: ownerID, item: request.item.id)
+        let token = event == .stop && positionSeconds != nil ? UUID() : nil
+        if positionSeconds != nil { Self.retryableStops[title] = token }
+        defer {
+            if let token, Self.retryableStops[title] == token { Self.retryableStops[title] = nil }
+        }
         if offline.localURL(for: request.item.id) != nil {
             if let positionSeconds { offline.recordPlaybackPosition(id: request.item.id, seconds: positionSeconds) }
             // Keep the on-device resume durable first, but still reconcile it
@@ -320,8 +336,13 @@ extension LuminaStore {
         }
         // A streamed title has no on-device copy of its position, so try even while offline.
         guard let active = session else { throw LuminaError.notSignedIn }
-        try await client.report(origin: active.serverURL, token: active.accessToken, deviceID: active.deviceID,
-                                event: event, request: request, positionSeconds: positionSeconds, isPaused: isPaused)
+        do {
+            try await client.report(origin: active.serverURL, token: active.accessToken, deviceID: active.deviceID,
+                                    event: event, request: request, positionSeconds: positionSeconds, isPaused: isPaused)
+        } catch {
+            if let token, Self.retryableStops[title] != token { throw SupersededPlaybackStop() }
+            throw error
+        }
         guard ownerID == playbackOwnerID else { throw LuminaError.notSignedIn }
     }
 }

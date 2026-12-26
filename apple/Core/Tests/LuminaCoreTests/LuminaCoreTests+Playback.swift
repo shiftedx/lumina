@@ -298,6 +298,44 @@ extension LuminaCoreTests {
         XCTAssertEqual(paths.count(for: "/Users/Me"), 1, "A failed report must not start a connection check.")
     }
 
+    func testTimedOutStopIsSupersededAfterAnotherPlayerSavesTheSameTitle() async throws {
+        let item = try JSONDecoder().decode(MediaItem.self, from: json(movie()))
+        let session = syntheticKeychainSession()
+        let store = LuminaStore(client: LuminaClient(configuration: homeConfiguration()),
+                                credentials: TestCredentials(session: session),
+                                connectivity: LuminaConnectivity(status: .offline, monitoringEnabled: false))
+        await store.restore()
+        let owner = store.playbackOwnerID
+        let started = expectation(description: "First stop reached transport")
+        let release = DispatchSemaphore(value: 0)
+        let paths = PathCounter()
+        HomeDelayedURLProtocol.handler = { request in
+            if request.url?.path == "/Sessions/Playing/Stopped", paths.next("stop") == 1 {
+                started.fulfill()
+                if release.wait(timeout: .now() + 4) == .timedOut { XCTFail("Second stop stalled") }
+                throw URLError(.timedOut)
+            }
+            return coreResponse(request, status: 204)
+        }
+        func player(_ id: String) -> PlaybackRequest {
+            PlaybackRequest(id: id, item: item, url: session.serverURL, startPositionSeconds: 0,
+                            mediaSourceID: item.id, isTranscoding: false, methodLabel: "Direct")
+        }
+        let first = Task {
+            try await store.reportPlayback(ownerID: owner, event: .stop, request: player("first"),
+                                           positionSeconds: 90, isPaused: true)
+        }
+        await fulfillment(of: [started], timeout: 2)
+        try await store.reportPlayback(ownerID: owner, event: .stop, request: player("second"),
+                                       positionSeconds: 12, isPaused: true)
+        release.signal()
+        do {
+            try await first.value
+            XCTFail("The first stop timed out")
+        } catch is LuminaStore.SupersededPlaybackStop {}
+        XCTAssertEqual(paths.count(for: "stop"), 2)
+    }
+
     func testPendingStopCannotRefreshOrRetryAfterAccountSwitch() async throws {
         let item = try JSONDecoder().decode(MediaItem.self, from: json(movie()))
         let first = syntheticKeychainSession()

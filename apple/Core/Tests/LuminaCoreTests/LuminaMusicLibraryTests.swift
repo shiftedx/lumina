@@ -154,6 +154,9 @@ final class LuminaMusicLibraryTests: XCTestCase {
         refresh.cancel()
         await refresh.value
         XCTAssertEqual(library.homeState.content?.playlists.count, 1, "A cancelled refresh must keep the loaded shelves")
+        MusicURLProtocol.handler = { $0.respond([:], status: 503) }
+        await library.refreshHomeCapability()
+        XCTAssertEqual(library.homeState.content?.playlists.count, 1, "A failed capability check must keep the loaded shelves")
     }
 
     func testCollectionFileQualityUsesOneNativeReadAndSeparatesMixedAndUnknownFacts() async throws {

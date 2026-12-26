@@ -118,7 +118,7 @@ import Observation
         } catch {
             // A transport or authentication failure does not establish server support.
             guard owner == generation, !Task.isCancelled else { return }
-            if homeCapability == .available { homeState = .failed(error.localizedDescription) }
+            if homeCapability == .available, homeState.content == nil { homeState = .failed(error.localizedDescription) }
         }
     }
 

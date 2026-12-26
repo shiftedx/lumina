@@ -104,6 +104,7 @@ from proof_server_metrics import (
     install_audio_restore_failure,
     install_initial_video_format_failure,
     install_metadata_refresh_metrics,
+    install_music_navigation_fixture,
     install_navigation_fixture_controls,
     install_performance_request_log,
     install_playback_info_delay,
@@ -861,6 +862,7 @@ def main() -> None:
             install_streaming_fixture(app, provisioned)
         if any(name in str(FIXTURE_PATH) for name in ("NativeServerNavigationTests", "NativeTVHomeNavigationPreservesSelectionTests")):
             install_navigation_fixture_controls(app)
+        install_music_navigation_fixture(app, provisioned)
         install_playback_info_delay(app, playback_info_delay)
         if os.environ.get("LUMINA_NATIVE_AUDIO_FORMAT_FAILURE") == "1":
             install_audio_format_failure(app)

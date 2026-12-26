@@ -438,6 +438,65 @@ class _RequestsCatalogMetrics:
             return dict(self._counts)
 
 
+def install_music_navigation_fixture(app: Any, provisioned: dict[str, Any]) -> None:
+    from starlette.responses import JSONResponse
+
+    first_pages = 0
+    paging = False
+    hold = False
+    pending = asyncio.Event()
+    release = asyncio.Event()
+
+    @app.middleware("http")
+    async def music_navigation(request, call_next):  # noqa: ANN001, ANN202
+        nonlocal first_pages, paging, hold
+        path = request.url.path
+        if request.method == "POST" and path.startswith("/proof/navigation/music-"):
+            if path.endswith(("/music-pages", "/music-reset")):
+                first_pages = 0
+                paging = path.endswith("/music-pages")
+                hold = False
+                pending.clear()
+                if paging:
+                    release.clear()
+                else:
+                    release.set()
+            elif path.endswith("/music-hold"):
+                paging = False
+                if first_pages != 1:
+                    return JSONResponse({"firstPages": first_pages}, status_code=409)
+                hold = True
+            elif path.endswith("/music-fail"):
+                try:
+                    await asyncio.wait_for(pending.wait(), timeout=5)
+                except TimeoutError:
+                    return JSONResponse({"detail": "No pending Music Home refresh"}, status_code=409)
+                hold = False
+                release.set()
+            return JSONResponse({"ok": True})
+        if hold and path == "/Lumina/Music/home" and request.method == "GET":
+            pending.set()
+            try:
+                await asyncio.wait_for(release.wait(), timeout=25)
+            except TimeoutError:
+                hold = False
+                pending.clear()
+                return await call_next(request)
+            return JSONResponse({"detail": "Music Home unavailable"}, status_code=503)
+        if not paging or path != "/Items":
+            return await call_next(request)
+        query = request.query_params
+        if query.get("IncludeItemTypes") == "MusicAlbum" and query.get("StartIndex") in {"0", "6"}:
+            start = int(query["StartIndex"])
+            # Six cards trigger the grid's automatic next page. Only page two opens the real album.
+            if start == 0:
+                first_pages += 1
+            albums = [{"Id": f"proof-album-{i}", "Name": f"Album {i}", "Type": "MusicAlbum"} for i in range(6)]
+            albums.append({"Id": provisioned["audioAlbumID"], "Name": provisioned["audioAlbumTitle"], "Type": "MusicAlbum"})
+            return JSONResponse({"Items": albums[start:start + 6], "StartIndex": start, "TotalRecordCount": len(albums)})
+        return await call_next(request)
+
+
 def install_navigation_fixture_controls(app: Any) -> None:
     """Change only disposable server settings and synthetic music availability."""
     from app.db import session_scope

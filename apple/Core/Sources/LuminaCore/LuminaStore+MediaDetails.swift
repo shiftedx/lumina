@@ -132,11 +132,16 @@ extension LuminaStore {
         guard let active = session else { throw LuminaError.notSignedIn }
         do {
             if played != nil || favorite != nil {
+                // A lost response can still mean the server applied the mark.
+                defer {
+                    if isCurrent(active) {
+                        metadataCache?.clear()
+                        forgetOtherWalls()
+                    }
+                }
                 try await client.updateItemState(origin: active.serverURL, token: active.accessToken, deviceID: active.deviceID, userID: active.userID, id: item.id, played: played, favorite: favorite)
             }
             guard isCurrent(active) else { throw LuminaError.notSignedIn }
-            metadataCache?.clear()
-            forgetOtherWalls()
             return try await loadItem(item)
         } catch {
             if isCurrent(active), let failure = error as? LuminaError, failure == .http(401) || failure == .http(403) { clearSession() }

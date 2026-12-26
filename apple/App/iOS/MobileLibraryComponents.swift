@@ -99,6 +99,7 @@ struct LibraryFeaturedView: View {
     var wideMinimumHeight: CGFloat? = 540
     var topContentClearance: CGFloat = 0
     var bottomContentClearance: CGFloat = 0
+    let onPlaybackDismissed: () -> Void
     var onWatchlistChanged: @MainActor () async -> Void = {}
 
     @State private var request: PlaybackRequest?
@@ -141,7 +142,7 @@ struct LibraryFeaturedView: View {
             }
         }
         .onScrollVisibilityChange(threshold: 0.2) { heroIsVisible = $0 }
-        .nativePlayback(request: $request, store: store) {}
+        .nativePlayback(request: $request, store: store, onDismiss: onPlaybackDismissed)
         .navigationDestination(item: $detailItem) { item in
             TitleDetailView(item: item, store: store)
                 .toolbarVisibility(.visible, for: .navigationBar)

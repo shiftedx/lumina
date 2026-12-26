@@ -13,11 +13,14 @@ struct TVPageFocus: ViewModifier {
     }
 }
 
+@MainActor private var tvWindow: UIWindow? {
+    UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first?.keyWindow
+}
+
 /// Lets tvOS choose the focus again. On a page with a header it would choose the header.
 /// A page with nothing to choose closes instead.
 @MainActor func tvResetFocus() {
-    let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
-    guard let window = scenes.first?.keyWindow, let system = UIFocusSystem.focusSystem(for: window) else { return }
+    guard let window = tvWindow, let system = UIFocusSystem.focusSystem(for: window) else { return }
     let previous = system.focusedItem
     system.requestFocusUpdate(to: window)
     system.updateFocusIfNeeded()
@@ -26,15 +29,60 @@ struct TVPageFocus: ViewModifier {
 
 extension Notification.Name {
     static let tvNothingToFocus = Notification.Name("tvNothingToFocus")
+    static let tvUnfocusedBack = Notification.Name("tvUnfocusedBack")
 }
 
 /// Every loading page shows a `ProgressView`, so its style is the one place that can close them all.
 private struct TVLoadingStyle: ProgressViewStyle {
     @Environment(\.dismiss) private var dismiss
 
-    func makeBody(configuration: Configuration) -> some View {
-        ProgressView(configuration)
-            .onReceive(NotificationCenter.default.publisher(for: .tvNothingToFocus)) { _ in dismiss() }
+    @ViewBuilder func makeBody(configuration: Configuration) -> some View {
+        if configuration.fractionCompleted == nil {
+            ProgressView(configuration)
+                .onReceive(NotificationCenter.default.publisher(for: .tvNothingToFocus)) { _ in dismiss() }
+        } else {
+            ProgressView(configuration)
+        }
+    }
+}
+
+/// Back goes to the focused view. With nothing focused, for example while a menu closes, it would leave the app.
+/// This takes only that press and closes the front page with it.
+private final class TVUnfocusedBack: UITapGestureRecognizer {
+    init() {
+        super.init(target: nil, action: nil)
+        allowedPressTypes = [UIPress.PressType.menu.rawValue as NSNumber]
+        addTarget(self, action: #selector(goBack))
+    }
+
+    override func shouldReceive(_ event: UIEvent) -> Bool {
+        (event as? UIPressesEvent)?.allPresses.contains { $0.type == .menu && $0.responder is UIWindow } == true
+    }
+
+    @objc private func goBack() {
+        guard var page = (view as? UIWindow)?.rootViewController else { return }
+        while let next = page.presentedViewController, !next.isBeingDismissed { page = next }
+        if let stack = page.tvNavigationStack, stack.viewControllers.count > 1 {
+            stack.popViewController(animated: true)
+        } else if page.presentingViewController != nil {
+            page.dismiss(animated: true)
+        } else {
+            NotificationCenter.default.post(name: .tvUnfocusedBack, object: nil)
+        }
+    }
+}
+
+private extension UIViewController {
+    var tvNavigationStack: UINavigationController? {
+        self as? UINavigationController ?? children.lazy.compactMap(\.tvNavigationStack).first
+    }
+}
+
+extension View {
+    /// `onExitCommand` for a first page, which also gets a Back that came while nothing had the focus.
+    func tvRootBack(perform action: (() -> Void)?) -> some View {
+        onExitCommand(perform: action)
+            .onReceive(NotificationCenter.default.publisher(for: .tvUnfocusedBack)) { _ in action?() }
     }
 }
 
@@ -46,11 +94,17 @@ public struct TVRootView: View {
     @State private var presentedPlaybackRequest: PlaybackRequest?
     @State private var audioPlayerPresented = false
     @State private var libraryGeneration = 0
+    /// The category last used. The setting only decides the first one after launch.
+    @State private var lastLibraryCategory: TVLibraryCategory?
+    @State private var videoBrowse: [TVLibraryCategory: TVVideoBrowseState] = [:]
+    @State private var streamingBrowse = TVStreamingBrowseState()
+    @State private var audioBrowse = TVAudioBrowseState()
     @State private var isStandby = false
     @AppStorage("lumina.tv.lastSuccessfulServerOrigin") private var lastSuccessfulServerOrigin = ""
     @State private var audioSession = NativeAudioSession()
     @Environment(\.scenePhase) private var scenePhase
     @State private var pageFocusRequest = 0
+    @State private var unfocusedBack = TVUnfocusedBack()
 
     public init(store: LuminaStore) {
         self.store = store
@@ -63,7 +117,9 @@ public struct TVRootView: View {
                     TVConnectionView(store: store)
                 } else {
                     TVLibraryView(store: store, isAtNavigationRoot: path.isEmpty,
-                                  isCovered: playbackRequest != nil || audioPlayerPresented, pageFocusRequest: pageFocusRequest) { item in
+                                  isCovered: playbackRequest != nil || audioPlayerPresented, pageFocusRequest: pageFocusRequest,
+                                  lastLibraryCategory: $lastLibraryCategory, videoBrowse: $videoBrowse,
+                                  audioBrowse: $audioBrowse, streamingBrowse: streamingBrowse) { item in
                         path.append(item)
                     } onPlayback: { request in
                         playbackRequest = request
@@ -102,6 +158,7 @@ public struct TVRootView: View {
             }
         }
         .progressViewStyle(TVLoadingStyle())
+        .onAppear { tvWindow?.addGestureRecognizer(unfocusedBack) }
         .preferredColorScheme(.dark)
         .onChange(of: store.session?.accessToken) { _, token in
             isStandby = false
@@ -118,7 +175,13 @@ public struct TVRootView: View {
             isStandby = false
             if let origin { lastSuccessfulServerOrigin = origin.absoluteString }
         }
-        .onChange(of: store.session?.userID) { _, _ in isStandby = false }
+        .onChange(of: TVHomeSessionScope(store.session)) { _, _ in
+            isStandby = false
+            lastLibraryCategory = nil
+            videoBrowse = [:]
+            audioBrowse = TVAudioBrowseState()
+            streamingBrowse = TVStreamingBrowseState()
+        }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active {
                 ArtworkImageCache.shared.setBackgrounded(false)

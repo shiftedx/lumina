@@ -64,7 +64,7 @@ struct TVDetailView: View {
             .accessibilityIdentifier("detailScreen")
             .onPlayPauseCommand { preparePlayback(forceTranscode: false) }
             .defaultFocus($focusedAction, .play)
-            .task(id: item.id) { await refreshItem() }
+            .task(id: "\(item.id)-\(playbackRevision)") { await refreshItem() }
             .onDisappear { cancelPlaybackPreparation() }
         }
     }
@@ -129,12 +129,18 @@ struct TVDetailView: View {
         .focused($focusedAction, equals: .play)
     }
 
+    // The stop report can finish after the detail page has reappeared.
+    private var playbackRevision: Int {
+        guard !item.isAudio, let refresh = store.lastPlayback, refresh.itemID == item.id else { return 0 }
+        return refresh.revision
+    }
+
     private func refreshItem() async {
         isLoadingDetail = true
         actionError = nil
         defer { isLoadingDetail = false }
         do {
-            let loaded = try await store.loadItem(item, useCache: true)
+            let loaded = try await store.loadItem(item, useCache: playbackRevision == 0)
             guard !Task.isCancelled else { return }
             refreshedItem = loaded
             isLoadingDetail = false
@@ -143,7 +149,7 @@ struct TVDetailView: View {
             guard !Task.isCancelled else { return }
             relatedItems = related?.filter { $0.id != loaded.id } ?? []
         } catch {
-            guard actionError == nil else { return }
+            guard !Task.isCancelled, actionError == nil else { return }
             actionError = (error as? LocalizedError)?.errorDescription ?? "The latest title details could not load. Check your connection and try again."
         }
     }
@@ -574,6 +580,8 @@ struct TVVideoCollectionView: View {
     }
 
     private func selectSeason(_ season: MediaItem) {
+        errorMessage = nil
+        actionError = nil
         guard selectedSeasonID != season.id || episodes.isEmpty else { return }
         seasonTask?.cancel()
         returnEpisodeID = nil
@@ -876,41 +884,52 @@ private struct TVDetailRelatedRail: View {
 }
 
 @MainActor
-private struct TVWatchlistButton: View {
+struct TVWatchlistButton: View {
     let item: MediaItem
     let store: LuminaStore
     @Binding var errorMessage: String?
+    var identifier = "videoWatchlistButton"
+    var onChanged: () async -> Void = {}
     @State private var watchlist: LuminaWatchlist?
+    @State private var hasRequestedChange = false
     @FocusState private var isFocused: Bool
 
     var body: some View {
         Button {
-            guard let watchlist else { return }
+            guard let watchlist, !watchlist.isSaving else { return }
+            hasRequestedChange = true
             errorMessage = nil
             Task {
-                await watchlist.set(itemID: item.id, included: !watchlist.isIncluded)
-                if let message = watchlist.errorMessage { errorMessage = message }
+                if await watchlist.set(itemID: item.id, included: !watchlist.isIncluded) {
+                    await onChanged()
+                } else if self.watchlist === watchlist, let message = watchlist.errorMessage {
+                    errorMessage = message
+                }
             }
         } label: {
-            Label(watchlist?.isSaving == true ? "Saving…" : watchlist?.isIncluded == true ? "In watchlist" : "Add to watchlist",
-                  glyph: .bookmark, variant: watchlist?.isIncluded == true ? .solid : .outline)
-                // Fits every text, so that More keeps its place.
-                .frame(minWidth: 244)
+            ZStack {
+                // Reserve the longest label at the current text weight so More stays put.
+                Label("Add to watchlist", glyph: .bookmark, variant: .outline).hidden()
+                Label(watchlist?.isSaving == true ? "Saving…" : watchlist?.isIncluded == true ? "In watchlist" : "Add to watchlist",
+                      glyph: .bookmark, variant: watchlist?.isIncluded == true ? .solid : .outline)
+            }
+            .frame(minWidth: 244)
         }
         .buttonStyle(LuminaQuietActionStyle(mediaOverlay: true))
         .focused($isFocused)
         .controlSize(.large)
         // Never disabled: that drops the focus, and Back with nothing focused leaves the app. A press after a
         // failure tries again; the server accepts a title that is already in the watchlist.
-        .accessibilityIdentifier("videoWatchlistButton")
+        .accessibilityIdentifier(identifier)
         .accessibilityValue(watchlist?.isIncluded == true ? "In watchlist" : "Not in watchlist")
         .accessibilityHint(watchlist?.isIncluded == true ? "Remove from your watchlist" : "Save to your watchlist")
         .task(id: item.id + (store.session?.accessToken ?? "")) {
             let model = LuminaWatchlist(session: store.session)
             watchlist = model
+            hasRequestedChange = false
             errorMessage = nil
             await model.load(itemID: item.id)
-            if !Task.isCancelled, errorMessage == nil { errorMessage = model.errorMessage }
+            if !Task.isCancelled, !hasRequestedChange, errorMessage == nil { errorMessage = model.errorMessage }
         }
     }
 }

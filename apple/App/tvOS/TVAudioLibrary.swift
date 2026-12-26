@@ -87,9 +87,7 @@ struct TVAudioView: View {
     let store: LuminaStore
     let onOpen: (MediaItem) -> Void
     @Binding var browse: TVAudioBrowseState
-    let restoreFocusRequest: Int?
-    @State private var restoredFocusRequest: Int?
-    @State private var pendingRestoredItemID: String?
+    @Binding var restoresFocus: Bool
     @State private var submittedSearch: String?
     @State private var lastVisibleItemID: String?
     @State private var mountedItemIDs = Set<String>()
@@ -146,7 +144,7 @@ struct TVAudioView: View {
                                     .id(item.id)
                                     .onAppear {
                                         mountedItemIDs.insert(item.id)
-                                        if pendingRestoredItemID == item.id { restoreSelection(item.id) }
+                                        if item.id == restorableItemID { focusedItemID = item.id }
                                         lastVisibleItemID = item.id
                                         if store.audioHasMore && item.id == store.audioItems.suffix(6).first?.id { Task { await store.loadMoreAudio() } }
                                     }
@@ -167,14 +165,10 @@ struct TVAudioView: View {
                 }
                 .padding(.bottom, 32)
             }
-            .onChange(of: restoreFocusRequest, initial: true) { _, request in
-                // This also runs when a page above closes. tvOS gives the focus back itself then.
-                guard request != restoredFocusRequest else { return }
-                restoredFocusRequest = request
-                guard let itemID = browse.focusedItemID else { return }
-                pendingRestoredItemID = itemID
+            .onChange(of: restorableItemID, initial: true) { _, itemID in
+                guard let itemID else { return }
                 proxy.scrollTo(itemID, anchor: .center)
-                restoreSelection(restorableItemID)
+                if mountedItemIDs.contains(itemID) { focusedItemID = itemID }
             }
         }
         .ignoresSafeArea(.container, edges: .horizontal)
@@ -193,10 +187,20 @@ struct TVAudioView: View {
         .task(id: lastVisibleItemID, priority: .utility) {
             await store.prefetchArtwork(after: lastVisibleItemID, in: store.audioItems, maxWidth: 760)
         }
-        .onChange(of: focusedItemID) { _, itemID in
-            if let itemID { browse.focusedItemID = itemID }
+        // A remote move anywhere in Music supersedes the pending album, even on a shelf
+        // without a grid focus binding. Ignore tvOS assigning initial focus on entry.
+        .onReceive(NotificationCenter.default.publisher(for: UIFocusSystem.didUpdateNotification)) { note in
+            guard restoresFocus,
+                  let context = note.userInfo?[UIFocusSystem.focusUpdateContextUserInfoKey] as? UIFocusUpdateContext,
+                  !context.focusHeading.isEmpty, context.nextFocusedItem != nil else { return }
+            restoresFocus = false
         }
-        .onChange(of: restorableItemID) { _, itemID in restoreSelection(itemID) }
+        .onChange(of: focusedItemID) { _, itemID in
+            if let itemID {
+                browse.focusedItemID = itemID
+                restoresFocus = false
+            }
+        }
         .task(id: "\(browse.kind.rawValue)-\(browse.query)") {
             let query = browse.query
             if let submittedSearch, query != submittedSearch, !query.isEmpty {
@@ -204,19 +208,14 @@ struct TVAudioView: View {
             }
             guard !Task.isCancelled else { return }
             submittedSearch = query
-            await store.loadAudio(kind: browse.kind, search: browse.query)
+            guard !store.hasLoadedAudio(kind: browse.kind, search: query) else { return }
+            await store.loadAudio(kind: browse.kind, search: query)
         }
     }
 
     private var restorableItemID: String? {
-        guard let itemID = pendingRestoredItemID else { return nil }
-        return store.audioItems.contains { $0.id == itemID } ? itemID : nil
-    }
-
-    private func restoreSelection(_ itemID: String?) {
-        guard let itemID, mountedItemIDs.contains(itemID) else { return }
-        focusedItemID = itemID
-        pendingRestoredItemID = nil
+        guard restoresFocus, store.hasLoadedAudio(kind: browse.kind, search: browse.query) else { return nil }
+        return store.audioItems.first { $0.id == browse.focusedItemID }?.id
     }
 }
 
@@ -259,11 +258,11 @@ private struct TVMusicHome: View {
     @FocusState private var focusedAction: String?
     @State private var lastAction: String?
 
-    private var home: MusicHome? {
-        switch store.music.homeState {
-        case .ready(let home), .empty(let home): home
-        default: nil
-        }
+    private var home: MusicHome? { store.music.homeState.content }
+
+    private var homeFailed: Bool {
+        if case .failed = store.music.homeState { return true }
+        return false
     }
 
     var body: some View {
@@ -302,8 +301,14 @@ private struct TVMusicHome: View {
                 .padding(.horizontal, 80)
                 .padding(.vertical, 24)
                 .focusSection()
-                .defaultFocus($focusedAction, lastAction ?? "browse")
-                .sheet(isPresented: $editing, onDismiss: { focusedAction = "edit" }) {
+                .defaultFocus($focusedAction, homeFailed ? "retry" : (lastAction ?? "browse"))
+                // Capture the previous render's focus even if removal already cleared FocusState.
+                .onChange(of: homeFailed ? nil : focusedAction) { previous, _ in
+                    if homeFailed, let previous, previous != "browse", previous != "retry" {
+                        focusedAction = "retry"
+                    }
+                }
+                .sheet(isPresented: $editing, onDismiss: { focusedAction = homeFailed ? "retry" : "edit" }) {
                     if let editLayout { TVMusicHomeEditor(store: store, layout: editLayout) }
                 }
                 // Keep the presenting playlist row mounted so Back can restore its focus.
@@ -317,7 +322,7 @@ private struct TVMusicHome: View {
                     .onExitCommand { presentedPlaylist = nil }
                 }
                 .onChange(of: focusedAction) { _, action in
-                    if let action { lastAction = action }
+                    if let action, action != "retry" { lastAction = action }
                 }
                 .nativeAudioPlayer(playback: $playback, store: store)
             }

@@ -897,3 +897,19 @@ selection of the new entries was not confirmed. Open the appropriate signed
 Organizer copy or select its staged archive, then choose Distribute App → App
 Store Connect → Upload. Keep Internal Only disabled and retain build number 59.
 The owned build-59 DerivedData is disposable; archive/symbol packages remain.
+
+### Apple TV remote and playback progress — 2026-12-26
+
+Build **0.1.0 (399)** for iOS and tvOS was archived from merged main
+`16b7549a939d1a5e82ca164f38be97787f098dda` ([PR #426](https://github.com/shiftedx/lumina/pull/426)).
+Both device archives, distribution-signed IPAs and Organizer archives passed
+validation. Xcode reported successful uploads and Apple processing for both
+platforms. Processing completion and tester assignment were not verified.
+
+The Core suite ran 339 tests with 24 skips and no failures. The tvOS smoke
+suite passed album startup and video resume/conversion. Switching from Music to
+Video still failed when the test targeted the catalog behind the open album.
+The iOS 26.5 smoke suite timed out on media controls on both iPad and iPhone.
+All ten mobile cases had also failed on unchanged main. The updated iPad
+sign-in check reached the media controls. Physical remote swipes, output
+formats and long-session sync still need hardware verification.

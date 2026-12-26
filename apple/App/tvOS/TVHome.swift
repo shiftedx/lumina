@@ -115,7 +115,6 @@ struct TVHomeView<Header: View>: View {
     let focusRequest: Int
     let isCovered: Bool
     let pageFocusRequest: Int
-    let onRequestHeaderFocus: () -> Void
     @ViewBuilder let header: Header
     @Environment(\.scenePhase) private var scenePhase
     #if LUMINA_UI_TESTING
@@ -154,7 +153,6 @@ struct TVHomeView<Header: View>: View {
                             onPlayback: onPlayback,
                             focusRequest: focusRequest,
                             isCovered: isCovered,
-                            onRequestHeaderFocus: onRequestHeaderFocus,
                             minimumHeight: showsContinueWatching
                                 ? min(560, max(440, geometry.size.height * 0.50))
                                 : min(900, max(620, geometry.size.height * 0.82)),
@@ -200,7 +198,7 @@ struct TVHomeView<Header: View>: View {
                             homeShelf(shelf.id).focused($focusedRow, equals: shelf.id.rawValue)
                         }
                     }
-                    if let error = feed.errorMessage {
+                    if !store.isOffline, let error = feed.errorMessage {
                         TVMessageView(title: "Some Home shelves could not load", message: error, actionTitle: "Try again") {
                             Task { await reloadHome() }
                         }
@@ -267,8 +265,10 @@ struct TVHomeView<Header: View>: View {
     private func refreshAfterForegrounding() {
         guard scenePhase == .active, needsHomeRefresh, homeRefreshTask == nil,
               let owner = TVHomeSessionScope(store.session), initialHomeLoadOwner == owner else { return }
-        let id = UUID()
+        // Reconnection already reloads Home, including the legacy recent shelf.
         needsHomeRefresh = false
+        guard !store.isOffline else { return }
+        let id = UUID()
         #if LUMINA_UI_TESTING
         uiTestingHomeLifecycleRefreshCount += 1
         #endif

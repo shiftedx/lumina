@@ -882,7 +882,7 @@ extension LuminaCoreTests {
         XCTAssertEqual(store.items.map(\.id), titles)
         XCTAssertEqual(store.items.map(\.resumeSeconds), [0, 0, 1, 5], "The episode and its series show the new progress in place.")
         XCTAssertEqual(store.resumeItems.map(\.id), ["episode-1"])
-        XCTAssertEqual(store.lastPlayback, PlaybackRefresh(itemID: "episode-1", seriesID: "series-1", revision: 1))
+        XCTAssertEqual(store.lastPlayback, PlaybackRefresh(itemID: "episode-1", seriesID: "series-1", revision: 1, isAudio: false))
         await store.loadLibrary(kind: .movies)
         XCTAssertEqual(store.items.map(\.resumeSeconds), [0, 0, 1, 5], "The other wall keeps its pages and shows the same progress.")
         await store.loadLibrary()
@@ -937,7 +937,7 @@ extension LuminaCoreTests {
         XCTAssertFalse(store.hasMore)
     }
 
-    func testPlaybackRefreshOfATrackReloadsNoVideoListAndAFailureChangesNothing() async throws {
+    func testMusicSkipsVideoListsAndFailedVideoRefetchRefreshesOnlyResume() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
         let cache = MediaMetadataCache(directory: directory)
@@ -960,7 +960,7 @@ extension LuminaCoreTests {
         wall.itemStatus = 500
         await store.refreshAfterPlayback(of: movie)
         XCTAssertEqual(store.items, [movie])
-        XCTAssertEqual(wall.listRequests, listRequests)
+        XCTAssertEqual(wall.listRequests, listRequests + ["/UserItems/Resume"])
         XCTAssertNil(store.errorMessage)
         XCTAssertFalse(store.isOffline)
         XCTAssertEqual(store.lastPlayback?.revision, 1)
@@ -1128,7 +1128,7 @@ extension LuminaCoreTests {
             var itemStatus = 200
             var failingPath: String?
             var starts = [Int]()
-            var listRequests = 0
+            var listRequests = [String]()
         }
 
         let titles: [(id: String, type: String)]
@@ -1152,7 +1152,7 @@ extension LuminaCoreTests {
                     return coreResponse(request, status: state.itemStatus, json: title(titles.first { path.hasSuffix($0.id) }!))
                 }
                 if path == state.failingPath { return coreResponse(request, status: 500) }
-                if ["/Items", "/UserItems/Resume", "/Shows/NextUp"].contains(path) { state.listRequests += 1 }
+                if ["/Items", "/UserItems/Resume", "/Shows/NextUp"].contains(path) { state.listRequests.append(path) }
                 switch path {
                 case "/Users/Me": return coreResponse(request, json: ["Id": "user-1", "Name": "member"])
                 case "/UserItems/Resume":

@@ -133,6 +133,7 @@ public struct HomeExternalItem: Codable, Identifiable, Sendable {
     private let streamingOnly: Bool
     private var sessionGeneration = 0
     private var operationGeneration = 0
+    private var acceptedGeneration = 0
     private var seenRecommendations = Set<String>()
     private var hiddenTitleIDs = [String: String]()
 
@@ -207,8 +208,9 @@ public struct HomeExternalItem: Codable, Identifiable, Sendable {
         return HomeRefinementResult(genres: availableGenres, items: fallbackHeroes, rows: filteredRows)
     }
 
-    public func load() async {
-        guard !Task.isCancelled, !isLoading else { return }
+    public func load(afterPlayback: Bool = false) async {
+        // A stop can be acknowledged while the dismissal refresh still has the previous position.
+        guard !Task.isCancelled, afterPlayback || !isLoading else { return }
         operationGeneration += 1
         let operation = operationGeneration
         let currentSession = sessionGeneration
@@ -226,7 +228,10 @@ public struct HomeExternalItem: Codable, Identifiable, Sendable {
         do {
             let asked = ContinuousClock.now
             let response: Response = try await request(session: session)
-            guard !Task.isCancelled, operation == operationGeneration, currentSession == sessionGeneration else { return }
+            guard !Task.isCancelled, operation > acceptedGeneration, currentSession == sessionGeneration else { return }
+            // A newer request may still fail. Only a newer success or revoked access supersedes these rows.
+            acceptedGeneration = operation
+            errorMessage = nil
             rows = withoutHiddenTitles(response.rows)
             requestedAt = asked
             completedShelfIDs = response.completedShelfIDs.map { ids in
@@ -235,14 +240,17 @@ public struct HomeExternalItem: Codable, Identifiable, Sendable {
             hasLoaded = true
             lastLoadSucceeded = true
         } catch {
-            guard !Task.isCancelled, operation == operationGeneration, currentSession == sessionGeneration else { return }
-            if error is CancellationError || (error as? URLError)?.code == .cancelled { return }
-            lastLoadSucceeded = false
+            guard currentSession == sessionGeneration, operation > acceptedGeneration else { return }
             if let failure = error as? LuminaError, failure == .http(401) || failure == .http(403) {
+                acceptedGeneration = operation
                 rows = []
                 completedShelfIDs = nil
                 hasLoaded = false
+            } else {
+                guard !Task.isCancelled, operation == operationGeneration else { return }
+                if error is CancellationError || (error as? URLError)?.code == .cancelled { return }
             }
+            lastLoadSucceeded = false
             // A failed background refresh does not invalidate the last successful Home.
             // First-load and actionable failures still need a visible recovery path.
             if hasLoaded, Self.isTransientRefreshFailure(error) { return }

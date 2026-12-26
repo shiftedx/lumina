@@ -218,10 +218,8 @@ extension NativeProofJourney {
         guard waitUntil(timeout: 25, condition: { self.hasVisibleFrame(self.element(destinationScreen)) }) else {
             throw ProofFailure.timeout("Timed out waiting for the visible \(title) destination.")
         }
-        return
-        #endif
+        #else
         if hasVisibleFrame(element(screen)) { return }
-        #if os(iOS)
         if UIDevice.current.userInterfaceIdiom == .pad, hasVisibleFrame(element("homeBrowseMenu")), title == "Library" || title == "Account" {
             try openMobileHomeBrowseMenu()
             try activate(element("homeMenu-\(title.lowercased())"))
@@ -264,8 +262,6 @@ extension NativeProofJourney {
         default:
             break
         }
-        #endif
-        #if os(iOS)
         let viewport = try applicationViewport()
         if UIDevice.current.userInterfaceIdiom == .phone, viewport.width >= 450 {
             let control = destinationControl(title)
@@ -275,12 +271,10 @@ extension NativeProofJourney {
             window.coordinate(withNormalizedOffset: CGVector(dx: (control.frame.midX - viewport.minX) / viewport.width,
                                                              dy: (control.frame.midY - viewport.minY) / viewport.height)).tap()
         } else { try activate(destinationControl(title)) }
-        #else
-        try activate(destinationControl(title))
-        #endif
         guard waitUntil(timeout: 25, condition: { self.hasVisibleFrame(self.element(screen)) }) else {
             throw ProofFailure.timeout("Timed out waiting for the visible \(title) destination.")
         }
+        #endif
     }
 
     #if os(tvOS)
@@ -429,11 +423,12 @@ extension NativeProofJourney {
         guard !id.isEmpty else { throw ProofFailure.invalidFixture }
         #if os(iOS)
         let item = try revealLibraryItem(id: id, named: "library item")
+        try activateMediaControl(item, in: "libraryScreen")
         #else
         let item = element("libraryItem-\(id)")
         try waitForExistence(item, timeout: 35, named: "library item")
-        #endif
         try activate(item)
+        #endif
         try waitForExistence(element("detailScreen"), timeout: 25, named: "detail screen")
     }
 
@@ -445,11 +440,12 @@ extension NativeProofJourney {
         guard !id.isEmpty else { throw ProofFailure.invalidFixture }
         #if os(iOS)
         let item = try revealLibraryItem(id: id, named: "library item")
+        try activateMediaControl(item, in: "libraryScreen")
         #else
         let item = element("libraryItem-\(id)")
         try waitForExistence(item, timeout: 35, named: "library item")
-        #endif
         try activate(item)
+        #endif
         try waitForExistence(element("detailScreen"), timeout: 25, named: "detail screen")
     }
 
@@ -606,22 +602,24 @@ extension NativeProofJourney {
             let actions = element("titleActionsMenu")
             try waitForExistence(actions, timeout: 20, named: "title actions menu")
             #if os(iOS)
-            try revealDetailControl(actions, named: "title actions menu")
-            #endif
+            try activateMediaControl(actions, in: "detailScreen")
+            #else
             try activate(actions)
+            #endif
         }
         let button = element(buttonIdentifier)
         try waitForExistence(button, timeout: 20, named: buttonIdentifier)
         #if os(iOS)
-        if buttonIdentifier != "convertButton" {
-            if element("detailScreen").exists {
-                try revealDetailControl(button, named: buttonIdentifier)
-            } else if element("videoCollectionScreen").exists {
-                try revealDetailElement(button, in: element("videoCollectionScreen"), named: buttonIdentifier, requiresHittable: true)
-            }
+        if buttonIdentifier != "convertButton", element("detailScreen").exists {
+            try activateMediaControl(button, in: "detailScreen")
+        } else if buttonIdentifier != "convertButton", element("videoCollectionScreen").exists {
+            try activateMediaControl(button, in: "videoCollectionScreen")
+        } else {
+            try activate(button)
         }
-        #endif
+        #else
         try activate(button)
+        #endif
         // Existing playback journeys explicitly keep their saved position; choice semantics have their own workflow.
         let resumeChoice = element("resumePlaybackChoice")
         XCTAssertTrue(waitUntil(timeout: 35) { resumeChoice.exists || self.element("playbackScreen").exists })
@@ -835,15 +833,14 @@ extension NativeProofJourney {
             : wideAudioClose
         if isAudioPlayer {
             if hasVisibleFrame(wideAudioClose) {
-                try waitForHittable(wideAudioClose, timeout: 10, named: "wide audio player close")
-                try activate(wideAudioClose)
+                try activateMediaControl(wideAudioClose)
             } else if usesStandardPhonePushedChrome {
                 XCTAssertFalse(hasVisibleFrame(closeButton),
                                "The standard-phone audio player must use native leading-edge Back instead of a visible custom Back button.")
                 try performStandardPhoneEdgeGesture(named: "audio player")
             } else {
                 try waitForExistence(closeButton, timeout: 10, named: "iOS player back button")
-                try activate(closeButton)
+                try activateMediaControl(closeButton)
             }
         } else {
             let controlsSurface = application!.buttons.matching(identifier: "videoControlsSurface").firstMatch
@@ -872,9 +869,10 @@ extension NativeProofJourney {
         let wideClose = element("closePlayerButton")
         if hasVisibleFrame(audioStage), hasVisibleFrame(wideClose) {
             let options = element("audioOptionsButton")
-            try waitForHittable(options, timeout: 10, named: "wide audio playback menu")
-            try activate(options)
-            try activate(menuAction("Stop"))
+            try activateMediaControl(options)
+            let stop = menuAction("Stop")
+            try waitForExistence(stop, timeout: 10, named: "Stop in audio playback menu")
+            try activate(stop)
             return
         }
         #endif

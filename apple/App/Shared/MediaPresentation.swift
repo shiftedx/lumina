@@ -1164,11 +1164,12 @@ struct LuminaQuietActionStyle: ButtonStyle {
 
     func makeBody(configuration: Configuration) -> some View {
         #if os(tvOS)
-        let restingForeground = Color.primary
+        let destructive = isFocused ? Color.red.mix(with: .black, by: 0.35) : Color.red
+        let foreground = configuration.role == .destructive ? destructive : isFocused ? LuminaTheme.theater : Color.primary
         #else
         let restingForeground = primary ? LuminaTheme.onPrimaryControl : Color.primary
-        #endif
         let foreground: Color = configuration.role == .destructive ? .red : isFocused ? LuminaTheme.theater : restingForeground
+        #endif
         return configuration.label
             #if os(tvOS)
             .font(primary || selected ? TVTypography.action : TVTypography.body)
@@ -1177,6 +1178,7 @@ struct LuminaQuietActionStyle: ButtonStyle {
             #endif
             .padding(.horizontal, 16)
             #if os(tvOS)
+            .padding(.vertical, 6)
             .frame(minWidth: 64, minHeight: 64)
             #else
             .frame(minWidth: 44, minHeight: 44)

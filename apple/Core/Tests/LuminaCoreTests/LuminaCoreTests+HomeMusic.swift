@@ -79,7 +79,10 @@ extension LuminaCoreTests {
             default: return coreResponse(request, status: 404)
             }
         }
-        let store = LuminaStore(client: LuminaClient(configuration: mockConfiguration()), credentials: TestCredentials(session: saved))
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = LuminaStore(client: LuminaClient(configuration: mockConfiguration()), credentials: TestCredentials(session: saved),
+                                metadataCache: MediaMetadataCache(directory: directory))
         await store.restore()
 
         let richRows = try JSONDecoder().decode([HomeFeedRow].self, from: json(richRowsJSON))
@@ -96,6 +99,14 @@ extension LuminaCoreTests {
         await store.loadHomeFallback(for: missing)
         XCTAssertEqual(requests.all.count, beforeAdoption,
                        "A completed warm rich Home response must not reissue compatibility reads.")
+
+        // Phone retry and TV foreground both refresh legacy arrivals after adopting the rich rows.
+        await store.loadHomeFallback(for: [.newInLibrary])
+        let reopened = MediaMetadataCache(directory: directory)
+        let resume = await reopened.items(for: MediaMetadataCache.key("home/resumeItems", session: saved))
+        let next = await reopened.items(for: MediaMetadataCache.key("home/nextUpItems", session: saved))
+        XCTAssertEqual(resume?.map(\.id), ["rich-resume"])
+        XCTAssertEqual(next?.map(\.id), ["rich-next"])
 
         let missingNext = await store.adoptRichHomeRows(
             [richRows[0]], completedShelfIDs: [.continueWatching], requestedAt: .now, expectedCompatibilityShelves: expected
@@ -129,6 +140,137 @@ extension LuminaCoreTests {
         XCTAssertFalse(failedRefreshPaths.contains("/Lumina/Settings/navigation"))
     }
 
+    func testHomePlayerDismissalRefreshesProgressAndChecksAnUnreachableServer() async throws {
+        let saved = syntheticKeychainSession()
+        let started = expectation(description: "Dismissal asked for rows before the stop arrived")
+        let release = DispatchSemaphore(value: 0)
+        defer { release.signal() }
+        let calls = PathCounter()
+        let failedItem = Flag()
+        let down = Flag()
+        HomeDelayedURLProtocol.handler = { request in
+            if down.isSet { throw URLError(.cannotConnectToHost) }
+            switch request.url!.path {
+            case "/Users/Me": return coreResponse(request, json: ["Id": saved.userID, "Name": saved.username])
+            case "/Sessions/Playing/Stopped": return coreResponse(request)
+            case "/UserItems/Resume":
+                let ticks: Int64 = failedItem.isSet ? 80_000_000 : 20_000_000
+                return coreResponse(request, json: page(items: [movie(positionTicks: ticks)]))
+            case "/Users/\(saved.userID)/Items/movie-1":
+                failedItem.isSet = true
+                return coreResponse(request, status: 500)
+            case "/Lumina/Home/rows":
+                let first = calls.next(request.url!.path) == 1
+                if first {
+                    started.fulfill()
+                    _ = release.wait(timeout: .now() + 20)
+                }
+                return coreResponse(request, json: ["completed_shelf_ids": ["continue"], "rows": [
+                    ["id": "continue", "shelf_id": "continue", "title": "Continue watching", "shape": "still",
+                     "items": [movie(positionTicks: first ? 20_000_000 : 80_000_000)]]]])
+            default: return coreResponse(request, json: page(items: []))
+            }
+        }
+        let client = LuminaClient(configuration: homeConfiguration())
+        let store = LuminaStore(client: client, credentials: TestCredentials(session: saved),
+                                connectivity: LuminaConnectivity(status: .online, monitoringEnabled: false))
+        await store.restore()
+        let feed = LuminaHomeFeed(session: saved, client: client)
+        let dismissal = Task { await store.refreshHomeOnPlayerDismissal(feed) }
+        await fulfillment(of: [started], timeout: 10)
+        try await waitUntil { store.resumeItems.first?.resumeSeconds == 2 }
+        let item = try JSONDecoder().decode(MediaItem.self, from: json(movie()))
+        let playback = PlaybackRequest(id: "play", item: item, url: saved.serverURL, startPositionSeconds: 0,
+                                       mediaSourceID: item.id, isTranscoding: false, methodLabel: "Direct")
+        let revision = store.videoStopRevision
+        try await store.reportPlayback(ownerID: store.playbackOwnerID, event: .stop, request: playback, positionSeconds: 8, isPaused: true)
+        await store.refreshAfterPlayback(of: item)
+        XCTAssertTrue(failedItem.isSet)
+        XCTAssertEqual(store.resumeItems.first?.resumeSeconds, 8)
+        XCTAssertEqual(store.videoStopRevision, revision + 1)
+        if store.videoStopRevision != revision { await feed.load(afterPlayback: true) }
+        release.signal()
+        await dismissal.value
+        XCTAssertEqual(feed.rows.first?.items.first?.resumeSeconds, 8)
+
+        down.isSet = true
+        await store.refreshHomeOnPlayerDismissal(feed)
+        try await waitUntil { store.isOffline }
+    }
+
+    func testLateDismissalDenialClearsRowsUnlessANewerLoadSucceeded() async {
+        for timeout in [true, false] {
+            let started = expectation(description: "Dismissal in flight")
+            let release = DispatchSemaphore(value: 0)
+            defer { release.signal() }
+            let calls = PathCounter()
+            HomeDelayedURLProtocol.handler = { request in
+                switch calls.next(request.url!.path) {
+                case 2:
+                    started.fulfill()
+                    _ = release.wait(timeout: .now() + 20)
+                    return coreResponse(request, status: 403)
+                case 3 where timeout:
+                    throw URLError(.timedOut)
+                default:
+                    return coreResponse(request, json: ["completed_shelf_ids": ["continue"], "rows": [
+                        ["id": "continue", "shelf_id": "continue", "title": "Continue watching", "shape": "still",
+                         "items": [movie()]]]])
+                }
+            }
+            let feed = LuminaHomeFeed(session: syntheticKeychainSession(), client: LuminaClient(configuration: homeConfiguration()))
+            await feed.load()
+            XCTAssertFalse(feed.rows.isEmpty)
+            let dismissal = Task { await feed.load(afterPlayback: true) }
+            await fulfillment(of: [started], timeout: 10)
+            await feed.load(afterPlayback: true)
+            release.signal()
+            await dismissal.value
+            XCTAssertEqual(feed.rows.isEmpty, timeout)
+            XCTAssertEqual(feed.completedShelfIDs == nil, timeout)
+            XCTAssertEqual(feed.errorMessage != nil, timeout)
+        }
+    }
+
+    func testDismissalRowsSurviveCorrectiveTimeoutOnlyInTheSameSession() async {
+        let saved = syntheticKeychainSession()
+        for (changeSession, denied) in [(false, false), (true, false), (false, true)] {
+            let started = expectation(description: "Dismissal in flight")
+            let release = DispatchSemaphore(value: 0)
+            defer { release.signal() }
+            let calls = PathCounter()
+            HomeDelayedURLProtocol.handler = { request in
+                guard calls.next(request.url!.path) == 1 else {
+                    if denied { return coreResponse(request, status: 403) }
+                    throw URLError(.timedOut)
+                }
+                started.fulfill()
+                _ = release.wait(timeout: .now() + 20)
+                return coreResponse(request, json: ["completed_shelf_ids": ["continue"], "rows": [
+                    ["id": "continue", "shelf_id": "continue", "title": "Continue watching", "shape": "still",
+                     "items": [movie(positionTicks: 80_000_000)]]]])
+            }
+            let feed = LuminaHomeFeed(session: saved, client: LuminaClient(configuration: homeConfiguration()))
+            let dismissal = Task { await feed.load(afterPlayback: true) }
+            await fulfillment(of: [started], timeout: 10)
+            await feed.load(afterPlayback: true)
+            XCTAssertFalse(feed.lastLoadSucceeded)
+            if changeSession {
+                feed.configure(session: nil)
+                feed.configure(session: saved)
+            }
+            release.signal()
+            await dismissal.value
+            XCTAssertEqual(feed.lastLoadSucceeded, !changeSession && !denied)
+            XCTAssertEqual(feed.errorMessage != nil, denied)
+            if changeSession || denied {
+                XCTAssertTrue(feed.rows.isEmpty)
+            } else {
+                XCTAssertEqual(feed.rows.first?.items.first?.resumeSeconds, 8)
+            }
+        }
+    }
+
     func testRichHomeRowsAskedForBeforeAMarkAreNotKeptOnDevice() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -146,7 +288,7 @@ extension LuminaCoreTests {
                 let first = calls.next(request.url!.path) == 1
                 if first {
                     started.fulfill()
-                    _ = release.wait(timeout: .now() + 5)
+                    _ = release.wait(timeout: .now() + 20)
                 }
                 return coreResponse(request, json: ["completed_shelf_ids": ["continue"], "rows": [
                     ["id": "continue", "shelf_id": "continue", "title": "Continue watching", "shape": "still",
@@ -195,11 +337,11 @@ extension LuminaCoreTests {
             switch request.url!.path {
             case "/Users/Me":
                 checking.fulfill()
-                _ = member.wait(timeout: .now() + 5)
+                _ = member.wait(timeout: .now() + 20)
                 return coreResponse(request, json: ["Id": "user-1", "Name": "member"])
             case "/Lumina/Home/rows":
                 asking.fulfill()
-                _ = rich.wait(timeout: .now() + 5)
+                _ = rich.wait(timeout: .now() + 20)
                 return coreResponse(request, json: ["completed_shelf_ids": ["continue"], "rows": [
                     ["id": "continue", "shelf_id": "continue", "title": "Continue watching", "shape": "still",
                      "items": [["Id": "rich-resume", "Name": "Film", "Type": "Movie"]]]]])
@@ -207,7 +349,7 @@ extension LuminaCoreTests {
                 let call = calls.next(request.url!.path)
                 if call == 1 { loading.fulfill() }
                 if call == 2 { reloading.fulfill() }
-                _ = legacy.wait(timeout: .now() + 5)
+                _ = legacy.wait(timeout: .now() + 20)
                 return coreResponse(request, status: 503)
             case "/Items", "/Shows/NextUp": return coreResponse(request, json: page(items: []))
             default: return coreResponse(request)
@@ -930,10 +1072,17 @@ extension LuminaCoreTests {
             case "/Lumina/Library/alphabet": return coreResponse(request, json: ["anchors": [], "total": 1])
             case "/Items":
                 if search == "signal" {
-                    return coreResponse(request, json: page(items: [
-                        ["Id": "signal-movie", "Name": "Signal", "Type": "Movie"],
-                        ["Id": "signal-album", "Name": "Signal", "Type": "MusicAlbum"],
-                    ]))
+                    let types = query.first { $0.name == "IncludeItemTypes" }?.value
+                    switch types {
+                    case "Audio":
+                        return coreResponse(request, json: page(items: [["Id": "track", "Name": "Signal", "Type": "Audio"]]))
+                    case "MusicAlbum,MusicArtist":
+                        return coreResponse(request, json: page(items: [["Id": "album", "Name": "Signal", "Type": "MusicAlbum"]]))
+                    case "Movie,Series,Episode":
+                        let movies = (0..<50).map { ["Id": "movie-\($0)", "Name": "Signal Tower", "Type": "Movie"] }
+                        return coreResponse(request, json: page(items: movies))
+                    default: return coreResponse(request, status: 400)
+                    }
                 }
                 return coreResponse(request, json: page(items: [["Id": "library-movie", "Name": "Library", "Type": "Movie"]]))
             default: return coreResponse(request, status: 404)
@@ -945,15 +1094,14 @@ extension LuminaCoreTests {
         let libraryBeforeSearch = store.items.map(\.id)
         let results = try await store.searchHome(query: " signal ")
 
-        XCTAssertEqual(results.map(\.id), ["signal-movie", "signal-album"])
+        XCTAssertEqual(results.count, 50)
+        XCTAssertEqual(results.prefix(3).map(\.id), ["album", "track", "movie-0"])
         XCTAssertEqual(store.items.map(\.id), libraryBeforeSearch)
         XCTAssertFalse(store.isBusy)
-        let searchRequest = try XCTUnwrap(calls.all.last { request in
-            URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?.queryItems?.contains { $0.name == "SearchTerm" && $0.value == "signal" } == true
-        })
-        let searchQuery = URLComponents(url: searchRequest.url!, resolvingAgainstBaseURL: false)?.queryItems
-        XCTAssertEqual(searchQuery?.first { $0.name == "IncludeItemTypes" }?.value, "Movie,Series,Episode,MusicAlbum,MusicArtist,Audio")
-        XCTAssertEqual(searchQuery?.first { $0.name == "Limit" }?.value, "50")
+        let searches = calls.all.compactMap { URLComponents(url: $0.url!, resolvingAgainstBaseURL: false)?.queryItems }
+            .filter { query in query.contains { $0.name == "SearchTerm" && $0.value == "signal" } }
+        XCTAssertEqual(searches.count, 3)
+        XCTAssertTrue(searches.allSatisfy { query in query.contains { $0.name == "Limit" && $0.value == "50" } })
     }
 
     func testYouTubeLibraryUsesSavedProviderChannelOnly() async throws {

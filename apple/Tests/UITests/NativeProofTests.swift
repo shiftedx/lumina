@@ -359,6 +359,12 @@ final class NativeTVLibraryAlphabetTests: NativeProofJourney {
     func testTVLargeLibraryEntryTiming() throws { try journeyTVLargeLibraryEntryTiming() }
 }
 @MainActor
+final class NativeTVRemoteBudgetTests: NativeProofJourney {
+    func testRemoteReachesCommonPlacesWithinBudget() async throws {
+        try await journeyRemoteReachesCommonPlacesWithinBudget()
+    }
+}
+@MainActor
 final class NativeTVBackHistoryTests: NativeProofJourney {
     func testTVBackRestoresLibraryHubFocus() throws { try journeyTVBackRestoresLibraryHubFocus() }
 }
@@ -372,7 +378,7 @@ final class NativeTVMusicHomeTests: NativeProofJourney {
     func testOfflineMusicHomeRestoresDownloadedQueue() async throws { try await journeyTVOfflineMusicHome() }
     func testContextualMixReturnsFocus() async throws { try await journeyTVContextualMixFocus() }
     func testContinuationOptInSurvivesHomeAndNaturalEnd() async throws { try await journeyTVMusicContinuationAcrossHomeAndNaturalEnd() }
-    func testBrowseShortcutReturnsFocus() throws { try journeyTVBrowseShortcutFocus() }
+    func testBrowseShortcutReturnsFocus() async throws { try await journeyTVBrowseShortcutFocus() }
 }
 @MainActor
 final class NativeTVBackDuringPlaybackPreparationTests: NativeProofJourney {

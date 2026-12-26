@@ -182,7 +182,12 @@ struct NativeMusicLibraryView: View {
                             Text([playlist.rules == nil ? "\(playlist.count ?? 0) tracks" : "Smart playlist",
                                   playlist.shared ? "Household" : "Private", playlist.canEdit ? "" : "Read only"]
                                 .filter { !$0.isEmpty }.joined(separator: " · "))
-                                .font(.caption).foregroundStyle(.secondary)
+                                .font(.caption)
+                                #if os(tvOS)
+                                .opacity(0.85)
+                                #else
+                                .foregroundStyle(.secondary)
+                                #endif
                         }
                     } icon: {
                         LuminaIcon(glyph: playlist.rules == nil ? .playlist : .discover, size: 20)
@@ -561,7 +566,7 @@ private struct NativeMusicTrackLabel: View {
                 Text(item.name).font(.headline).lineLimit(2)
                 Text(item.displaySubtitle).font(.caption).lineLimit(1)
                     #if os(tvOS)
-                    .opacity(0.7)
+                    .opacity(0.85)
                     #else
                     .foregroundStyle(LuminaTheme.muted)
                     #endif

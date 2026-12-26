@@ -22,6 +22,7 @@ struct TVMusicDetailView: View {
     @State private var mixSeed: NativeMixSeed?
     @State private var mixPlayback: PlaybackModel?
     @State private var mixOrigin: FocusTarget?
+    @State private var returnFocus: FocusTarget?
     @FocusState private var focusedControl: FocusTarget?
 
     private enum FocusTarget: Hashable {
@@ -30,6 +31,7 @@ struct TVMusicDetailView: View {
         case mix
         case trackMix(String)
         case album
+        case artistAlbum(String)
         case artist
         case track(String)
     }
@@ -61,7 +63,16 @@ struct TVMusicDetailView: View {
                                          enabled: currentItem.type != "MusicArtist"))
         .foregroundStyle(LuminaTheme.ink)
         .accessibilityIdentifier(currentItem.isAudio ? "detailScreen" : "musicCollectionScreen")
-        .task(id: item.id) { await load() }
+        .task(id: item.id) {
+            // A pop restarts the task. Keep the originating button mounted
+            // instead of replacing it with the loading view.
+            if let returnFocus, currentItem.id == item.id {
+                self.returnFocus = nil
+                focusedControl = returnFocus
+            } else {
+                await load()
+            }
+        }
         .onPlayPauseCommand { handlePlayPause() }
         .sheet(item: $mixSeed, onDismiss: { focusedControl = mixOrigin }) { seed in
             NativeContextualMixView(store: store, audio: audioSession, seed: seed) { mixPlayback = $0 }
@@ -161,7 +172,11 @@ struct TVMusicDetailView: View {
                 } else {
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: 220, maximum: 260), spacing: 32, alignment: .top)], spacing: 42) {
                         ForEach(artistAlbums) { album in
-                            TVMusicAlbumCard(item: album, store: store, quality: fileQuality?.albums[album.id]) { onOpen(album) }
+                            TVMusicAlbumCard(item: album, store: store, quality: fileQuality?.albums[album.id]) {
+                                returnFocus = .artistAlbum(album.id)
+                                onOpen(album)
+                            }
+                            .focused($focusedControl, equals: .artistAlbum(album.id))
                                 .accessibilityIdentifier("musicItem-\(album.id)")
                         }
                     }
@@ -219,7 +234,7 @@ struct TVMusicDetailView: View {
         if album != nil || artist != nil {
             VStack(alignment: .leading, spacing: 16) {
                 if let album, currentItem.isAudio {
-                    Button { onOpen(album) } label: {
+                    Button { returnFocus = .album; onOpen(album) } label: {
                         Label("Album", glyph: .album, size: 24).frame(maxWidth: .infinity, alignment: .leading)
                     }
                     .buttonStyle(LuminaQuietActionStyle())
@@ -227,7 +242,7 @@ struct TVMusicDetailView: View {
                     .focused($focusedControl, equals: .album)
                 }
                 if let artist {
-                    Button { onOpen(artist) } label: {
+                    Button { returnFocus = .artist; onOpen(artist) } label: {
                         Label("Artist", glyph: .artist, size: 24).frame(maxWidth: .infinity, alignment: .leading)
                     }
                     .buttonStyle(LuminaQuietActionStyle())

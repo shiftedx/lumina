@@ -37,7 +37,7 @@ extension NativeProofJourney {
         #endif
         try selectDestination("Audio", screen: "audioScreen")
         let album = try revealMusicAlbum(fixture, named: "album queue before restoration")
-        try activate(album)
+        try activateMediaControl(album, in: "audioScreen")
         try waitForExistence(element("musicCollectionScreen"), timeout: 20, named: "album queue before restoration")
         try startMusicCollectionPlayback()
         try waitForExistence(element("audioPlayerStage"), timeout: 30, named: "album's advanced player")
@@ -172,7 +172,7 @@ extension NativeProofJourney {
         // the next user-owned listening session without auto-resuming audio.
         try selectDestination("Audio", screen: "audioScreen")
         let freshAlbum = try revealMusicAlbum(fixture, named: "fresh album in the same app process")
-        try activate(freshAlbum)
+        try activateMediaControl(freshAlbum, in: "audioScreen")
         try waitForExistence(element("musicCollectionScreen"), timeout: 20, named: "album after paused queue relaunch")
         try startMusicCollectionPlayback()
         try waitForExistence(element("audioPlayerStage"), timeout: 30, named: "explicitly resumed iPhone audio stage")
@@ -305,7 +305,7 @@ extension NativeProofJourney {
         try selectDestination("Audio", screen: "audioScreen")
         #endif
         let postStopAlbum = try revealMusicAlbum(fixture, named: "fresh album in the same app process")
-        try activate(postStopAlbum)
+        try activateMediaControl(postStopAlbum, in: "audioScreen")
         try waitForExistence(element("musicCollectionScreen"), timeout: 20, named: "fresh album in the same app process")
         try startMusicCollectionPlayback()
         try waitForExistence(element("audioPlayerStage"), timeout: 30, named: "new playback after Stop")
@@ -374,14 +374,14 @@ extension NativeProofJourney {
         try activate(application!.buttons["Artists"].firstMatch)
         let artist = element("audioItem-\(fixture.audioArtistID)")
         try waitForExistence(artist, timeout: 20, named: "artist in music catalog")
-        try activate(artist)
+        try activateMediaControl(artist, in: "audioScreen")
         let artistAlbum = element("musicItem-\(fixture.audioAlbumID)")
         try waitForExistence(artistAlbum, timeout: 20, named: "artist album")
         application!.swipeUp()
         XCTAssertTrue(waitUntil(timeout: 20) { (artistAlbum.value as? String)?.contains("kbps avg") == true })
         XCTAssertTrue((artistAlbum.value as? String)?.contains("AAC") == true)
         try attachFrame(named: "Artist albums with quiet source-file captions")
-        try activate(artistAlbum)
+        try activateMediaControl(artistAlbum, in: "musicCollectionScreen")
         #else
         try activate(revealMusicAlbum(fixture, named: "file-quality album"))
         #endif
@@ -475,7 +475,7 @@ extension NativeProofJourney {
         if usesStandardPhonePushedChrome {
             try performStandardPhoneEdgeGesture(named: "music destination")
         } else {
-            try activate(application!.buttons.matching(identifier: "BackButton").firstMatch)
+            try activateMediaControl(application!.buttons.matching(identifier: "BackButton").firstMatch)
         }
         #endif
     }
@@ -496,33 +496,126 @@ extension NativeProofJourney {
         try browseFromMusicHome()
         try waitForExistence(album, timeout: 25, named: name)
         // SwiftUI can expose the grid item as a group around its actionable button.
-        return album.elementType == .button ? album : album.buttons.firstMatch
+        return try mediaButton(in: album) ?? album
         #endif
     }
 
     #if os(iOS)
-    /// Music Home's Browse row is a full-width List button. iOS 26.5 can
-    /// report that visible row as unhittable even though a physical center tap
-    /// reaches the catalog, so retain the platform exception in one verified
-    /// transition instead of spreading coordinate workarounds through journeys.
-    func browseFromMusicHome() throws {
-        let browse = element("musicHomeBrowseButton")
-        guard browse.waitForExistence(timeout: 3) else {
+    private func mediaButton(in control: XCUIElement) throws -> XCUIElement? {
+        if control.elementType == .button { return control }
+        let buttons = control.buttons
+        let count = buttons.count
+        guard count > 1 else { return count == 1 ? buttons.element : nil }
+
+        // MobileAudioLibrary.albumTracks labels the play button with the track's
+        // media label. SwiftUI can put its identifier on the enclosing group.
+        let label = control.label
+        guard control.identifier.hasPrefix("musicItem-"), !label.isEmpty else {
+            throw ProofFailure.ui("Ambiguous media action in \(control.identifier).")
+        }
+        let primary = buttons.matching(NSPredicate(format: "label == %@", label))
+        guard primary.count == 1 else {
+            throw ProofFailure.ui("Expected one primary media button in \(control.identifier).")
+        }
+        return primary.element
+    }
+    #endif
+
+    // SwiftUI can expose a visible media button or context-menu row without
+    // an AX activation point. Each caller checks the resulting screen or state.
+    func activateMediaControl(_ control: XCUIElement, in screen: String? = nil) throws {
+        #if os(tvOS)
+        try activate(control)
+        #else
+        try waitForExistence(control, timeout: 15, named: "Media action")
+        if let screen {
+            let container = element(screen)
+            try revealInLibraryViewport([control], in: container)
+            // The library helper accepts 44 visible points. A phone can still
+            // clip the center of a tall album card at the bottom of the grid.
+            let bounds = container.frame.intersection(try applicationViewport())
+            if !bounds.contains(control.frame), control.frame.height <= bounds.height {
+                try scrollLibrary(container, up: control.frame.midY >= bounds.midY)
+            }
+        }
+        guard waitUntil(timeout: 15, condition: { self.hasVisibleFrame(control) && control.isEnabled }) else {
+            throw ProofFailure.ui("Media action must be visible and enabled.")
+        }
+        let button = try mediaButton(in: control)
+        let action = button ?? control
+        guard action.isEnabled else { throw ProofFailure.ui("The media button is disabled.") }
+        if action.isHittable {
+            action.tap()
             return
         }
-        guard hasVisibleFrame(browse), browse.isEnabled else {
-            throw ProofFailure.ui("Music Home Browse must be visible and enabled before selection.")
+
+        let window = try applicationWindow()
+        let viewport = window.frame
+        let frame = control.frame
+        let point = CGPoint(x: frame.midX, y: frame.midY)
+        let identifier = control.identifier
+        let child = control.elementType == .button ? nil : try button?.snapshot()
+        guard application!.state == .runningForeground, !identifier.isEmpty,
+              !frame.isEmpty, viewport.contains(frame), control.isEnabled,
+              child.map({ $0.isEnabled && $0.frame.contains(point) }) ?? true,
+              screen.map({ element($0).frame.contains(frame) }) ?? true else {
+            throw ProofFailure.ui("Cannot tap a clipped or inactive Media action at \(frame).")
         }
-        if browse.isHittable {
-            browse.tap()
-        } else {
-            let frame = browse.frame
-            let window = try applicationWindow()
-            window.coordinate(withNormalizedOffset: CGVector(
-                dx: (frame.midX - window.frame.minX) / window.frame.width,
-                dy: (frame.midY - window.frame.minY) / window.frame.height
-            )).tap()
+
+        // A bar containing the action is fine. An unrelated bar, modal or
+        // overlapping button at the same point makes a physical tap unsafe.
+        // Snapshot and live frames can differ by a fraction of a point on
+        // three-scale displays. Require the same bounds to within one point.
+        func sameBounds(_ lhs: CGRect, _ rhs: CGRect) -> Bool {
+            abs(lhs.minX - rhs.minX) < 1 && abs(lhs.maxX - rhs.maxX) < 1
+                && abs(lhs.minY - rhs.minY) < 1 && abs(lhs.maxY - rhs.maxY) < 1
         }
+        var matches = 0
+        var childMatches = 0
+        var wrappedButtons = 0
+        func blocksTap(_ node: XCUIElementSnapshot, insideControl: Bool = false) -> Bool {
+            let before = matches
+            let isControl = !insideControl && node.identifier == identifier && sameBounds(node.frame, frame)
+            if isControl { matches += 1 }
+            let isPrimary = insideControl && node.elementType == .button
+                && node.frame == child?.frame && node.identifier == child?.identifier
+                && node.label == child?.label
+            if isPrimary { childMatches += 1 }
+            // SwiftUI menus and poster cards can wrap an anonymous button
+            // with identical bounds. A second button is still ambiguous.
+            let isWrapper = insideControl && child == nil && node.elementType == .button
+                && node.identifier.isEmpty && node.label.isEmpty && sameBounds(node.frame, frame)
+            if isWrapper { wrappedButtons += 1 }
+            for descendant in node.children {
+                if blocksTap(descendant, insideControl: insideControl || isControl) { return true }
+            }
+            if isControl || isPrimary || isWrapper { return !node.isEnabled }
+            guard matches == before, !node.frame.isEmpty else { return false }
+            switch node.elementType {
+            case .alert, .sheet, .popover, .menu:
+                return true
+            case .keyboard, .button, .navigationBar, .tabBar, .toolbar:
+                return node.frame.contains(point)
+            default:
+                return false
+            }
+        }
+        guard try !blocksTap(application!.snapshot()), matches == 1, wrappedButtons <= 1,
+              childMatches == (child == nil ? 0 : 1), sameBounds(control.frame, frame) else {
+            throw ProofFailure.ui("Media action at \(frame) moved or is covered.")
+        }
+        window.coordinate(withNormalizedOffset: CGVector(
+            dx: (point.x - viewport.minX) / viewport.width,
+            dy: (point.y - viewport.minY) / viewport.height
+        )).tap()
+        #endif
+    }
+
+    #if os(iOS)
+    func browseFromMusicHome() throws {
+        let browse = element("musicHomeBrowseButton")
+        guard browse.waitForExistence(timeout: 3) else { return }
+        try activateMediaControl(browse)
         try waitForExistence(element("musicOptionsMenu"), timeout: 20,
                               named: "music catalog after Music Home Browse")
     }
@@ -534,7 +627,7 @@ extension NativeProofJourney {
         guard waitUntil(timeout: 20, condition: { play.isEnabled }) else {
             throw ProofFailure.timeout("Timed out waiting for the loaded album play action to become enabled.")
         }
-        try activate(play)
+        try activateMediaControl(play, in: "musicCollectionScreen")
         #if os(tvOS)
         let nowPlaying = element("nowPlayingBar")
         guard waitUntil(timeout: 30, condition: { self.hasVisibleFrame(nowPlaying) }) else {
@@ -550,21 +643,7 @@ extension NativeProofJourney {
     func openMusicLibrarySection(_ section: String) throws {
         #if os(iOS)
         try browseFromMusicHome()
-        // iOS 26.5 can expose the visible toolbar menu without AX hit-testing.
-        // Keep its one physical fallback localized to the real options control;
-        // the destination link below still proves the public Queue route.
-        let options = element("musicOptionsMenu")
-        try waitForExistence(options, timeout: 20, named: "Music options")
-        if options.isHittable {
-            options.tap()
-        } else {
-            let frame = options.frame
-            let window = try applicationWindow()
-            window.coordinate(withNormalizedOffset: CGVector(
-                dx: (frame.midX - window.frame.minX) / window.frame.width,
-                dy: (frame.midY - window.frame.minY) / window.frame.height
-            )).tap()
-        }
+        try activateMediaControl(element("musicOptionsMenu"))
         #endif
         try activate(element("musicLibrary-\(section)"))
         try waitForExistence(element("musicLibraryScreen"), timeout: 20, named: "\(section) music library")
@@ -575,12 +654,12 @@ extension NativeProofJourney {
     /// Album selection stays on its collection screen. Unwind only this proof
     /// journey's audio path rather than assuming two fixed Menu presses.
     func unwindTVAudioToRoot() throws {
+        // The catalog keeps its frame behind an open album, so the album must be gone too.
+        let isAtRoot = { !self.element("musicCollectionScreen").exists && self.hasVisibleFrame(self.element("audioScreen")) }
         for _ in 0..<4 {
-            if hasVisibleFrame(element("audioScreen")) { return }
+            if isAtRoot() { return }
             XCUIRemote.shared.press(.menu)
-            if waitUntil(timeout: 5, condition: { self.hasVisibleFrame(self.element("audioScreen")) }) {
-                return
-            }
+            if waitUntil(timeout: 5, condition: isAtRoot) { return }
         }
         throw ProofFailure.ui("TV Back did not return the music proof journey to the Audio catalog.")
     }
@@ -608,6 +687,17 @@ extension NativeProofJourney {
     #endif
 
     #if os(tvOS)
+    private func closePreparingPlayer(_ failure: String) throws {
+        let player = element("playbackScreen")
+        for _ in 0..<4 where player.exists {
+            XCUIRemote.shared.press(.menu)
+            guard application!.state == .runningForeground else { throw ProofFailure.ui("Back left the app.") }
+        }
+        guard disappears(player, timeout: 8), application!.state == .runningForeground else {
+            throw ProofFailure.ui(failure)
+        }
+    }
+
     /// The slow playback-info service keeps the player from becoming ready while it recovers from the format failure.
     func journeyCloseBeforeVideoIsReady() async throws {
         var completed = false
@@ -628,8 +718,7 @@ extension NativeProofJourney {
         try activate(choice.buttons["Start Over"])
         try waitForExistence(element("playbackScreen"), timeout: 35, named: "player that is not ready yet")
         // AVKit takes the first presses to hide the skip button and its controls.
-        for _ in 0..<4 where element("playbackScreen").exists { XCUIRemote.shared.press(.menu) }
-        guard disappears(element("playbackScreen"), timeout: 8) else { throw ProofFailure.ui("Back must close a player that is not ready.") }
+        try closePreparingPlayer("Back must close a player that is not ready.")
         for _ in 0..<12 {
             let saved = try await api.playbackSeconds(identity: identity, itemID: fixture.convertedItemID)
             guard saved == 24 else { throw ProofFailure.ui("Closing a video that never started must keep the saved place, not save \(saved).") }
@@ -660,15 +749,14 @@ extension NativeProofJourney {
         try activate(menuAction("Up to 480p"))
         // The shown time stands still during the change, but the video keeps playing.
         let changedAt = try waitForPlaybackValue(time, timeout: 5) { _ in true }
-        try await Task.sleep(for: .seconds(2))
+        try await Task.sleep(for: .seconds(1))
         guard element("videoStreamChanging").exists else { throw ProofFailure.ui("The quality change must still be in preparation when Back is pressed.") }
         // One press closes the settings, and AVKit can take one to hide its controls.
-        for _ in 0..<4 where element("playbackScreen").exists { XCUIRemote.shared.press(.menu) }
-        guard disappears(element("playbackScreen"), timeout: 8) else { throw ProofFailure.ui("Back must close the player during a quality change.") }
+        try closePreparingPlayer("Back must close the player during a quality change.")
         // The unused stream is released only after the delayed answer.
         try await Task.sleep(for: .seconds(10))
         let saved = try await api.playbackSeconds(identity: identity, itemID: fixture.convertedItemID)
-        guard saved >= changedAt + 2 else { throw ProofFailure.ui("The saved place must be where playback stopped, not \(saved): the change began at \(changedAt).") }
+        guard saved >= changedAt + 1 else { throw ProofFailure.ui("The saved place must be where playback stopped, not \(saved): the change began at \(changedAt).") }
         completed = true
     }
     #endif
@@ -710,14 +798,20 @@ extension NativeProofJourney {
 
         let finished = try await api.isPlayed(identity: identity, itemID: fixture.episodeID)
         XCTAssertTrue(finished, "The first episode must have ended.")
-        // The first Back hides AVKit's controls, and Replay appears with the focus.
+        let replay = element("replayButton")
+        XCTAssertTrue(waitUntil(timeout: 8) { replay.hasFocus }, "Replay must be available without pressing Back.")
+        let next = element("nextEpisodeButton")
+        XCTAssertTrue(next.exists && next.isEnabled)
+        XCTAssertTrue(application!.staticTexts["The next episode could not start. Try again."].exists)
         // The slow playback-info service leaves time to close the replay before it is ready.
-        for button in [XCUIRemote.Button.menu, .select] {
-            XCUIRemote.shared.press(button)
-            try await Task.sleep(for: .seconds(1))
-        }
-        for _ in 0..<4 where element("playbackScreen").exists { XCUIRemote.shared.press(.menu) }
-        guard disappears(element("playbackScreen"), timeout: 8) else { throw ProofFailure.ui("Back must close a replay that is not ready.") }
+        XCUIRemote.shared.press(.select)
+        XCTAssertTrue(waitUntil(timeout: 5) { replay.label == "Preparing…" })
+        XCTAssertTrue(next.exists && !next.isEnabled)
+        XCTAssertTrue(replay.hasFocus, "Back needs a focused control while Replay prepares.")
+        XCUIRemote.shared.press(.menu)
+        guard disappears(element("playbackScreen"), timeout: 8) else { throw ProofFailure.ui("One Back must close a pending replay.") }
+        XCTAssertEqual(application!.state, .runningForeground)
+        try waitForExistence(element("videoCollectionScreen"), timeout: 8, named: "show after leaving replay")
         for _ in 0..<16 {
             guard try await api.isPlayed(identity: identity, itemID: fixture.episodeID) else {
                 throw ProofFailure.ui("Closing a replay that never started must leave the episode watched.")

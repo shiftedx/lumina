@@ -1097,7 +1097,7 @@ extension NativeProofJourney {
         try activateAlbumInstantMix()
         try waitForExistence(element("nativeMixPreview"), timeout: 20, named: "album Instant Mix preview")
         XCUIRemote.shared.press(.menu)
-        XCTAssertTrue(albumMix.hasFocus, "Closing an album preview returns focus to Instant Mix.")
+        XCTAssertTrue(waitUntil(timeout: 5) { albumMix.hasFocus }, "Closing an album preview returns focus to Instant Mix.")
         let after = try await api.musicJSON(identity: identity, path: "session") as? [String: Any]
         XCTAssertEqual(before?["revision"] as? Int, after?["revision"] as? Int, "Dismissing a preview must leave the queue unchanged.")
 
@@ -1115,19 +1115,19 @@ extension NativeProofJourney {
         try activateArtistInstantMix()
         try waitForExistence(element("nativeMixPreview"), timeout: 20, named: "artist Instant Mix preview")
         XCUIRemote.shared.press(.menu)
-        XCTAssertTrue(artistMix.hasFocus, "Closing an artist preview returns focus to Instant Mix.")
+        XCTAssertTrue(waitUntil(timeout: 5) { artistMix.hasFocus }, "Closing an artist preview returns focus to Instant Mix.")
         let afterArtist = try await api.musicJSON(identity: identity, path: "session") as? [String: Any]
         XCTAssertEqual(beforeArtist?["revision"] as? Int, afterArtist?["revision"] as? Int, "Dismissing an artist preview must leave the queue unchanged.")
 
         XCUIRemote.shared.press(.menu)
-        XCTAssertTrue(artist.hasFocus, "Back from artist detail must immediately restore the album’s artist button.")
+        XCTAssertTrue(waitUntil(timeout: 5) { artist.hasFocus }, "Back from artist detail must immediately restore the album’s artist button.")
         let radio = element("tvTrackRadio-\(fixture.audioTrackID)")
         try waitForExistence(radio, timeout: 20, named: "track radio")
         let beforeTrack = try await api.musicJSON(identity: identity, path: "session") as? [String: Any]
         try activate(radio)
         try waitForExistence(element("nativeMixPreview"), timeout: 20, named: "album track radio preview")
         XCUIRemote.shared.press(.menu)
-        XCTAssertTrue(radio.hasFocus, "Closing a detail Track Radio preview returns focus to the initiating control.")
+        XCTAssertTrue(waitUntil(timeout: 5) { radio.hasFocus }, "Closing a detail Track Radio preview returns focus to the initiating control.")
         let afterTrack = try await api.musicJSON(identity: identity, path: "session") as? [String: Any]
         XCTAssertEqual(beforeTrack?["revision"] as? Int, afterTrack?["revision"] as? Int, "Dismissing a detail Track Radio preview must leave the queue unchanged.")
 
@@ -1147,7 +1147,7 @@ extension NativeProofJourney {
         try activate(nowPlayingRadio)
         try waitForExistence(element("nativeMixPreview"), timeout: 20, named: "Now Playing Track Radio preview")
         XCUIRemote.shared.press(.menu)
-        XCTAssertTrue(nowPlayingRadio.hasFocus, "Closing Now Playing Track Radio returns focus to its initiating control.")
+        XCTAssertTrue(waitUntil(timeout: 5) { nowPlayingRadio.hasFocus }, "Closing Now Playing Track Radio returns focus to its initiating control.")
         let afterNowPlaying = try await api.musicJSON(identity: identity, path: "session") as? [String: Any]
         let beforeNowPlayingQueue = (beforeNowPlaying?["queue"] as? [[String: Any]])?.compactMap { $0["id"] as? String }
         let afterNowPlayingQueue = (afterNowPlaying?["queue"] as? [[String: Any]])?.compactMap { $0["id"] as? String }

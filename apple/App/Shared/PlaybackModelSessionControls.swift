@@ -609,11 +609,11 @@ extension PlaybackModel {
                 } catch {
                     recordPlaybackDiagnostic(.reportFailed, requestedPosition: report.seconds, nativeReason: diagnosticReportCode(report.event))
                     syncError = report.request.item.isAudio ? "Listening progress could not sync. Check the server connection." : "Watch progress could not sync. Check the server connection."
-                    // Reports carry no timestamp. Resend a final position once, next, and only when nothing newer is queued for the same title.
+                    // Reports carry no timestamp. Resend a final position once, next, and only when no newer position is queued for the same title.
                     // ponytail: checked per player. A title closed and reopened within the timeout can briefly be
                     // overwritten by the old player's resend; the next progress report corrects it.
                     isRetryingStop = report.event == .stop && !isRetryingStop
-                        && !pendingReports.contains { $0.request.item.id == report.request.item.id }
+                        && !pendingReports.contains { $0.seconds != nil && $0.request.item.id == report.request.item.id }
                     if isRetryingStop { pendingReports.insert(report, at: 0) }
                 }
             }

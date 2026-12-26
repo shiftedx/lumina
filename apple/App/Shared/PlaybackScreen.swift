@@ -1084,9 +1084,7 @@ final class PlaybackModel {
                 try Task.checkCancellation()
                 guard !closed, request.id == failed.id else { throw CancellationError() }
                 let previousSource = videoSource
-                if next.id != failed.id {
-                    enqueue(.stop, paused: true, for: failed, position: failed.startPositionSeconds)
-                }
+                if next.id != failed.id { enqueue(.stop, paused: true, for: failed) }
                 adoptedSessionID = next.id
                 request = next
                 if next.usesServerMediaRecovery { compatibilityRetryRequestID = nil }

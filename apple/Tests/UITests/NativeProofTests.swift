@@ -609,6 +609,7 @@ final class NativePlaybackResumeChoiceTests: NativeProofJourney {
     func testEpisodeResumeStartOverAndCancel() async throws { try await journeyPlaybackResumeChoice(episode: true) }
     #if os(tvOS)
     func testClosingBeforeTheVideoIsReadyKeepsTheSavedPlace() async throws { try await journeyCloseBeforeVideoIsReady() }
+    func testAbandonedQualityChangeKeepsTheSavedPlace() async throws { try await journeyAbandonedQualityChange() }
     #endif
 }
 #if os(tvOS)

@@ -636,6 +636,40 @@ extension NativeProofJourney {
         }
         completed = true
     }
+
+    /// The fixture answers slowly, so Back comes while the new quality is still being prepared.
+    func journeyAbandonedQualityChange() async throws {
+        var completed = false
+        defer { captureScreenshot(succeeded: completed) }
+        let fixture = try loadFixture()
+        let origin = try localOrigin(from: fixture.serverURL)
+        let session = makeTestAPISession(origin: origin)
+        defer { session.invalidateAndCancel() }
+        let api = ProofAPI(origin: origin, session: session)
+        let identity = try await api.authenticate(username: fixture.username, password: fixture.password)
+        try await api.seedProgress(identity: identity, itemID: fixture.convertedItemID, seconds: 24)
+        try launchAndResetSession()
+        try signIn(using: fixture, waitsForAccount: false)
+        try openLibraryItem(id: fixture.convertedItemID)
+        let time = try startPlayback(using: "playButton")
+        _ = try waitForPlaybackValue(time, timeout: 35) { $0 >= 25 }
+        try openTVPlaybackSettings()
+        try activate(element("videoSettingsTab-video"))
+        try activate(element("videoQualityPicker"))
+        try activate(menuAction("Up to 480p"))
+        // The shown time stands still during the change, but the video keeps playing.
+        let changedAt = try waitForPlaybackValue(time, timeout: 5) { _ in true }
+        try await Task.sleep(for: .seconds(2))
+        guard element("videoStreamChanging").exists else { throw ProofFailure.ui("The quality change must still be in preparation when Back is pressed.") }
+        // One press closes the settings, and AVKit can take one to hide its controls.
+        for _ in 0..<4 where element("playbackScreen").exists { XCUIRemote.shared.press(.menu) }
+        guard disappears(element("playbackScreen"), timeout: 8) else { throw ProofFailure.ui("Back must close the player during a quality change.") }
+        // The unused stream is released only after the delayed answer.
+        try await Task.sleep(for: .seconds(10))
+        let saved = try await api.playbackSeconds(identity: identity, itemID: fixture.convertedItemID)
+        guard saved >= changedAt + 2 else { throw ProofFailure.ui("The saved place must be where playback stopped, not \(saved): the change began at \(changedAt).") }
+        completed = true
+    }
     #endif
 
     #if os(tvOS)

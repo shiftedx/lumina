@@ -1124,15 +1124,29 @@ extension NativeProofJourney {
         let radio = element("tvTrackRadio-\(fixture.audioTrackID)")
         try waitForExistence(radio, timeout: 20, named: "track radio")
         let beforeTrack = try await api.musicJSON(identity: identity, path: "session") as? [String: Any]
-        try activate(radio)
+        // Enter the track column before moving across the row to Track Radio.
+        // A diagonal search from Artist can cycle between Play and File details.
+        let track = element("musicItem-\(fixture.audioTrackID)")
+        let second = element("musicItem-\(fixture.audioSecondTrackID)")
+        let details = element("musicFileDetails")
+        XCUIRemote.shared.press(.right)
+        guard waitUntil(timeout: 5, condition: { track.hasFocus || second.hasFocus || details.hasFocus }) else {
+            throw ProofFailure.ui("Right from Artist must enter the track listing.")
+        }
+        if !track.hasFocus { XCUIRemote.shared.press(second.hasFocus ? .up : .down) }
+        XCTAssertTrue(waitUntil(timeout: 5) { track.hasFocus })
+        XCUIRemote.shared.press(.right)
+        XCTAssertTrue(waitUntil(timeout: 5) { radio.hasFocus })
+        XCUIRemote.shared.press(.select)
         try waitForExistence(element("nativeMixPreview"), timeout: 20, named: "album track radio preview")
         XCUIRemote.shared.press(.menu)
         XCTAssertTrue(waitUntil(timeout: 5) { radio.hasFocus }, "Closing a detail Track Radio preview returns focus to the initiating control.")
         let afterTrack = try await api.musicJSON(identity: identity, path: "session") as? [String: Any]
         XCTAssertEqual(beforeTrack?["revision"] as? Int, afterTrack?["revision"] as? Int, "Dismissing a detail Track Radio preview must leave the queue unchanged.")
 
-        let track = element("musicItem-\(fixture.audioTrackID)")
-        try activate(track)
+        XCUIRemote.shared.press(.left)
+        XCTAssertTrue(waitUntil(timeout: 5) { track.hasFocus })
+        XCUIRemote.shared.press(.select)
         let bar = element("nowPlayingBar")
         try waitForExistence(bar, timeout: 30, named: "Now Playing bar")
         try activate(bar)

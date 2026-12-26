@@ -10,11 +10,10 @@ struct TVDetailView: View {
     let onPlayback: (PlaybackRequest) -> Void
 
     @State private var isPreparingPlayback = false
-    @State private var playbackError: String?
-    @State private var stateError: String?
+    /// The line under the buttons: why the last press failed. A failed load only fills it when it is empty.
+    @State private var actionError: String?
     @State private var refreshedItem: MediaItem?
     @State private var relatedItems = [MediaItem]()
-    @State private var detailError: String?
     @State private var isLoadingDetail = true
     @State private var playbackPreparationTask: Task<Void, Never>?
     @State private var playbackPreparationID: UUID?
@@ -36,7 +35,7 @@ struct TVDetailView: View {
                                 .accessibilityIdentifier("movieDetailFacts")
                         }
                         detailActionRow
-                            .overlay(alignment: .bottomLeading) { TVActionErrors { detailStatus } }
+                            .overlay(alignment: .bottomLeading) { TVActionError(message: actionError) }
                     }
                     .focusedValue(\.tvHeroRegion, true)
                     .focusSection()
@@ -90,13 +89,13 @@ struct TVDetailView: View {
         HStack(alignment: .top, spacing: 16) {
             playbackButton
             if !currentItem.isAudio {
-                TVWatchlistButton(item: currentItem, store: store, errorMessage: $stateError)
+                TVWatchlistButton(item: currentItem, store: store, errorMessage: $actionError)
                     .focused($focusedAction, equals: .watchlist)
                 TVDetailOverflowActions(
                     item: currentItem,
                     store: store,
                     isLoading: isLoadingDetail || isPreparingPlayback,
-                    errorMessage: $stateError,
+                    errorMessage: $actionError,
                     onUpdated: { refreshedItem = $0 },
                     onCompatibilityPlayback: { preparePlayback(forceTranscode: true) }
                 )
@@ -130,21 +129,9 @@ struct TVDetailView: View {
         .focused($focusedAction, equals: .play)
     }
 
-    @ViewBuilder private var detailStatus: some View {
-        if let stateError {
-            Label(stateError, glyph: .warning).accessibilityIdentifier("videoStateError")
-        }
-        if let detailError {
-            Label(detailError, glyph: .warning).accessibilityIdentifier("detailStateError")
-        }
-        if let playbackError {
-            Label(playbackError, glyph: .warning).accessibilityIdentifier("playbackError")
-        }
-    }
-
     private func refreshItem() async {
         isLoadingDetail = true
-        detailError = nil
+        actionError = nil
         defer { isLoadingDetail = false }
         do {
             let loaded = try await store.loadItem(item, useCache: true)
@@ -156,7 +143,8 @@ struct TVDetailView: View {
             guard !Task.isCancelled else { return }
             relatedItems = related?.filter { $0.id != loaded.id } ?? []
         } catch {
-            detailError = (error as? LocalizedError)?.errorDescription ?? "The latest title details could not load. Check your connection and try again."
+            guard actionError == nil else { return }
+            actionError = (error as? LocalizedError)?.errorDescription ?? "The latest title details could not load. Check your connection and try again."
         }
     }
 
@@ -166,7 +154,7 @@ struct TVDetailView: View {
         let playbackItem = currentItem
         playbackPreparationID = preparationID
         isPreparingPlayback = true
-        playbackError = nil
+        actionError = nil
         playbackPreparationTask = Task {
             defer { finishPlaybackPreparation(preparationID) }
             do {
@@ -177,7 +165,7 @@ struct TVDetailView: View {
                 return
             } catch {
                 guard !Task.isCancelled, playbackPreparationID == preparationID else { return }
-                playbackError = tvPlaybackFailureMessage(error, store: store, otherwise: forceTranscode
+                actionError = tvPlaybackFailureMessage(error, store: store, otherwise: forceTranscode
                     ? "Compatibility conversion could not start. Check the server and try again."
                     : "Playback could not start. Try Convert for compatibility.")
             }
@@ -226,7 +214,8 @@ struct TVVideoCollectionView: View {
     @State private var isLoadingSeason = false
     @State private var isPreparingPlayback = false
     @State private var errorMessage: String?
-    @State private var stateError: String?
+    /// The line under the buttons: why the last press failed. A failed load only fills it when it is empty.
+    @State private var actionError: String?
     @State private var playbackPreparationTask: Task<Void, Never>?
     @State private var playbackPreparationID: UUID?
     @State private var seasonTask: Task<Void, Never>?
@@ -330,14 +319,7 @@ struct TVVideoCollectionView: View {
                 }
                 collectionActionRow
                     .overlay(alignment: .bottomLeading) {
-                        TVActionErrors {
-                            if let stateError {
-                                Label(stateError, glyph: .warning).accessibilityIdentifier("videoStateError")
-                            }
-                            if let errorMessage, !isLoading {
-                                Label(errorMessage, glyph: .warning).accessibilityIdentifier("collectionError")
-                            }
-                        }
+                        TVActionError(message: actionError)
                     }
             }
         }
@@ -391,12 +373,12 @@ struct TVVideoCollectionView: View {
             .disabled(isPreparingPlayback || selectedEpisode == nil || isLoadingSeason)
             .accessibilityIdentifier("playButton")
             .focused($focusedAction, equals: .play)
-            TVWatchlistButton(item: currentItem, store: store, errorMessage: $stateError)
+            TVWatchlistButton(item: currentItem, store: store, errorMessage: $actionError)
                 .focused($focusedAction, equals: .watchlist)
             TVDetailOverflowActions(
                 item: currentItem, episode: selectedEpisode, store: store,
                 isLoading: isLoading || isPreparingPlayback,
-                errorMessage: $stateError,
+                errorMessage: $actionError,
                 onUpdated: { refreshedItem = $0 },
                 onMarked: { await showMarked() },
                 onCompatibilityPlayback: { preparePlayback(forceTranscode: true) }
@@ -423,7 +405,10 @@ struct TVVideoCollectionView: View {
         if isLoading {
             ProgressView("Loading episodes…").frame(maxWidth: .infinity, minHeight: 220)
         } else if episodes.isEmpty, let errorMessage {
-            TVMessageView(title: "Could not load episodes", message: errorMessage, actionTitle: "Try again") { Task { await load() } }
+            TVMessageView(title: "Could not load episodes", message: errorMessage, actionTitle: "Try again") {
+                actionError = nil
+                Task { await load() }
+            }
         } else {
             VStack(alignment: .leading, spacing: 18) {
                 ScrollView(.horizontal, showsIndicators: false) {
@@ -573,7 +558,10 @@ struct TVVideoCollectionView: View {
             guard !Task.isCancelled else { return }
             relatedItems = related?.filter { $0.id != loaded.id } ?? []
         } catch is CancellationError { return }
-        catch { errorMessage = "Episodes could not load. Check your connection and try again." }
+        catch {
+            errorMessage = "Episodes could not load. Check your connection and try again."
+            if actionError == nil { actionError = errorMessage }
+        }
     }
 
     /// Shows a saved mark on the cards, the Play button and the menu. The selection and the focus stay where they are.
@@ -601,6 +589,7 @@ struct TVVideoCollectionView: View {
         seasonGeneration = generation
         isLoadingSeason = true
         errorMessage = nil
+        actionError = nil
         seasonTask = Task {
             defer { if seasonGeneration == generation { isLoadingSeason = false; seasonTask = nil } }
             do {
@@ -614,6 +603,7 @@ struct TVVideoCollectionView: View {
             catch {
                 guard !Task.isCancelled, seasonGeneration == generation else { return }
                 errorMessage = "This season could not load. Try again."
+                actionError = errorMessage
             }
         }
     }
@@ -678,6 +668,7 @@ struct TVVideoCollectionView: View {
         playbackPreparationID = preparationID
         isPreparingPlayback = true
         errorMessage = nil
+        actionError = nil
         playbackPreparationTask = Task {
             defer { finishPlaybackPreparation(preparationID) }
             do {
@@ -690,7 +681,7 @@ struct TVVideoCollectionView: View {
             } catch is CancellationError { return }
             catch {
                 guard !Task.isCancelled, playbackPreparationID == preparationID else { return }
-                errorMessage = tvPlaybackFailureMessage(error, store: store, otherwise: "Playback could not start. Try Convert for compatibility.")
+                actionError = tvPlaybackFailureMessage(error, store: store, otherwise: "Playback could not start. Try Convert for compatibility.")
             }
         }
     }
@@ -839,15 +830,20 @@ private struct TVDetailCastMember: View {
 }
 
 /// Says why an action failed on a line of its own under the buttons, in the space below them, so the buttons stay put.
-private struct TVActionErrors<Content: View>: View {
-    @ViewBuilder let content: Content
+/// That space holds one line before the next heading and its focus fill.
+private struct TVActionError: View {
+    let message: String?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) { content }
-            .font(TVTypography.metadata)
-            .foregroundStyle(LuminaTheme.accentInk)
-            .frame(width: 1_200, alignment: .leading)
-            .alignmentGuide(.bottom) { $0[.top] - 8 }
+        VStack {
+            if let message { Label(message, glyph: .warning).accessibilityIdentifier("videoStateError") }
+        }
+        .font(TVTypography.metadata)
+        .foregroundStyle(LuminaTheme.accentInk)
+        .lineLimit(1)
+        .frame(width: 1_200, alignment: .leading)
+        // Outside the condition: the overlay does not see a guide set inside it.
+        .alignmentGuide(.bottom) { $0[.top] - 8 }
     }
 }
 
@@ -890,24 +886,31 @@ private struct TVWatchlistButton: View {
     var body: some View {
         Button {
             guard let watchlist else { return }
-            Task { await watchlist.set(itemID: item.id, included: !watchlist.isIncluded) }
+            errorMessage = nil
+            Task {
+                await watchlist.set(itemID: item.id, included: !watchlist.isIncluded)
+                if let message = watchlist.errorMessage { errorMessage = message }
+            }
         } label: {
-            Label(watchlist?.isIncluded == true ? "In watchlist" : "Add to watchlist",
+            Label(watchlist?.isSaving == true ? "Saving…" : watchlist?.isIncluded == true ? "In watchlist" : "Add to watchlist",
                   glyph: .bookmark, variant: watchlist?.isIncluded == true ? .solid : .outline)
-                .frame(minWidth: 190)
+                // Fits every text, so that More keeps its place.
+                .frame(minWidth: 244)
         }
         .buttonStyle(LuminaQuietActionStyle(mediaOverlay: true))
         .focused($isFocused)
         .controlSize(.large)
-        .disabled(watchlist == nil || watchlist?.isLoading == true || watchlist?.isSaving == true || watchlist?.errorMessage != nil)
+        // Never disabled: that drops the focus, and Back with nothing focused leaves the app. A press after a
+        // failure tries again; the server accepts a title that is already in the watchlist.
         .accessibilityIdentifier("videoWatchlistButton")
         .accessibilityValue(watchlist?.isIncluded == true ? "In watchlist" : "Not in watchlist")
         .accessibilityHint(watchlist?.isIncluded == true ? "Remove from your watchlist" : "Save to your watchlist")
-        .onChange(of: watchlist?.errorMessage) { _, message in errorMessage = message }
         .task(id: item.id + (store.session?.accessToken ?? "")) {
             let model = LuminaWatchlist(session: store.session)
             watchlist = model
+            errorMessage = nil
             await model.load(itemID: item.id)
+            if !Task.isCancelled, errorMessage == nil { errorMessage = model.errorMessage }
         }
     }
 }

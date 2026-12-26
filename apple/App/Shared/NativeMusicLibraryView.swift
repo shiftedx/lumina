@@ -559,7 +559,12 @@ private struct NativeMusicTrackLabel: View {
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 4) {
                 Text(item.name).font(.headline).lineLimit(2)
-                Text(item.displaySubtitle).font(.caption).foregroundStyle(LuminaTheme.muted).lineLimit(1)
+                Text(item.displaySubtitle).font(.caption).lineLimit(1)
+                    #if os(tvOS)
+                    .opacity(0.7)
+                    #else
+                    .foregroundStyle(LuminaTheme.muted)
+                    #endif
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }

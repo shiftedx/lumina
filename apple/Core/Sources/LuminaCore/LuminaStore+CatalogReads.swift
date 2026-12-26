@@ -48,16 +48,22 @@ extension LuminaStore {
         guard !trimmed.isEmpty else { return [] }
         guard let active = session else { throw LuminaError.notSignedIn }
         do {
-            let page = try await client.items(
-                origin: active.serverURL,
-                token: active.accessToken,
-                deviceID: active.deviceID,
-                search: trimmed,
-                start: 0,
-                types: "Movie,Series,Episode,MusicAlbum,MusicArtist,Audio"
-            )
-            guard !Task.isCancelled, isCurrent(active) else { throw LuminaError.notSignedIn }
-            return page.items.prefix(50).map { $0 }
+            // Mixed type requests use ranked video search. The music endpoint
+            // lists tracks only when Audio is the sole requested type.
+            @Sendable func search(_ types: String) async throws -> [MediaItem] {
+                try await client.items(origin: active.serverURL, token: active.accessToken,
+                    deviceID: active.deviceID, search: trimmed, start: 0, types: types).items
+            }
+            async let videos = search("Movie,Series,Episode")
+            async let collections = search("MusicAlbum,MusicArtist")
+            async let tracks = search("Audio")
+            let items = try await videos + collections + tracks
+            try Task.checkCancellation()
+            guard isCurrent(active) else { throw LuminaError.notSignedIn }
+            // Keep server order within each group, with exact titles ahead of related hits.
+            let exact = items.filter { $0.name.localizedCaseInsensitiveCompare(trimmed) == .orderedSame }
+            let related = items.filter { $0.name.localizedCaseInsensitiveCompare(trimmed) != .orderedSame }
+            return Array((exact + related).prefix(50))
         } catch {
             if isCurrent(active), let failure = error as? LuminaError,
                failure == .http(401) || failure == .http(403) {

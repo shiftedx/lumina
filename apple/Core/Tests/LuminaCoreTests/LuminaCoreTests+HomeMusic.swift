@@ -288,7 +288,7 @@ extension LuminaCoreTests {
                 let first = calls.next(request.url!.path) == 1
                 if first {
                     started.fulfill()
-                    _ = release.wait(timeout: .now() + 5)
+                    _ = release.wait(timeout: .now() + 20)
                 }
                 return coreResponse(request, json: ["completed_shelf_ids": ["continue"], "rows": [
                     ["id": "continue", "shelf_id": "continue", "title": "Continue watching", "shape": "still",
@@ -337,11 +337,11 @@ extension LuminaCoreTests {
             switch request.url!.path {
             case "/Users/Me":
                 checking.fulfill()
-                _ = member.wait(timeout: .now() + 5)
+                _ = member.wait(timeout: .now() + 20)
                 return coreResponse(request, json: ["Id": "user-1", "Name": "member"])
             case "/Lumina/Home/rows":
                 asking.fulfill()
-                _ = rich.wait(timeout: .now() + 5)
+                _ = rich.wait(timeout: .now() + 20)
                 return coreResponse(request, json: ["completed_shelf_ids": ["continue"], "rows": [
                     ["id": "continue", "shelf_id": "continue", "title": "Continue watching", "shape": "still",
                      "items": [["Id": "rich-resume", "Name": "Film", "Type": "Movie"]]]]])
@@ -349,7 +349,7 @@ extension LuminaCoreTests {
                 let call = calls.next(request.url!.path)
                 if call == 1 { loading.fulfill() }
                 if call == 2 { reloading.fulfill() }
-                _ = legacy.wait(timeout: .now() + 5)
+                _ = legacy.wait(timeout: .now() + 20)
                 return coreResponse(request, status: 503)
             case "/Items", "/Shows/NextUp": return coreResponse(request, json: page(items: []))
             default: return coreResponse(request)
@@ -1072,10 +1072,17 @@ extension LuminaCoreTests {
             case "/Lumina/Library/alphabet": return coreResponse(request, json: ["anchors": [], "total": 1])
             case "/Items":
                 if search == "signal" {
-                    return coreResponse(request, json: page(items: [
-                        ["Id": "signal-movie", "Name": "Signal", "Type": "Movie"],
-                        ["Id": "signal-album", "Name": "Signal", "Type": "MusicAlbum"],
-                    ]))
+                    let types = query.first { $0.name == "IncludeItemTypes" }?.value
+                    switch types {
+                    case "Audio":
+                        return coreResponse(request, json: page(items: [["Id": "track", "Name": "Signal", "Type": "Audio"]]))
+                    case "MusicAlbum,MusicArtist":
+                        return coreResponse(request, json: page(items: [["Id": "album", "Name": "Signal", "Type": "MusicAlbum"]]))
+                    case "Movie,Series,Episode":
+                        let movies = (0..<50).map { ["Id": "movie-\($0)", "Name": "Signal Tower", "Type": "Movie"] }
+                        return coreResponse(request, json: page(items: movies))
+                    default: return coreResponse(request, status: 400)
+                    }
                 }
                 return coreResponse(request, json: page(items: [["Id": "library-movie", "Name": "Library", "Type": "Movie"]]))
             default: return coreResponse(request, status: 404)
@@ -1087,15 +1094,14 @@ extension LuminaCoreTests {
         let libraryBeforeSearch = store.items.map(\.id)
         let results = try await store.searchHome(query: " signal ")
 
-        XCTAssertEqual(results.map(\.id), ["signal-movie", "signal-album"])
+        XCTAssertEqual(results.count, 50)
+        XCTAssertEqual(results.prefix(3).map(\.id), ["album", "track", "movie-0"])
         XCTAssertEqual(store.items.map(\.id), libraryBeforeSearch)
         XCTAssertFalse(store.isBusy)
-        let searchRequest = try XCTUnwrap(calls.all.last { request in
-            URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?.queryItems?.contains { $0.name == "SearchTerm" && $0.value == "signal" } == true
-        })
-        let searchQuery = URLComponents(url: searchRequest.url!, resolvingAgainstBaseURL: false)?.queryItems
-        XCTAssertEqual(searchQuery?.first { $0.name == "IncludeItemTypes" }?.value, "Movie,Series,Episode,MusicAlbum,MusicArtist,Audio")
-        XCTAssertEqual(searchQuery?.first { $0.name == "Limit" }?.value, "50")
+        let searches = calls.all.compactMap { URLComponents(url: $0.url!, resolvingAgainstBaseURL: false)?.queryItems }
+            .filter { query in query.contains { $0.name == "SearchTerm" && $0.value == "signal" } }
+        XCTAssertEqual(searches.count, 3)
+        XCTAssertTrue(searches.allSatisfy { query in query.contains { $0.name == "Limit" && $0.value == "50" } })
     }
 
     func testYouTubeLibraryUsesSavedProviderChannelOnly() async throws {

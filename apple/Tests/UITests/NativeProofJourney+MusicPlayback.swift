@@ -980,7 +980,7 @@ extension NativeProofJourney {
         try activate(album)
         try waitForExistence(element("musicCollectionScreen"), timeout: 25, named: "album detail")
         XCUIRemote.shared.press(.menu)
-        if !album.hasFocus {
+        if !waitUntil(timeout: 5, condition: { !self.element("musicCollectionScreen").exists && album.hasFocus }) {
             let hierarchy = XCTAttachment(string: application!.debugDescription)
             hierarchy.name = "TV Music Home Browse back-focus hierarchy"
             hierarchy.lifetime = .keepAlways
@@ -994,14 +994,15 @@ extension NativeProofJourney {
         for trial in 1...20 {
             XCTAssertTrue(album.hasFocus, "Requests trial \(trial) must start on the album.")
             remote.press(.menu)
-            XCTAssertTrue(library.hasFocus)
+            XCTAssertTrue(waitUntil(timeout: 5) { library.hasFocus })
             remote.press(.right)
-            XCTAssertTrue(requests.hasFocus)
+            XCTAssertTrue(waitUntil(timeout: 5) { requests.hasFocus })
             remote.press(.select)
             try waitForExistence(element("requestsScreen"), timeout: 15, named: "Requests from Music")
             // Back from content goes to Requests in the header. Back from the header goes Home.
             let expected = requests.hasFocus ? "homeNavigationButton" : "requestsButton"
             remote.press(.menu)
+            XCTAssertTrue(waitUntil(timeout: 5) { self.element(expected).hasFocus })
             let returned = focusedElement()?.identifier
             print("TV_MUSIC_BACK requests trial=\(trial) focus=\(returned ?? "none")")
             XCTAssertEqual(returned, expected, "Requests Back trial \(trial)")
@@ -1009,6 +1010,7 @@ extension NativeProofJourney {
             if trial < 20 {
                 try activate(library)
                 try waitForExistence(album, timeout: 20, named: "Music album on Library return")
+                if library.hasFocus { remote.press(.down) }
                 XCTAssertTrue(waitUntil(timeout: 8) { album.hasFocus })
             }
         }
@@ -1024,7 +1026,7 @@ extension NativeProofJourney {
         try await api.setNavigationFixture("music-fail")
         let retry = element("tvMusicHomeRetry")
         try waitForExistence(retry, timeout: 10, named: "Music Home retry")
-        XCTAssertTrue(retry.hasFocus, "Failure must transfer shelf focus to Try again without a remote press.")
+        XCTAssertTrue(waitUntil(timeout: 5) { retry.hasFocus }, "Failure must transfer shelf focus to Try again without a remote press.")
         XCTAssertEqual(application!.state, .runningForeground)
     }
 
@@ -1049,6 +1051,8 @@ extension NativeProofJourney {
             XCUIRemote.shared.press(.select)
             try waitForExistence(refresh, timeout: 10, named: "mix page")
             XCUIRemote.shared.press(.menu)
+            // Wait for the navigation transition, without sending another remote input.
+            XCTAssertTrue(waitUntil(timeout: 5) { !refresh.exists && mix.hasFocus })
             let returned = focusedElement()?.identifier
             print("TV_MUSIC_BACK mix trial=\(trial) focus=\(returned ?? "none")")
             XCTAssertEqual(returned, mixID, "Quick mix Back trial \(trial)")

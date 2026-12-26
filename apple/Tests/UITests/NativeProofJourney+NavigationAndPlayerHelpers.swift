@@ -29,7 +29,8 @@ extension NativeProofJourney {
             // In portrait the iPad puts Account inside Home’s Browse menu.
             if waitsForAccount, UIDevice.current.userInterfaceIdiom == .pad {
                 let browse = element("homeBrowseMenu")
-                if hasVisibleFrame(browse), browse.isEnabled, browse.isHittable { return true }
+                // The floating menu is opened by its visible frame in openMobileHomeBrowseMenu().
+                if hasVisibleFrame(element("homeScreen")), hasVisibleFrame(browse), browse.isEnabled { return true }
             }
             let control = waitsForAccount ? destinationControl("Account") : element("homeScreen")
             return hasVisibleFrame(control) && control.isEnabled && (!waitsForAccount || control.isHittable)

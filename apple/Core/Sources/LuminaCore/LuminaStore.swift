@@ -1154,7 +1154,7 @@ public struct PlaybackRefresh: Equatable, Sendable {
     private func loadHome(clearsError: Bool, compatibilityShelves: Set<HomeShelfID> = [.continueWatching, .nextUp, .newInLibrary],
                           includesNavigation: Bool = true) async {
         guard !Task.isCancelled else { return }
-        if homeGeneration > 0 { metadataCache?.clear() }
+        if homeGeneration > 0 { metadataCache?.clear(afterChange: false) }
         homeGeneration += 1
         let generation = homeGeneration
         homeTask?.cancel()

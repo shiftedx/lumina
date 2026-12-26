@@ -11,7 +11,7 @@ final class MediaMetadataCache {
         let items: [MediaItem]
     }
 
-    /// Make the key before asking the server: `store` drops an answer asked for before the last `clear`.
+    /// Make the key before asking the server: `store` drops an answer asked for before the last change.
     struct Key {
         let url: URL
         let asked: ContinuousClock.Instant
@@ -71,8 +71,9 @@ final class MediaMetadataCache {
         await disk.store(data, for: key, generation: owner)
     }
 
-    func clear() {
-        clearedAt = .now
+    /// A change is a mark, a playback or another session. A Home reload is not: answers already asked for stay good.
+    func clear(afterChange: Bool = true) {
+        if afterChange { clearedAt = .now }
         memory.removeAllObjects()
         generation = disk.invalidate()
         disk.scheduleRemoval()

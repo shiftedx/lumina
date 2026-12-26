@@ -56,10 +56,22 @@ extension LuminaCoreTests {
         let saved = LuminaSession(serverURL: URL(string: "http://127.0.0.1:8765")!, accessToken: "test-token",
                                   userID: "user-1", username: "member", serverName: "Lumina", deviceID: "test-device")
         let requests = RequestRecorder()
+        let richRowsJSON: [[String: Any]] = [
+            ["id": "continue", "shelf_id": "continue", "title": "Continue watching", "shape": "still",
+             "items": [["Id": "rich-resume", "Name": "Rich resume", "Type": "Movie"]]],
+            ["id": "next", "shelf_id": "next_up", "title": "Next up", "shape": "still",
+             "items": [["Id": "rich-next", "Name": "Rich next", "Type": "Episode"]]],
+            ["id": "arrivals", "shelf_id": "new_in_library", "title": "New in your library", "shape": "poster",
+             "items": [["Id": "rich-arrival", "Name": "Rich arrival", "Type": "Series"]]],
+        ]
+        let richCalls = PathCounter()
         MockURLProtocol.handler = { request in
             requests.append(request)
             switch request.url!.path {
             case "/Users/Me": return coreResponse(request, json: ["Id": "user-1", "Name": "member"])
+            case "/Lumina/Home/rows":
+                return coreResponse(request, status: richCalls.next(request.url!.path) == 1 ? 200 : 503,
+                                    json: ["completed_shelf_ids": ["continue", "next_up"], "rows": richRowsJSON])
             case "/Items": return coreResponse(request, json: page(items: [["Id": "legacy-recent", "Name": "Legacy recent", "Type": "Movie"]]))
             case "/UserItems/Resume": return coreResponse(request, json: page(items: [["Id": "legacy-resume", "Name": "Legacy resume", "Type": "Movie"]]))
             case "/Shows/NextUp": return coreResponse(request, json: page(items: [["Id": "legacy-next", "Name": "Legacy next", "Type": "Episode"]]))
@@ -70,14 +82,7 @@ extension LuminaCoreTests {
         let store = LuminaStore(client: LuminaClient(configuration: mockConfiguration()), credentials: TestCredentials(session: saved))
         await store.restore()
 
-        let richRows = try JSONDecoder().decode([HomeFeedRow].self, from: json([
-            ["id": "continue", "shelf_id": "continue", "title": "Continue watching", "shape": "still",
-             "items": [["Id": "rich-resume", "Name": "Rich resume", "Type": "Movie"]]],
-            ["id": "next", "shelf_id": "next_up", "title": "Next up", "shape": "still",
-             "items": [["Id": "rich-next", "Name": "Rich next", "Type": "Episode"]]],
-            ["id": "arrivals", "shelf_id": "new_in_library", "title": "New in your library", "shape": "poster",
-             "items": [["Id": "rich-arrival", "Name": "Rich arrival", "Type": "Series"]]],
-        ]))
+        let richRows = try JSONDecoder().decode([HomeFeedRow].self, from: json(richRowsJSON))
         let expected: Set<HomeShelfID> = [.continueWatching, .nextUp]
         let beforeAdoption = requests.all.count
         let missing = await store.adoptRichHomeRows(richRows, completedShelfIDs: expected, requestedAt: .now,
@@ -104,9 +109,14 @@ extension LuminaCoreTests {
         XCTAssertEqual(Set(fallbackPaths), ["/Shows/NextUp"])
         XCTAssertFalse(fallbackPaths.contains("/Lumina/Settings/navigation"), "Home owns the single navigation refresh.")
 
+        let feed = LuminaHomeFeed(session: saved, client: LuminaClient(configuration: mockConfiguration()))
+        await feed.load()
+        await feed.load()
+        XCTAssertFalse(feed.lastLoadSucceeded)
+        XCTAssertEqual(feed.rows.count, 3, "The failed refresh keeps the rows it had.")
         let beforeFailedRefreshFallback = requests.all.count
         let missingAfterFailedRichRefresh = await store.reconcileRichHomeRows(
-            from: LuminaHomeFeed(), expectedCompatibilityShelves: expected
+            from: feed, expectedCompatibilityShelves: expected
         )
         XCTAssertEqual(missingAfterFailedRichRefresh, expected,
                        "A retained rich snapshot must not suppress warm compatibility refresh after its request failed.")
@@ -165,6 +175,66 @@ extension LuminaCoreTests {
         _ = await store.reconcileRichHomeRows(from: feed, expectedCompatibilityShelves: [.continueWatching])
         let fresh = await cache.items(for: key)
         XCTAssertEqual(fresh?.map(\.id), ["after-mark"], "Rows asked for after the mark are still kept.")
+    }
+
+    func testRichHomeRowsAreKeptWhenTheLaunchReloadOverlapsThem() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let saved = LuminaSession(serverURL: URL(string: "http://127.0.0.1:8765")!, accessToken: "test-token",
+                                  userID: "user-1", username: "member", serverName: "Lumina", deviceID: "test-device")
+        let checking = expectation(description: "The launch member check is in flight")
+        let asking = expectation(description: "The rich Home request is in flight")
+        let loading = expectation(description: "Home's own legacy load is in flight")
+        let reloading = expectation(description: "The launch reload is in flight")
+        let member = DispatchSemaphore(value: 0)
+        let rich = DispatchSemaphore(value: 0)
+        let legacy = DispatchSemaphore(value: 0)
+        defer { for _ in 0..<4 { legacy.signal() } }
+        let calls = PathCounter()
+        HomeDelayedURLProtocol.handler = { request in
+            switch request.url!.path {
+            case "/Users/Me":
+                checking.fulfill()
+                _ = member.wait(timeout: .now() + 5)
+                return coreResponse(request, json: ["Id": "user-1", "Name": "member"])
+            case "/Lumina/Home/rows":
+                asking.fulfill()
+                _ = rich.wait(timeout: .now() + 5)
+                return coreResponse(request, json: ["completed_shelf_ids": ["continue"], "rows": [
+                    ["id": "continue", "shelf_id": "continue", "title": "Continue watching", "shape": "still",
+                     "items": [["Id": "rich-resume", "Name": "Film", "Type": "Movie"]]]]])
+            case "/UserItems/Resume":
+                let call = calls.next(request.url!.path)
+                if call == 1 { loading.fulfill() }
+                if call == 2 { reloading.fulfill() }
+                _ = legacy.wait(timeout: .now() + 5)
+                return coreResponse(request, status: 503)
+            case "/Items", "/Shows/NextUp": return coreResponse(request, json: page(items: []))
+            default: return coreResponse(request)
+            }
+        }
+        let cache = MediaMetadataCache(directory: directory)
+        let client = LuminaClient(configuration: homeConfiguration())
+        let store = LuminaStore(client: client, credentials: TestCredentials(session: saved), metadataCache: cache,
+                                connectivity: LuminaConnectivity(status: .online, monitoringEnabled: false))
+        let feed = LuminaHomeFeed(session: saved, client: client)
+        // The launch order: Home loads with the retained session while restore still checks it.
+        let restoring = Task { await store.restore() }
+        await fulfillment(of: [checking], timeout: 2)
+        let rows = Task { await feed.load() }
+        let shelves = Task { await store.loadHomeFallback(for: [.continueWatching]) }
+        await fulfillment(of: [asking, loading], timeout: 2)
+        member.signal()
+        await fulfillment(of: [reloading], timeout: 2)
+        rich.signal()
+        await rows.value
+
+        _ = await store.reconcileRichHomeRows(from: feed, expectedCompatibilityShelves: [.continueWatching])
+
+        let kept = await cache.items(for: MediaMetadataCache.key("home/resumeItems", session: saved))
+        XCTAssertEqual(kept?.map(\.id), ["rich-resume"], "A Home reload is not a mark, so the next launch still has the shelf.")
+        await shelves.value
+        await restoring.value
     }
 
     func testHomeFallbackJoinsAnInFlightHomeLoadInsteadOfRestartingIt() async throws {

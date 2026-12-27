@@ -1,10 +1,16 @@
+import { useStableCallback } from './app/useStableCallback';
+export { useStableCallback } from './app/useStableCallback';
+import { CollectionAnnouncer } from './app/CollectionAnnouncer';
+import { musicDestination, rememberMusicDestination } from './app/musicDestination';
+export { CollectionAnnouncer, collectionLoadAnnouncement } from './app/CollectionAnnouncer';
+export { musicDestination, rememberMusicDestination } from './app/musicDestination';
 import { collectExploreResults, EXPLORE_PAGE, EXPLORE_MAX, NO_EXPLORE_RESULTS, type ExploreResults } from './app/exploreResults';
 import type { PhotosRoute } from './features/photos/routes';
 import { WatchFullscreenHost } from './fullscreenHost';
 import { AccessProvider, allStreamingBlocked, BlockedSurface, providerBlocked, TimeLeftNotice, useMyAccess, watchGate, WatchStopState } from './features/access/access';
 import { StreamingProvidersProvider, type OptionalProvider } from './features/streaming/providers';
 import { SurfaceBoundary } from './app/SurfaceBoundary';
-import { type ComponentType, type ReactNode, lazy, Suspense, useCallback, useEffect, useInsertionEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { type ComponentType, type ReactNode, lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 import { ApiRequestError, keepaliveWritesSettled, updateDisplayName, clearSearchHistory, deleteSearchHistoryEntry, getSearchHistory, recordSearchHistory, redeemInvitation, redeemPasswordReset, cancelJob, clearCompletedJobs, clearPlaybackProgress, completeOnboarding, createAutomation, createLibraryTag, deleteAutomation, deleteLibraryTag, getChannelSuggestions, getHomeRecommendations, getLibraryItem, getLiveDiscovery, getMemberInterests, getPlaybackProgress, getPopularDiscovery, getSuppressions, hideContinueWatching, listAutomations, listLibraryTags, loginSession, logoutSession, pauseAutomation, restoreSuppression, resumeAutomation, retryAcquisitionEntry, retryJob, runAutomation, searchChannels, searchLibrary, setAutomationAutoDownload, sourceSearch, skipOnboarding, suppressRecommendation, unhideContinueWatching, updateLibraryItemVisibility, updateMemberInterests, updateMySettings, updatePlaybackProgress } from './api';
 import { type SearchHistoryEntry, type CategoryChannelSuggestions, type ChannelCandidate, type DownloadJob, type FollowChannelRequest, type LibraryItem, type LiveSnapshot, type WatchQueueEntry, type MemberInterests, type MemberOnboardingState, type MemberRecommendationSnapshot, type OnboardingStatus, type PlaybackProgress, type PopularSnapshot, type RemotePlaybackCachePreferences, type SourceAutomation, type SuppressRecommendationInput, type SuppressionList, type TitleCategory, type TitleSummary, type TitleType, type UserProfile, type UserTag, type YouTubeSearchResult } from './types';
@@ -12,7 +18,7 @@ import { flushRecoEvents, recordRecoOpen, resetRecoEvents } from './features/rec
 import { RecoFeedbackProvider } from './features/reco/recoFeedback';
 import { ArtActionsProvider } from './features/gallery/ArtMenu';
 import { followHadSuppression, type RecoFeedback, type RecoTarget, relatedDropPredicate } from './features/reco/recoModel';
-import { classifySessionLoadProblem, type CollectionLoadProblem, type CollectionLoadState, type PlaybackPrefs, useAuthenticatedWorkspace } from './workspace';
+import { classifySessionLoadProblem, type CollectionLoadProblem, type PlaybackPrefs, useAuthenticatedWorkspace } from './workspace';
 import { canDeleteLibraryFile, isUrl, readString, withHistoryEntry } from './luminaModel';
 import { createSessionGuardedChannelSubscriptionCommands, findChannelBySource, normalizeChannelAddress, resolveChannelAddressCandidate } from './channelSubscriptions';
 import { LibraryCurationControls } from './LibraryCurationControls';
@@ -159,26 +165,6 @@ export function preloadLikelySurfaces(pathname = window.location.pathname): void
 const surfaceLoading = <div className="g-route-loading"><div aria-hidden="true" className="g-route-loading-masthead" /><Skeleton count={3} label="Loading…" shape="row" /></div>;
 const CommandPalette = preloadableSurface(() => import('./features/palette/CommandPalette').then((module) => module.default));
 
-const MUSIC_DESTINATION = /^(view=(albums|artists|saved)|pane=(home|playlists))$/;
-
-// Store only an explicit browse destination, never searches, filters or catalog IDs.
-export function rememberMusicDestination(owner: string, wall: string) {
-  const key = `lumina.music.destination.${owner}`;
-  const destination = wall.split('&', 1)[0];
-  try {
-    if (MUSIC_DESTINATION.test(destination)) localStorage.setItem(key, destination);
-    else localStorage.removeItem(key);
-  } catch { /* Browsing still works with storage denied. */ }
-}
-
-export function musicDestination(owner: string) {
-  try {
-    const wall = localStorage.getItem(`lumina.music.destination.${owner}`);
-    if (wall && MUSIC_DESTINATION.test(wall)) return wall;
-  } catch { /* Storage is optional. */ }
-  return undefined;
-}
-
 /** The active Library lens with its wall query, a title, or a Collections page. */
 type LibraryLocation = { view?: LibraryLens; wall?: string; titleId?: string; season?: number; edit?: boolean; tab?: EditorTab; collections?: 'list' | 'detail'; collectionId?: string; create?: 'collection' | 'smart' };
 function libraryLocationOf(route: AppRoute): LibraryLocation {
@@ -194,56 +180,6 @@ function libraryLocationOf(route: AppRoute): LibraryLocation {
   return route.wall ? { view: route.view, wall: route.wall } : { view: route.view };
 }
 
-
-
-export function collectionLoadAnnouncement(label: string, state: CollectionLoadState, retrying = false): string {
-  if (retrying) return `Retrying ${label}.`;
-  switch (state) {
-    case 'loading': return `Loading ${label}.`;
-    case 'empty': return `${label} loaded with no items.`;
-    case 'ready': return `${label} loaded.`;
-    case 'stale': return `${label} is showing last-known data while recovery is available.`;
-    case 'offline': return `${label} is offline. A retry is available.`;
-    case 'failed': return `${label} failed to load. A recovery action is available.`;
-  }
-}
-
-export function CollectionAnnouncer({ libraryState, libraryRetrying, jobsState, jobsRetrying }: {
-  libraryState: CollectionLoadState;
-  libraryRetrying: boolean;
-  jobsState: CollectionLoadState;
-  jobsRetrying: boolean;
-}) {
-  const [announcement, setAnnouncement] = useState('');
-  const previousRef = useRef<{ library: string; jobs: string } | null>(null);
-  useEffect(() => {
-    const next = {
-      library: collectionLoadAnnouncement('Library', libraryState, libraryRetrying),
-      jobs: collectionLoadAnnouncement('Downloads', jobsState, jobsRetrying),
-    };
-    const previous = previousRef.current;
-    previousRef.current = next;
-    const changes = previous
-      ? [previous.library !== next.library ? next.library : null, previous.jobs !== next.jobs ? next.jobs : null].filter(Boolean)
-      : [next.library, next.jobs];
-    if (changes.length) setAnnouncement(changes.join(' '));
-  }, [jobsRetrying, jobsState, libraryRetrying, libraryState]);
-  return <div aria-atomic="true" aria-live="polite" className="sr-only" role="status">{announcement}</div>;
-}
-
-// Returns a referentially stable wrapper that always calls the latest callback,
-// so handlers closing over changing state can be passed to memoized rows without
-// defeating their memoization. The latest callback is captured in an insertion
-// effect (the useEvent RFC pattern) rather than during render, so a discarded
-// concurrent render can never leave a stale callback behind. The wrapper is only
-// invoked from event handlers, after the effect has committed.
-export function useStableCallback<A extends unknown[], R>(callback: (...args: A) => R): (...args: A) => R {
-  const ref = useRef(callback);
-  useInsertionEffect(() => {
-    ref.current = callback;
-  });
-  return useCallback((...args: A) => ref.current(...args), []);
-}
 
 
 function useMediaQuery(query: string): boolean {

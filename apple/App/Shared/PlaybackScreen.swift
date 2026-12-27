@@ -130,8 +130,9 @@ struct PlaybackScreen: View {
                 #if os(tvOS)
                 Group {
                     if playback.hasFinished {
-                        finishedVideo
+                        finishedVideo.onExitCommand { finish() }
                     } else {
+                        // AVKit owns Back during playback and delegates dismissal.
                         TVNativeVideoPlayer(playback: playback,
                                             swipeEnabled: scenePhase == .active && !videoSettingsVisible && displayedError == nil,
                                             videoGravity: videoGravity,
@@ -140,8 +141,6 @@ struct PlaybackScreen: View {
                             .ignoresSafeArea()
                     }
                 }
-                // AVKit consumes Back for its own controls. Catch unhandled presses after Skip intro hides.
-                .onExitCommand { finish() }
                 #else
                 GeometryReader { container in
                     videoStage(safeArea: container.safeAreaInsets).ignoresSafeArea()

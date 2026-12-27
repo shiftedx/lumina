@@ -451,10 +451,11 @@ extension NativeProofJourney {
         // XCTest reports controls under the pinned output rail as hittable.
         // Use the same safe area for each of the scrolling listening options.
         let output = application!.buttons.matching(identifier: "musicChromecastButton").firstMatch
-        let needsClearance = UIDevice.current.userInterfaceIdiom == .phone && control.exists
-            && ["audioListeningOptions", "audioNormalizeToggle", "audioCrossfadePicker", "audioSleepTimerButton"].contains(control.identifier)
+        let pinned = ["audioQueueButton", "audioLyricsButton", "audioRepeatButton", "musicAirPlayButton", "musicChromecastButton"]
         func clearsOutputRail() -> Bool {
-            !needsClearance || !hasVisibleFrame(output) || control.frame.maxY < output.frame.minY - 16
+            guard UIDevice.current.userInterfaceIdiom == .phone, hasVisibleFrame(output),
+                  !pinned.contains(control.identifier) else { return true }
+            return control.frame.maxY < output.frame.minY - 16
         }
         for _ in 0..<8 {
             if control.exists && control.isHittable && clearsOutputRail() { return }

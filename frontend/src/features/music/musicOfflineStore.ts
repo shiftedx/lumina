@@ -3,6 +3,7 @@ import type { MusicLyrics, MusicTrack } from './musicTypes';
 export interface OfflineTrack {
   key: string;
   owner: string;
+  storageScope: 2;
   track: MusicTrack;
   audio: ArrayBuffer;
   removedIds?: string[];
@@ -19,9 +20,77 @@ export const OFFLINE_SHELL_MESSAGE = 'CACHE_OFFLINE_SHELL';
 export const OFFLINE_SHELL_READY = 'OFFLINE_SHELL_READY';
 export const OFFLINE_SHELL_ERROR = 'OFFLINE_SHELL_ERROR';
 
-const ACTIVE_OWNER_KEY = 'lumina:music:active-owner';
-const LAST_OWNER_KEY = 'lumina:music:offline-owner';
+const ACTIVE_STORAGE_KEY = 'lumina:music:active-storage-v2';
+const LAST_STORAGE_KEY = 'lumina:music:offline-storage-v2';
+const STORAGE_REGISTRY_KEY = 'lumina:music:offline-storage-registry-v2';
+const STORAGE_SCOPE = 2 as const;
 const SHELL_ACK_TIMEOUT_MS = 20_000;
+
+type StorageMarker = { version: 2; storageId: string };
+type StorageBinding = { memberId: string; storageId: string };
+
+let storageBinding: StorageBinding | null = null;
+let storageGeneration = 0;
+
+function validStorageId(value: string | null | undefined): value is string {
+  return typeof value === 'string' && value.trim().length > 0 && value.length <= 256;
+}
+
+function marker(value: string | null): StorageMarker | null {
+  if (!value) return null;
+  try {
+    const parsed = JSON.parse(value) as Partial<StorageMarker>;
+    return parsed.version === STORAGE_SCOPE && validStorageId(parsed.storageId) ? { version: STORAGE_SCOPE, storageId: parsed.storageId } : null;
+  } catch { return null; }
+}
+
+function storedScope(key: string): string | null {
+  try { return marker(localStorage.getItem(key))?.storageId ?? null; } catch { return null; }
+}
+
+function markerFor(storageId: string): string {
+  return JSON.stringify({ version: STORAGE_SCOPE, storageId });
+}
+
+function storageIdFor(memberId: string): string {
+  requireOwner(memberId);
+  if (storageBinding?.memberId === memberId) return storageBinding.storageId;
+  // The offline shell receives only a previously verified opaque storage ID.
+  if (storedScope(LAST_STORAGE_KEY) === memberId) return memberId;
+  throw new Error('Offline music is unavailable until this account is verified.');
+}
+
+export function offlineStorageId(owner: string): string {
+  return storageIdFor(owner);
+}
+
+function registerScope(storageId: string): void {
+  try {
+    const raw = JSON.parse(localStorage.getItem(STORAGE_REGISTRY_KEY) || '[]');
+    const scopes = Array.isArray(raw) ? raw.filter(validStorageId) : [];
+    if (!scopes.includes(storageId)) localStorage.setItem(STORAGE_REGISTRY_KEY, JSON.stringify([...scopes, storageId].slice(-32)));
+  } catch { /* storage blocked */ }
+}
+
+function unregisterScope(storageId: string): void {
+  try {
+    const raw = JSON.parse(localStorage.getItem(STORAGE_REGISTRY_KEY) || '[]');
+    if (!Array.isArray(raw)) return;
+    localStorage.setItem(STORAGE_REGISTRY_KEY, JSON.stringify(raw.filter((value) => value !== storageId)));
+  } catch { /* storage blocked */ }
+}
+
+export function bindMusicStorage(memberId: string | null, storageId: string | null): void {
+  const next = validStorageId(memberId) && validStorageId(storageId) ? { memberId, storageId } : null;
+  if (storageBinding?.memberId === next?.memberId && storageBinding?.storageId === next?.storageId) return;
+  storageBinding = next;
+  storageGeneration += 1;
+  if (downloadScope && (!next || downloadScope.owner !== next.memberId || downloadScope.storageId !== next.storageId)) downloadScope.controller.abort();
+}
+
+export function musicStorageGeneration(): number {
+  return storageGeneration;
+}
 
 function storageError(error: unknown, fallback: string): Error {
   const name = typeof DOMException !== 'undefined' && error instanceof DOMException ? error.name : error instanceof Error ? error.name : '';
@@ -113,26 +182,28 @@ export function requireOwner(owner: string): void {
 
 export const MUSIC_OWNER_LOST = 'lumina:music-owner-lost';
 
-let downloadScope: { owner: string | null; controller: AbortController } | undefined;
+let downloadScope: { owner: string | null; storageId: string | null; controller: AbortController } | undefined;
 
 export function bindOfflineMusicOwner(owner: string | null, onOwnerLost?: () => void): void {
   const previous = downloadScope;
   const alreadyRevoked = previous?.controller.signal.aborted;
-  downloadScope = { owner, controller: new AbortController() };
-  previous?.controller.abort();
+  let storageId: string | null = null;
   if (owner) {
-    try { localStorage.setItem(ACTIVE_OWNER_KEY, owner); } catch { /* storage blocked */ }
+    try { storageId = storageIdFor(owner); } catch { /* online music remains available without offline storage */ }
+  }
+  downloadScope = { owner, storageId, controller: new AbortController() };
+  previous?.controller.abort();
+  if (owner && storageId) {
+    try { localStorage.setItem(ACTIVE_STORAGE_KEY, markerFor(storageId)); } catch { /* storage blocked */ }
     setLastOfflineOwner(owner);
     const { controller } = downloadScope;
     const checkOwner = (event: StorageEvent | PageTransitionEvent) => {
-      if ('key' in event && event.key !== ACTIVE_OWNER_KEY && event.key !== null) {
-        // Older tabs only publish the launch owner. Removing that marker
-        // can also mean that the last saved track was deleted.
-        if (event.key !== LAST_OWNER_KEY || !event.newValue || event.newValue === owner) return;
+      if ('key' in event && event.key !== ACTIVE_STORAGE_KEY && event.key !== null) {
+        if (event.key !== LAST_STORAGE_KEY || !event.newValue || storedScope(LAST_STORAGE_KEY) === storageId) return;
       }
       if ('persisted' in event && !event.persisted) return;
       try {
-        if (localStorage.getItem(ACTIVE_OWNER_KEY) === owner && !('newValue' in event && event.newValue !== owner)) return;
+        if (storedScope(ACTIVE_STORAGE_KEY) === storageId && !('newValue' in event && marker(event.newValue)?.storageId !== storageId)) return;
       } catch { /* ownership cannot be confirmed */ }
       controller.abort();
       onOwnerLost?.();
@@ -140,68 +211,66 @@ export function bindOfflineMusicOwner(owner: string | null, onOwnerLost?: () => 
     };
     window.addEventListener('storage', checkOwner, { signal: controller.signal });
     window.addEventListener('pageshow', checkOwner, { signal: controller.signal });
-  } else if (previous?.owner && !alreadyRevoked) {
-    clearLastOfflineOwner(previous.owner);
+  } else if (previous?.storageId && !alreadyRevoked) {
+    clearLastOfflineOwner(previous.storageId);
     try {
-      if (localStorage.getItem(ACTIVE_OWNER_KEY) === previous.owner) localStorage.removeItem(ACTIVE_OWNER_KEY);
+      if (storedScope(ACTIVE_STORAGE_KEY) === previous.storageId) localStorage.removeItem(ACTIVE_STORAGE_KEY);
     } catch { /* storage blocked */ }
   }
 }
 
 export function offlineDownloadSignal(owner: string, signal: AbortSignal): AbortSignal {
   if (!downloadScope) return signal;
-  if (owner !== downloadScope.owner) throw new DOMException('Member changed', 'AbortError');
+  if (owner !== downloadScope.owner || storageIdFor(owner) !== downloadScope.storageId) throw new DOMException('Member changed', 'AbortError');
   return AbortSignal.any([signal, downloadScope.controller.signal]);
 }
 
 export function setLastOfflineOwner(owner: string): void {
-  if (downloadScope && (downloadScope.owner !== owner || downloadScope.controller.signal.aborted)) return;
+  const storageId = storageIdFor(owner);
+  if (downloadScope && (downloadScope.owner !== owner || downloadScope.storageId !== storageId || downloadScope.controller.signal.aborted)) return;
   try {
-    if (downloadScope && localStorage.getItem(ACTIVE_OWNER_KEY) !== owner) return;
-    localStorage.setItem(LAST_OWNER_KEY, owner);
+    if (downloadScope && storedScope(ACTIVE_STORAGE_KEY) !== storageId) return;
+    localStorage.setItem(LAST_STORAGE_KEY, markerFor(storageId));
+    registerScope(storageId);
   } catch { /* a blocked localStorage does not make saved audio unusable */ }
 }
 
 function clearLastOfflineOwner(owner: string): void {
   try {
-    if (localStorage.getItem(LAST_OWNER_KEY) === owner) localStorage.removeItem(LAST_OWNER_KEY);
+    if (storedScope(LAST_STORAGE_KEY) === owner) localStorage.removeItem(LAST_STORAGE_KEY);
   } catch { /* a blocked localStorage does not make saved audio unusable */ }
 }
 
 export function lastOfflineOwner(): string | null {
-  try { return localStorage.getItem(LAST_OWNER_KEY); } catch { return null; }
+  return storedScope(LAST_STORAGE_KEY);
 }
 
 export async function offlineOwners(): Promise<string[]> {
-  return transact<string[]>('readonly', (store, _, resolve, fail) => {
-    const owners: string[] = [];
-    const request = store.index('owner').openKeyCursor(null, 'nextunique');
-    request.onerror = () => fail(request.error);
-    request.onsuccess = () => {
-      const cursor = request.result;
-      if (!cursor) return resolve(owners);
-      if (typeof cursor.key === 'string' && cursor.key.trim()) owners.push(cursor.key);
-      cursor.continue();
-    };
-  });
+  try {
+    const raw = JSON.parse(localStorage.getItem(STORAGE_REGISTRY_KEY) || '[]');
+    const scopes = Array.isArray(raw) ? raw.filter(validStorageId) : [];
+    return (await Promise.all(scopes.map(async (scope) => (
+      await read((store) => store.index('owner').count(scope)) ? scope : null
+    )))).filter((scope): scope is string => scope !== null);
+  } catch { return []; }
 }
 
 export async function offlineTrackCount(owner: string): Promise<number> {
-  requireOwner(owner);
+  const storageId = storageIdFor(owner);
   let count = 0;
-  await visitTracks(owner, (entry) => { if (validAudio(entry)) count++; });
+  await visitTracks(storageId, (entry) => { if (validAudio(entry)) count++; });
   return count;
 }
 
 function matchesOwner(entry: OfflineTrack, owner: string): boolean {
-  return entry.owner === owner && typeof entry.track?.id === 'string' && entry.track.id.length > 0
+  return entry.storageScope === STORAGE_SCOPE && entry.owner === owner && typeof entry.track?.id === 'string' && entry.track.id.length > 0
     && entry.key === `${owner}:${entry.track.id}`;
 }
 
 export async function offlineTracks(owner: string): Promise<OfflineTrack[]> {
-  requireOwner(owner);
-  return (await read<OfflineTrack[]>((store) => store.index('owner').getAll(owner)))
-    .filter((entry) => matchesOwner(entry, owner) && validAudio(entry)).sort((a, b) => b.savedAt - a.savedAt);
+  const storageId = storageIdFor(owner);
+  return (await read<OfflineTrack[]>((store) => store.index('owner').getAll(storageId)))
+    .filter((entry) => matchesOwner(entry, storageId) && validAudio(entry)).sort((a, b) => b.savedAt - a.savedAt);
 }
 
 export const MAX_OFFLINE_AUDIO_BYTES = 128 * 1024 * 1024;
@@ -248,16 +317,23 @@ function visitTracks(owner: string, visit: (entry: OfflineTrack) => void): Promi
 }
 
 export async function offlineTrack(owner: string, id: string): Promise<OfflineTrack | undefined> {
-  requireOwner(owner);
-  const entry = await read<OfflineTrack | undefined>((store) => store.get(`${owner}:${id}`));
-  return entry && matchesOwner(entry, owner) && entry.track.id === id && validAudio(entry) ? entry : undefined;
+  const storageId = storageIdFor(owner);
+  const entry = await read<OfflineTrack | undefined>((store) => store.get(`${storageId}:${id}`));
+  return entry && matchesOwner(entry, storageId) && entry.track.id === id && validAudio(entry) ? entry : undefined;
+}
+
+export async function clearOfflineMusicStorage(storageId: string): Promise<void> {
+  if (!validStorageId(storageId)) throw new Error('Offline music storage is unavailable.');
+  const keys: string[] = [];
+  await visitTracks(storageId, (entry) => keys.push(entry.key));
+  if (keys.length) await write((store) => keys.forEach((key) => store.delete(key)));
+  clearLastOfflineOwner(storageId);
+  unregisterScope(storageId);
+  try { localStorage.removeItem(`lumina:music:queue:${storageId}`); } catch { /* storage blocked */ }
 }
 
 export async function clearOfflineMusic(owner: string): Promise<void> {
-  requireOwner(owner);
-  const keys = await read((store) => store.index('owner').getAllKeys(owner));
-  if (keys.length) await write((store) => keys.forEach((key) => store.delete(key)));
-  clearLastOfflineOwner(owner);
+  await clearOfflineMusicStorage(storageIdFor(owner));
 }
 
 function shellMessageError(data: unknown): Error {

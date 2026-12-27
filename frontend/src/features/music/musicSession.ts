@@ -5,7 +5,7 @@ import { ApiRequestError, getContextualMusicMix, getMusicQueue, updatePlaybackPr
 import { shuffled } from '../gallery/albumQueue';
 import { forgetMusicCast, musicCast, restoreSharedMusicCast, sonosEvidence, stopMusicCast } from './musicCastSession';
 import { MAX_AUDIO_BYTES, MAX_DECODED_AUDIO_BYTES, MusicPlaybackEngine as MusicEngine, type MusicEngineState, type MusicRepeatMode, type MusicSource } from './musicEngine';
-import { bindOfflineMusicOwner } from './musicOfflineStore';
+import { bindOfflineMusicOwner, musicStorageGeneration } from './musicOfflineStore';
 import { offlineTrack } from './musicOffline';
 import { readMusicCheckpoint, storeMusicCheckpoint } from './musicCheckpoint';
 import { recordMusicListening, setListeningExportOwner } from './musicListeningExport';
@@ -64,6 +64,7 @@ function emptySession(owner: string | null): MusicSession {
 
 let state = emptySession(null);
 let generation = 0;
+let appliedStorageGeneration = musicStorageGeneration();
 let continuationIntent = 0;
 let continuationArmed = false;
 let continuationRequest: AbortController | null = null;
@@ -170,7 +171,9 @@ function disposePlayback(): void {
 }
 
 export function setMusicOwner(owner: string | null): void {
-  if (state.owner === owner) return;
+  const storageGeneration = musicStorageGeneration();
+  if (state.owner === owner && appliedStorageGeneration === storageGeneration) return;
+  appliedStorageGeneration = storageGeneration;
   cancelMusicContinuation();
   recentRecommendations = [];
   const previousOwner = state.owner;

@@ -115,6 +115,8 @@ const track = (id: string, fields: Partial<MusicTrack> = {}): MusicTrack => ({
 });
 
 async function loadSession() {
+  const offline = await import('./musicOfflineStore');
+  offline.bindMusicStorage('member', 'scope-member');
   return import('./musicPlayerSession');
 }
 
@@ -279,13 +281,13 @@ describe('musicSession', () => {
 
   it('restores only a bounded, same-origin queue with finite state', async () => {
     const good = track('safe-id');
-    localStorage.setItem('lumina:music:queue:member', JSON.stringify({ owner: 'member', origin: location.origin, queue: [good], index: 9, position: 42, revision: null }));
+    localStorage.setItem('lumina:music:queue:scope-member', JSON.stringify({ owner: 'scope-member', storageScope: 2, origin: location.origin, queue: [good], index: 9, position: 42, revision: null }));
     const session = await loadSession();
     session.setMusicOwner('member');
     expect(session.musicSession()).toMatchObject({ queue: [good], playback: { index: 0, position: 42 }, mode: 'gapless' });
 
     session.setMusicOwner(null);
-    localStorage.setItem('lumina:music:queue:member', JSON.stringify({ owner: 'member', origin: location.origin, queue: [{ ...good, audio_url: 'https://example.test/private.flac' }], index: 0, position: Infinity, revision: null }));
+    localStorage.setItem('lumina:music:queue:scope-member', JSON.stringify({ owner: 'scope-member', origin: location.origin, queue: [{ ...good, audio_url: 'https://example.test/private.flac' }], index: 0, position: Infinity, revision: null }));
     session.setMusicOwner('member');
     expect(session.musicSession().queue).toEqual([]);
   });
@@ -301,7 +303,7 @@ describe('musicSession', () => {
 
   it('syncs a current offline checkpoint with a null base to an empty shared session', async () => {
     const local = track('local');
-    localStorage.setItem('lumina:music:queue:member', JSON.stringify({ owner: 'member', origin: location.origin, queue: [local], index: 0, position: 12, revision: null, dirty: true }));
+    localStorage.setItem('lumina:music:queue:scope-member', JSON.stringify({ owner: 'scope-member', storageScope: 2, origin: location.origin, queue: [local], index: 0, position: 12, revision: null, dirty: true }));
     mocks.putShared.mockResolvedValue({ revision: 1, queue: [local], current_index: 0, position_seconds: 12, repeat: 'off', shuffle: false, active_output: { kind: 'browser' }, updated_at: null, removed_count: 0 });
     const session = await loadSession();
     session.setMusicOwner('member');
@@ -356,7 +358,7 @@ describe('musicSession', () => {
     session.setMusicOwner('member');
     await vi.waitFor(() => expect(mocks.restoreCast).toHaveBeenCalledWith(expect.objectContaining({ owner: 'member', ticket: 'server_ticket', playing: false, queueIndices: [0] })));
     expect(mocks.getShared).toHaveBeenCalled();
-    expect(localStorage.getItem('lumina:music:queue:member')).not.toContain('server_ticket');
+    expect(localStorage.getItem('lumina:music:queue:scope-member') ?? '').not.toContain('server_ticket');
     session.setMusicOwner(null);
     expect(mocks.forgetCast).toHaveBeenCalledWith('member');
   });
@@ -381,7 +383,7 @@ describe('musicSession', () => {
     finish();
     await expect(pending).rejects.toThrow('output changed');
     expect(session.musicSession().sharedRevision).toBe(0);
-    expect(localStorage.getItem('lumina:music:queue:next')).not.toContain('42');
+    expect(localStorage.getItem('lumina:music:queue:next') ?? '').not.toContain('42');
   });
 
   it('rejects a checkpoint copied from another member before server restoration', async () => {
@@ -398,7 +400,7 @@ describe('musicSession', () => {
 
   it('preserves a local rewind when its session revision still matches', async () => {
     const local = track('local');
-    localStorage.setItem('lumina:music:queue:member', JSON.stringify({ owner: 'member', origin: location.origin, queue: [local], index: 0, position: 12, revision: 3, repeat: 'off', shuffle: false, dirty: true }));
+    localStorage.setItem('lumina:music:queue:scope-member', JSON.stringify({ owner: 'scope-member', storageScope: 2, origin: location.origin, queue: [local], index: 0, position: 12, revision: 3, repeat: 'off', shuffle: false, dirty: true }));
     mocks.getShared.mockResolvedValue({ revision: 3, queue: [local], current_index: 0, position_seconds: 40, repeat: 'off', shuffle: false, active_output: { kind: 'browser' }, updated_at: null, removed_count: 0 });
     mocks.putShared.mockResolvedValue({ revision: 4, queue: [local], current_index: 0, position_seconds: 12, repeat: 'off', shuffle: false, active_output: { kind: 'browser' }, updated_at: null, removed_count: 0 });
     const session = await loadSession();
@@ -412,13 +414,14 @@ describe('musicSession', () => {
     mocks.getQueue.mockResolvedValue([track('private')]);
     await session.playMusic('member', { item_ids: ['private'] });
     expect(session.musicSession().queue[0].id).toBe('private');
-    const key = 'lumina:music:active-owner';
-    localStorage.setItem(key, 'next');
-    window.dispatchEvent(new StorageEvent('storage', { key, newValue: 'next' }));
+    const key = 'lumina:music:active-storage-v2';
+    const value = JSON.stringify({ version: 2, storageId: 'next' });
+    localStorage.setItem(key, value);
+    window.dispatchEvent(new StorageEvent('storage', { key, newValue: value }));
     expect(mocks.engines[0].dispose).toHaveBeenCalled();
     expect(mocks.forgetCast).toHaveBeenCalledWith('member');
     expect(session.musicSession()).toMatchObject({ owner: null, queue: [], playback: { playing: false } });
-    expect(localStorage.getItem(key)).toBe('next');
+    expect(localStorage.getItem(key)).toBe(value);
   });
 
   it('never autoplays an async queue that returns after the member changes', async () => {

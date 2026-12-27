@@ -1,8 +1,10 @@
 import type { MusicQueueEntry } from './musicSharedSession';
 import type { MusicTrack } from './musicTypes';
+import { offlineStorageId } from './musicOfflineStore';
 
 type StoredQueue = {
   owner?: string;
+  storageScope?: 2;
   origin?: string;
   queue: MusicTrack[];
   index: number;
@@ -35,9 +37,10 @@ function validEntry(entry: MusicQueueEntry): boolean {
 
 export function readMusicCheckpoint(owner: string): StoredQueue | null {
   try {
-    const saved = JSON.parse(localStorage.getItem(key(owner)) || 'null') as StoredQueue | null;
+    const storageId = offlineStorageId(owner);
+    const saved = JSON.parse(localStorage.getItem(key(storageId)) || 'null') as StoredQueue | null;
     if (!saved) return null;
-    if (!owner || saved.owner !== owner || saved.origin !== location.origin) return null;
+    if (!owner || saved.storageScope !== 2 || saved.owner !== storageId || saved.origin !== location.origin) return null;
     const { queue, revision, index, position, entryIndex } = saved;
     if (!Array.isArray(queue) || !queue.length || queue.length > 5000 || !queue.every(validTrack)) return null;
     if (revision !== null && (!Number.isInteger(revision) || revision < 0)) return null;
@@ -53,5 +56,8 @@ export function readMusicCheckpoint(owner: string): StoredQueue | null {
 }
 
 export function storeMusicCheckpoint(owner: string, value: StoredQueue): void {
-  try { localStorage.setItem(key(owner), JSON.stringify({ ...value, owner, origin: location.origin })); } catch { /* storage may be full or unavailable */ }
+  try {
+    const storageId = offlineStorageId(owner);
+    localStorage.setItem(key(storageId), JSON.stringify({ ...value, owner: storageId, storageScope: 2, origin: location.origin }));
+  } catch { /* storage may be full or unavailable */ }
 }

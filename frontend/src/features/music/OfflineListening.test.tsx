@@ -46,6 +46,7 @@ vi.mock('./musicEngine', () => ({
 const saved = (id: string, duration: number): OfflineTrack => ({
   key: `member:${id}`,
   owner: 'member',
+  storageScope: 2,
   track: {
     id, title: id, artist: 'Artist', album_artist: 'Artist', album: 'Album', album_id: 'album', artist_id: 'artist',
     number: 1, disc: 1, duration, artwork_url: null, audio_url: `/api/music/tracks/${id}/audio`, codec: 'flac',

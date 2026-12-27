@@ -138,6 +138,8 @@ export type WorkspaceState = {
   authStage: AuthStage;
   sessionProblem: CollectionLoadProblem | null;
   currentUser: UserProfile | null;
+  /** Opaque scope received with the current authenticated session, never an API member ID. */
+  musicStorageId?: string | null;
   bootstrapStatus: BootstrapStatus | null;
   jobs: DownloadJob[];
   jobsState: CollectionLoadState;
@@ -232,9 +234,11 @@ export type WorkspaceAction =
   | { type: 'health/online' }
   | { type: 'health/offline' }
   | { type: 'public/resolved'; bootstrapStatus: BootstrapStatus; preserveAuthStage?: boolean }
+  | { type: 'authenticated/musicStorageResolved'; currentUser: UserProfile; musicStorageId: string | null }
   | {
       type: 'authenticated/resolved';
       currentUser: UserProfile;
+      musicStorageId?: string | null;
       jobs: DownloadJob[] | null;
       jobsProblem: CollectionLoadProblem | null;
       jobsNextCursor?: string | null;
@@ -521,6 +525,13 @@ export function workspaceReducer(state: WorkspaceState, action: WorkspaceAction)
         bootstrapStatus: action.bootstrapStatus,
         authStage: action.preserveAuthStage ? state.authStage : action.bootstrapStatus.needs_setup ? 'setup' : 'login',
       };
+    case 'authenticated/musicStorageResolved':
+      // A different authenticated member must first tear down the prior member's scope.
+      // The complete authenticated action installs the new member and scope after hydration.
+      return {
+        ...state,
+        musicStorageId: state.currentUser?.id === action.currentUser.id ? action.musicStorageId : null,
+      };
     case 'authenticated/resolved': {
       const settings = action.userSettings;
       const sameUser = state.currentUser?.id === action.currentUser.id;
@@ -541,6 +552,7 @@ export function workspaceReducer(state: WorkspaceState, action: WorkspaceAction)
         authStage: 'ready',
         sessionProblem: null,
         currentUser: action.currentUser,
+        musicStorageId: action.musicStorageId ?? null,
         jobs: action.jobs ?? previousJobs,
         jobsState: action.jobs
           ? successfulCollectionState(action.jobs)

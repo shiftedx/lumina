@@ -1,9 +1,9 @@
 import type { MusicLyrics, MusicTrack } from './musicTypes';
-import { MAX_OFFLINE_AUDIO_BYTES, lastOfflineOwner, recognizableAudio, offlineDownloadSignal, requireOwner, setLastOfflineOwner, write, type OfflineTrack } from './musicOfflineStore';
+import { MAX_OFFLINE_AUDIO_BYTES, lastOfflineOwner, recognizableAudio, offlineDownloadSignal, offlineStorageId, requireOwner, setLastOfflineOwner, write, type OfflineTrack } from './musicOfflineStore';
 
 export {
   OFFLINE_DATABASE_NAME, OFFLINE_STORE_NAME, OFFLINE_SHELL_MESSAGE, OFFLINE_SHELL_READY, OFFLINE_SHELL_ERROR,
-  clearOfflineMusic, enableOfflineShell, lastOfflineOwner, offlineOwners, offlineTrack, offlineTrackCount,
+  clearOfflineMusic, clearOfflineMusicStorage, enableOfflineShell, lastOfflineOwner, offlineOwners, offlineTrack, offlineTrackCount,
   type OfflineInventoryItem, offlineTracks, type OfflineTrack,
 } from './musicOfflineStore';
 
@@ -249,6 +249,7 @@ function offlineManifest(track: MusicTrack, delivery: OfflineAudioDelivery): Mus
 
 export async function saveOfflineTrack(owner: string, track: MusicTrack, signal: AbortSignal, lyrics?: MusicLyrics | null): Promise<void> {
   requireOwner(owner);
+  const storageId = offlineStorageId(owner);
   signal = offlineDownloadSignal(owner, signal);
   assertNotAborted(signal);
   const initialOwner = lastOfflineOwner();
@@ -270,8 +271,9 @@ export async function saveOfflineTrack(owner: string, track: MusicTrack, signal:
   assertNotAborted(signal);
   const savedTrack = offlineManifest(track, delivery);
   const record = {
-    key: `${owner}:${track.id}`,
-    owner,
+    key: `${storageId}:${track.id}`,
+    owner: storageId,
+    storageScope: 2,
     track: savedTrack,
     expectedBytes: audio.byteLength,
     compatible: delivery.compatible,
@@ -282,7 +284,7 @@ export async function saveOfflineTrack(owner: string, track: MusicTrack, signal:
   } satisfies OfflineTrack;
   const switched = () => {
     const current = lastOfflineOwner();
-    return current !== initialOwner && current !== owner;
+    return current !== initialOwner && current !== storageId;
   };
   if (switched()) throw abortError();
   await write((store, rejectWrite) => {
@@ -290,7 +292,7 @@ export async function saveOfflineTrack(owner: string, track: MusicTrack, signal:
     previous.onsuccess = () => {
       const row: OfflineTrack | undefined = previous.result;
       if (signal.aborted || switched()) return rejectWrite(abortError());
-      const removedIds = row?.owner === owner && row.track?.album_id === track.album_id ? row.removedIds : undefined;
+      const removedIds = row?.owner === storageId && row.storageScope === 2 && row.track?.album_id === track.album_id ? row.removedIds : undefined;
       try {
         const put = store.put({ ...record, removedIds });
         put.onsuccess = () => {

@@ -18,7 +18,7 @@ import { createSessionGuardedChannelSubscriptionCommands, findChannelBySource, n
 import { LibraryCurationControls } from './LibraryCurationControls';
 import { SourceSettings } from './SourceSettings';
 import { type AcquisitionDefaults, acquisitionPlanForSource } from './sourcePreferences';
-import { CollectionsPage, type CollectionsRoute } from './features/collections/HouseholdCollections';
+import type { CollectionsRoute } from './features/collections/HouseholdCollections';
 import { AcquisitionBatchActivity, PlaylistAcquisitionPanel } from './features/downloads/PlaylistAcquisition';
 import { appendAutoplaySources, remoteSourceIdentity } from './playbackModel';
 import { buildAcquisitionFormatSelection, useMediaAcquisition } from './mediaAcquisition';
@@ -49,8 +49,8 @@ import { LibraryBrowser } from './features/library/LibraryBrowser';
 import { albumQueue } from './features/gallery/albumQueue';
 import { checkpointMusic, playMusic, pauseMusic, setMusicOwner } from './features/music/musicSession';
 import { stopMusicCast } from './features/music/musicCastSession';
-import { MUSIC_OWNER_LOST } from './features/music/musicOfflineStore';
-import { clearOfflineMusic } from './features/music/musicOffline';
+import { bindMusicStorage, MUSIC_OWNER_LOST } from './features/music/musicOfflineStore';
+import { clearOfflineMusicStorage } from './features/music/musicOffline';
 import { confirmLeaveSettings } from './features/settings/unsavedChanges';
 import { titleDestination } from './features/titles/titleModel';
 import { getPendingRequestCount } from './features/requests/requestsApi';
@@ -78,6 +78,13 @@ export async function stopMusicOutputBeforeVideo(
     return false;
   }
   return isCurrent();
+}
+
+function setBoundMusicOwner(memberId: string | null, storageId: string | null): void {
+  // Offline bytes are eligible only after the authenticated session's opaque scope is installed.
+  // Browser playback remains available when an older server does not supply that scope.
+  bindMusicStorage(memberId, storageId);
+  setMusicOwner(memberId);
 }
 
 export function stopOwnerMusicOutputBeforeVideo(
@@ -108,6 +115,7 @@ if (typeof window !== 'undefined' && window.location.pathname.startsWith('/watch
 // Home remains the common landing route; preloading it preserves that path while other direct routes avoid its gallery code.
 if (typeof window !== 'undefined' && window.location.pathname === '/') HomeSurface.preload();
 const SettingsSurface = preloadableSurface(() => import('./features/settings/SettingsSurface').then((module) => module.SettingsSurface));
+const CollectionsPage = lazy(() => import('./features/collections/HouseholdCollections').then((module) => ({ default: module.CollectionsPage })));
 const StillWall = lazy(() => import('./features/gallery/StillWall').then((module) => ({ default: module.StillWall })));
 const WelcomeSurface = lazy(() => import('./features/onboarding/Onboarding').then((module) => ({ default: module.WelcomeSurface })));
 const OnboardingSurface = lazy(() => import('./features/onboarding/Onboarding').then((module) => ({ default: module.OnboardingSurface })));
@@ -368,19 +376,21 @@ export default function LuminaApp() {
   // whole intent before its predecessor has finished stopping, not merely the resume dialog.
   const watchStartIntentRef = useRef<WatchStartState>({ request: 0, token: 0, phase: 'idle' });
   const closeObsoleteWorkspace = useStableCallback(() => {
-    setMusicOwner(null);
+    setBoundMusicOwner(null, null);
     flushSync(() => resetMemberState());
     resetDeviceRing();
     void workspace.loadPublic();
   });
   useLayoutEffect(() => {
-    setMusicOwner(state.currentUser?.id ?? null);
+    setBoundMusicOwner(state.currentUser?.id ?? null, state.musicStorageId ?? null);
     window.addEventListener(MUSIC_OWNER_LOST, closeObsoleteWorkspace);
     return () => window.removeEventListener(MUSIC_OWNER_LOST, closeObsoleteWorkspace);
-  }, [state.currentUser?.id, closeObsoleteWorkspace]);
+  }, [state.currentUser?.id, state.musicStorageId, closeObsoleteWorkspace]);
 
   const currentMusicOwnerRef = useRef(state.currentUser?.id ?? null);
   currentMusicOwnerRef.current = state.currentUser?.id ?? null;
+  const currentMusicStorageRef = useRef(state.musicStorageId);
+  currentMusicStorageRef.current = state.musicStorageId;
   const playbackMutationRef = useRef<Promise<void>>(Promise.resolve());
   const activeLibraryItemIdRef = useRef<string | null>(null);
   const appMainRef = useRef<HTMLElement>(null);
@@ -905,12 +915,13 @@ export default function LuminaApp() {
 
   async function handleLogout(confirmed = false) {
     if (!confirmed && !leaveSettingsOk()) return;
+    const musicStorageId = state.musicStorageId ?? null;
     pauseMusic();
     await Promise.allSettled([checkpointMusic(), stopMusicCast(state.currentUser?.id)]);
-    setMusicOwner(null);
+    setBoundMusicOwner(null, null);
     if (state.currentUser) {
       try { localStorage.removeItem(`lumina:music:queue:${state.currentUser.id}`); } catch { /* storage denied */ }
-      await clearOfflineMusic(state.currentUser.id).catch(() => undefined);
+      if (musicStorageId) await clearOfflineMusicStorage(musicStorageId).catch(() => undefined);
     }
     if (state.currentUser) forgetStoredSections(state.currentUser.id); // a sign-out clears the member's stored tabs
     const warmupStopped = forgetPlaybackWarmup(); // an early session's stop needs the session this ends
@@ -929,7 +940,7 @@ export default function LuminaApp() {
     if (!leaveSettingsOk()) throw new Error('Staying in Settings: your changes are not saved yet.'); // ask before anything is torn down
     pauseMusic();
     await Promise.allSettled([checkpointMusic(), stopMusicCast(state.currentUser?.id)]);
-    setMusicOwner(null);
+    setBoundMusicOwner(null, null);
     const earlierWrites = playbackMutationRef.current;
     // flushSync commits now, so the player's unmount checkpoint and the stream's close run before any switch request.
     flushSync(() => { resetWatch(); workspace.holdEvents(true); });
@@ -937,12 +948,12 @@ export default function LuminaApp() {
       await new Promise((resolve) => { globalThis.setTimeout(resolve, 0); }); // a stream release is deferred one task
       await Promise.all([earlierWrites.catch(() => undefined), playbackMutationRef.current.catch(() => undefined), keepaliveWritesSettled(), forgetPlaybackWarmup(), flushRecoEvents()]);
     } catch (error) {
-      setMusicOwner(currentMusicOwnerRef.current);
+      setBoundMusicOwner(currentMusicOwnerRef.current, currentMusicStorageRef.current ?? null);
       workspace.holdEvents(false); // a failed prepare must not leave the leaving member without realtime updates
       throw error;
     }
     return () => {
-      setMusicOwner(currentMusicOwnerRef.current);
+      setBoundMusicOwner(currentMusicOwnerRef.current, currentMusicStorageRef.current ?? null);
       workspace.holdEvents(false);
     };
   }

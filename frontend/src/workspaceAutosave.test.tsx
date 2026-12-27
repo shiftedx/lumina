@@ -9,8 +9,15 @@ const apiMocks = vi.hoisted(() => ({
   connectEvents: vi.fn(),
   getMySettings: vi.fn(),
   getSession: vi.fn(),
+  getRuntimeHealth: vi.fn().mockResolvedValue({ status: 'ok', version: '1.0.0' }),
+  listAutomations: vi.fn(),
+  listContinueWatching: vi.fn(),
+  listJobs: vi.fn(),
+  listLibrary: vi.fn(),
   updateMySettings: vi.fn(),
 }));
+
+const musicStorageMocks = vi.hoisted(() => ({ bindMusicStorage: vi.fn() }));
 
 const settings = {
   id: 'settings-one',
@@ -25,22 +32,29 @@ const settings = {
 vi.mock('./api', async (importOriginal) => ({
   ...(await importOriginal<typeof import('./api')>()),
   connectEvents: apiMocks.connectEvents,
-  getRuntimeHealth: vi.fn().mockResolvedValue({ status: 'ok', version: '1.0.0' }),
+  getRuntimeHealth: apiMocks.getRuntimeHealth,
   getSession: apiMocks.getSession,
-  listJobs: vi.fn().mockResolvedValue([]),
-  listLibrary: vi.fn().mockResolvedValue([]),
+  listJobs: apiMocks.listJobs,
+  listLibrary: apiMocks.listLibrary,
   getMySettings: apiMocks.getMySettings,
-  listAutomations: vi.fn().mockResolvedValue([]),
+  listAutomations: apiMocks.listAutomations,
+  listContinueWatching: apiMocks.listContinueWatching,
   updateMySettings: apiMocks.updateMySettings,
 }));
+
+vi.mock('./features/music/musicOfflineStore', () => musicStorageMocks);
 
 const memberOne = { id: 'member-one', username: 'one', display_name: 'One', role: 'viewer', is_active: true };
 const memberTwo = { id: 'member-two', username: 'two', display_name: 'Two', role: 'viewer', is_active: true };
 
-function prepareAutosave(settingsSnapshot = settings) {
+function prepareAutosave(settingsSnapshot = settings, musicStorageId: string | null = null) {
   apiMocks.connectEvents.mockReset();
   apiMocks.getMySettings.mockReset().mockResolvedValue(settingsSnapshot);
-  apiMocks.getSession.mockReset().mockResolvedValue({ user: memberOne });
+  apiMocks.getSession.mockReset().mockResolvedValue({ user: memberOne, ...(musicStorageId ? { music_storage_id: musicStorageId } : {}) });
+  apiMocks.listJobs.mockReset().mockResolvedValue([]);
+  apiMocks.listLibrary.mockReset().mockResolvedValue([]);
+  apiMocks.listAutomations.mockReset().mockResolvedValue([]);
+  apiMocks.listContinueWatching.mockReset().mockResolvedValue([]);
   apiMocks.updateMySettings.mockReset().mockResolvedValue(settingsSnapshot);
   apiMocks.connectEvents.mockReturnValue({ close: vi.fn(), onopen: null, onerror: null });
 }
@@ -55,6 +69,36 @@ function deferred<T>() {
 afterEach(() => vi.useRealTimers());
 
 describe('mounted workspace preference persistence', () => {
+  it('takes the opaque music storage scope from the authenticated session and fails closed when absent', async () => {
+    prepareAutosave(settings, 'server-member-scope');
+    const { result } = renderHook(() => useAuthenticatedWorkspace({ onError: vi.fn() }));
+    await waitFor(() => expect(result.current.state.authStage).toBe('ready'));
+
+    expect(result.current.state.musicStorageId).toBe('server-member-scope');
+
+    apiMocks.getSession.mockResolvedValue({ user: memberOne });
+    await act(async () => { await result.current.loadAuthenticated(); });
+    expect(result.current.state.musicStorageId).toBeNull();
+  });
+
+  it('revokes a rotated music storage scope before optional hydration settles', async () => {
+    prepareAutosave(settings, 'scope-a');
+    const { result } = renderHook(() => useAuthenticatedWorkspace({ onError: vi.fn() }));
+    await waitFor(() => expect(result.current.state.authStage).toBe('ready'));
+
+    const blockedHealth = deferred<unknown>();
+    apiMocks.getRuntimeHealth.mockReturnValueOnce(blockedHealth.promise);
+    musicStorageMocks.bindMusicStorage.mockClear();
+    apiMocks.getSession.mockResolvedValue({ user: memberOne, music_storage_id: 'scope-b' });
+    const refresh = result.current.loadAuthenticated();
+
+    await waitFor(() => expect(musicStorageMocks.bindMusicStorage).toHaveBeenCalledWith('member-one', 'scope-b'));
+    expect(result.current.state.musicStorageId).toBe('scope-b');
+
+    blockedHealth.resolve({ status: 'ok' });
+    await act(async () => { await refresh; });
+  });
+
   it('autosaves global acquisition defaults through the member settings API', async () => {
     prepareAutosave();
     const { result } = renderHook(() => useAuthenticatedWorkspace({ onError: vi.fn() }));

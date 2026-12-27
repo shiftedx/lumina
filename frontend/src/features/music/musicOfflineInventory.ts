@@ -1,10 +1,11 @@
 import { readMusicCheckpoint, storeMusicCheckpoint } from './musicCheckpoint';
-import { clearLastOfflineOwner, read, requireOwner, validAudio, visitTracks, write, type OfflineInventoryItem, type OfflineTrack } from './musicOfflineStore';
+import { clearLastOfflineOwner, offlineStorageId, requireOwner, validAudio, visitTracks, write, type OfflineInventoryItem, type OfflineTrack } from './musicOfflineStore';
 
 export async function offlineInventory(owner: string): Promise<OfflineInventoryItem[]> {
   requireOwner(owner);
+  const storageId = offlineStorageId(owner);
   const rows: OfflineInventoryItem[] = [];
-  await visitTracks(owner, (entry) => {
+  await visitTracks(storageId, (entry) => {
     const { audio, ...metadata } = entry;
     rows.push({ ...metadata, bytes: validAudio(entry) ? audio.byteLength : 0 });
   });
@@ -13,26 +14,29 @@ export async function offlineInventory(owner: string): Promise<OfflineInventoryI
 
 export async function removeOfflineTrack(owner: string, id: string): Promise<void> {
   requireOwner(owner);
+  const storageId = offlineStorageId(owner);
   await write((store) => {
-    const request = store.get(`${owner}:${id}`);
+    const request = store.get(`${storageId}:${id}`);
     request.onsuccess = () => {
       const removed: OfflineTrack | undefined = request.result;
-      if (removed?.owner !== owner || removed.track?.id !== id) return;
+      if (removed?.owner !== storageId || removed.storageScope !== 2 || removed.track?.id !== id) return;
       store.delete(removed.key);
       const album = removed.track.album_id;
       if (!album) return;
       // Carry known gaps on one sibling in the same transaction. The last removal forgets the album.
-      const siblings = store.index('owner').openCursor(owner);
+      const siblings = store.index('owner').openCursor(storageId);
       siblings.onsuccess = () => {
         const cursor = siblings.result;
         if (!cursor) return;
         const row: OfflineTrack = cursor.value;
-        if (row.track?.album_id !== album) return cursor.continue();
+        if (row.storageScope !== 2 || row.track?.album_id !== album) return cursor.continue();
         store.put({ ...row, removedIds: [...new Set([...(row.removedIds ?? []), ...(removed.removedIds ?? []), id])] });
       };
     };
   });
-  if (!(await read((store) => store.index('owner').count(owner)))) clearLastOfflineOwner(owner);
+  let retained = false;
+  await visitTracks(storageId, () => { retained = true; });
+  if (!retained) clearLastOfflineOwner(storageId);
 }
 
 export function saveOfflineResumePosition(owner: string, snapshot: NonNullable<ReturnType<typeof readMusicCheckpoint>>, position: number): void {

@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { write } from './musicOfflineStore';
+import { bindMusicStorage, write } from './musicOfflineStore';
 import type { MusicTrack } from './musicTypes';
 import {
   MAX_OFFLINE_AUDIO_BYTES, OFFLINE_DATABASE_NAME, OFFLINE_STORE_NAME, clearOfflineMusic, enableOfflineShell,
@@ -195,6 +195,7 @@ beforeEach(() => {
     value: { estimate: vi.fn(async () => ({ quota: 1024 * 1024 * 1024, usage: 0 })) },
   });
   vi.spyOn(HTMLMediaElement.prototype, 'canPlayType').mockReturnValue('probably');
+  bindMusicStorage('member-a', 'scope-a');
 });
 
 afterEach(() => {
@@ -202,23 +203,43 @@ afterEach(() => {
 });
 
 describe('music offline storage', () => {
+  it('uses only the verified opaque scope and quarantines legacy member rows', async () => {
+    await write((store) => {
+      store.put({
+        key: 'member-a:legacy', owner: 'member-a', track: track('legacy'), audio: webmBytes().buffer,
+        artwork: null, savedAt: Date.now(),
+      });
+    });
+    await saveOfflineTrack('member-a', track('safe'), new AbortController().signal);
+    expect((await offlineTracks('member-a')).map((entry) => entry.track.id)).toEqual(['safe']);
+    expect((await offlineInventory('member-a')).map((entry) => entry.key)).toEqual(['scope-a:safe']);
+    bindMusicStorage('member-b', 'scope-b');
+    await expect(offlineTracks('member-a')).rejects.toThrow('verified');
+    expect((await offlineTracks('scope-a')).map((entry) => entry.track.id)).toEqual(['safe']);
+  });
+
   it('keeps tracks and cached lyrics isolated by owner and exposes owner listing', async () => {
     const lyrics = { plain: 'One two three', cues: [{ start: 0, text: 'One two three' }], source: 'local', instrumental: false };
     await saveOfflineTrack('member-a', track('a'), new AbortController().signal, lyrics);
+    bindMusicStorage('member-b', 'scope-b');
     await saveOfflineTrack('member-b', track('b'), new AbortController().signal);
+    bindMusicStorage('member-a', 'scope-a');
 
     expect((await offlineTracks('member-a')).map((entry) => entry.track.id)).toEqual(['a']);
+    bindMusicStorage('member-b', 'scope-b');
     expect((await offlineTracks('member-b')).map((entry) => entry.track.id)).toEqual(['b']);
+    bindMusicStorage('member-a', 'scope-a');
     expect((await offlineTrack('member-a', 'b'))).toBeUndefined();
-    expect(await offlineOwners()).toEqual(['member-a', 'member-b']);
+    expect(await offlineOwners()).toEqual(['scope-a', 'scope-b']);
     expect((await offlineTrack('member-a', 'a'))?.lyrics).toEqual(lyrics);
     const inventory = await offlineInventory('member-a');
-    expect(inventory).toMatchObject([{ owner: 'member-a', bytes: webmBytes().byteLength }]);
+    expect(inventory).toMatchObject([{ owner: 'scope-a', bytes: webmBytes().byteLength }]);
     expect(inventory[0]).not.toHaveProperty('audio');
-    expect(lastOfflineOwner()).toBe('member-b');
+    expect(lastOfflineOwner()).toBe('scope-b');
   });
 
   it('recovers usable local copies while skipping incomplete or misfiled records offline', async () => {
+    bindMusicStorage('member', 'scope-member');
     await saveOfflineTrack('member', track('good'), new AbortController().signal);
     const saved = await offlineTrack('member', 'good');
     await write((store) => {
@@ -229,7 +250,7 @@ describe('music offline storage', () => {
     expect(await offlineTrack('member', 'other')).toBeUndefined();
     expect(await offlineTrack('member', 'empty')).toBeUndefined();
     expect((await offlineTracks('member')).map((entry) => entry.track.id)).toEqual(['good']);
-    expect(await offlineTracks('other')).toEqual([]);
+    await expect(offlineTracks('other')).rejects.toThrow('verified');
     expect(fetch).not.toHaveBeenCalled();
   });
 
@@ -239,20 +260,24 @@ describe('music offline storage', () => {
     const { signal } = new AbortController();
     await expect(offlineTrackCount(' ')).rejects.toThrow('An account is required');
     await saveOfflineTrack('member-a', track('a'), signal);
+    bindMusicStorage('member-b', 'scope-b');
     expect(await offlineTrackCount('member-b')).toBe(0);
     await saveOfflineTrack('member-b', track('a'), signal);
     await saveOfflineTrack('member-b', track('b'), signal);
     expect(await offlineTrackCount('member-b')).toBe(2);
-    expect(await offlineOwners()).toEqual(['member-a', 'member-b']);
+    expect(await offlineOwners()).toEqual(['scope-a', 'scope-b']);
     await removeOfflineTrack('member-b', 'a');
-    expect(lastOfflineOwner()).toBe('member-b');
+    expect(lastOfflineOwner()).toBe('scope-b');
     await removeOfflineTrack('member-b', 'b');
     expect(lastOfflineOwner()).toBeNull();
+    bindMusicStorage('member-a', 'scope-a');
     expect(await offlineTrackCount('member-a')).toBe(1);
+    bindMusicStorage('member-b', 'scope-b');
     await saveOfflineTrack('member-b', track('a'), signal);
     await saveOfflineTrack('member-b', track('b'), signal);
     await clearOfflineMusic('member-b');
     expect(await offlineTrackCount('member-b')).toBe(0);
+    bindMusicStorage('member-a', 'scope-a');
     expect(await offlineTrackCount('member-a')).toBe(1);
     expect(reads).not.toHaveBeenCalled();
     expect(allReads).not.toHaveBeenCalled();
@@ -260,12 +285,15 @@ describe('music offline storage', () => {
 
   it('removes only the requested owner and clears the last-owner marker when their library is empty', async () => {
     await saveOfflineTrack('member-a', track('a'), new AbortController().signal);
+    bindMusicStorage('member-b', 'scope-b');
     await saveOfflineTrack('member-b', track('b'), new AbortController().signal);
+    bindMusicStorage('member-a', 'scope-a');
     await removeOfflineTrack('member-a', 'a');
 
     expect(await offlineTracks('member-a')).toEqual([]);
+    bindMusicStorage('member-b', 'scope-b');
     expect((await offlineTracks('member-b'))[0].track.id).toBe('b');
-    expect(lastOfflineOwner()).toBe('member-b');
+    expect(lastOfflineOwner()).toBe('scope-b');
 
     await clearOfflineMusic('member-b');
     expect(await offlineOwners()).toEqual([]);
@@ -307,13 +335,13 @@ describe('music offline storage', () => {
     await saveOfflineTrack('member-a', track('a'), signal);
     vi.mocked(navigator.storage.estimate).mockResolvedValueOnce({ quota: 1, usage: 1 });
     await expect(saveOfflineTrack('member-a', track('b'), signal)).rejects.toThrow('Free browser storage');
-    expect(await offlineInventory('member-a')).toMatchObject([{ key: 'member-a:a' }]);
+    expect(await offlineInventory('member-a')).toMatchObject([{ key: 'scope-a:a' }]);
   });
 
   it('does not reclaim the offline page when the member changes during a save', async () => {
-    localStorage.setItem('lumina:music:offline-owner', 'member-a');
+    localStorage.setItem('lumina:music:offline-storage-v2', JSON.stringify({ version: 2, storageId: 'member-a' }));
     const pending = saveOfflineTrack('member-a', track('a'), new AbortController().signal);
-    localStorage.setItem('lumina:music:offline-owner', 'member-b');
+    localStorage.setItem('lumina:music:offline-storage-v2', JSON.stringify({ version: 2, storageId: 'member-b' }));
     await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
     expect(lastOfflineOwner()).toBe('member-b');
     expect(await offlineInventory('member-a')).toEqual([]);
@@ -411,6 +439,7 @@ describe('music offline storage', () => {
     let resolve: ((response: Response) => void) | undefined;
     vi.mocked(fetch).mockImplementationOnce(() => new Promise<Response>((done) => { resolve = done; }));
     const controller = new AbortController();
+    bindMusicStorage('old-owner', 'scope-old');
     const saving = saveOfflineTrack('old-owner', track('slow'), controller.signal);
     controller.abort();
     resolve?.(audioResponse());
@@ -457,33 +486,37 @@ describe('music offline storage', () => {
 
 it('cancels an old download and preserves the new offline launch owner', async () => {
   vi.resetModules();
-  const { bindOfflineMusicOwner } = await import('./musicOfflineStore');
+  const { bindMusicStorage, bindOfflineMusicOwner } = await import('./musicOfflineStore');
   const offline = await import('./musicOffline');
+  bindMusicStorage('member-a', 'scope-a');
   bindOfflineMusicOwner('member-a');
   const pending = offline.saveOfflineTrack('member-a', track('a'), new AbortController().signal);
+  bindMusicStorage('member-b', 'scope-b');
   bindOfflineMusicOwner('member-b');
   await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
   expect(await offline.offlineOwners()).toEqual([]);
-  expect(offline.lastOfflineOwner()).toBe('member-b');
+  expect(offline.lastOfflineOwner()).toBe('scope-b');
   bindOfflineMusicOwner(null);
   expect(offline.lastOfflineOwner()).toBeNull();
 });
 
 it('keeps saves enabled after another tab removes the last track but cancels them on member change', async () => {
   vi.resetModules();
-  const { bindOfflineMusicOwner } = await import('./musicOfflineStore');
+  const { bindMusicStorage, bindOfflineMusicOwner } = await import('./musicOfflineStore');
   const offline = await import('./musicOffline');
+  bindMusicStorage('member-a', 'scope-a');
   bindOfflineMusicOwner('member-a');
   const { signal } = new AbortController();
   await offline.saveOfflineTrack('member-a', track('a'), signal);
   await offline.removeOfflineTrack('member-a', 'a');
-  window.dispatchEvent(new StorageEvent('storage', { key: 'lumina:music:offline-owner', oldValue: 'member-a' }));
+  window.dispatchEvent(new StorageEvent('storage', { key: 'lumina:music:offline-storage-v2', oldValue: JSON.stringify({ version: 2, storageId: 'member-a' }) }));
   await offline.saveOfflineTrack('member-a', track('b'), signal);
   expect(await offline.offlineTrackCount('member-a')).toBe(1);
   const pending = offline.saveOfflineTrack('member-a', track('c'), signal);
-  const key = 'lumina:music:active-owner';
-  localStorage.setItem(key, 'member-b');
-  window.dispatchEvent(new StorageEvent('storage', { key, newValue: 'member-b' }));
+  const key = 'lumina:music:active-storage-v2';
+  const value = JSON.stringify({ version: 2, storageId: 'member-b' });
+  localStorage.setItem(key, value);
+  window.dispatchEvent(new StorageEvent('storage', { key, newValue: value }));
   await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
   bindOfflineMusicOwner(null);
 });

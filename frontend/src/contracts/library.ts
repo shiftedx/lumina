@@ -386,6 +386,8 @@ export interface UserProfile {
 
 export interface SessionState {
   user: UserProfile;
+  /** Opaque server-and-member binding for private music storage. Absent on an older server. */
+  music_storage_id?: string | null;
 }
 
 export interface DeviceMember {

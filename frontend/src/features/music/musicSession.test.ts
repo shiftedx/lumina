@@ -143,6 +143,61 @@ beforeEach(() => {
 });
 
 describe('musicSession', () => {
+  it('asks before replacing only an edited queue or a nonplayable request', async () => {
+    const session = await loadSession();
+    session.setMusicOwner('member');
+    const first = track('first');
+    const snapshot: MusicSharedSnapshot = { revision: 2, queue: [first], current_index: 0, position_seconds: 0,
+      repeat: 'off', shuffle: false, active_output: { kind: 'browser' }, updated_at: null, removed_count: 0,
+      entries: [{ kind: 'track', item_id: first.id }] };
+    session.applyMusicSharedSnapshot({ ...snapshot, queue_edited: false, undo_summary: 'Reordered queue' });
+    expect(session.requiresMusicQueueReplacementConfirmation('member')).toBe(false);
+    session.applyMusicSharedSnapshot({ ...snapshot, queue_edited: true });
+    expect(session.requiresMusicQueueReplacementConfirmation('member')).toBe(true);
+    session.applyMusicSharedSnapshot({ ...snapshot, queue_edited: false,
+      entries: [{ kind: 'acquisition', request_id: '11111111-1111-4111-8111-111111111111', state: 'playable' }] });
+    expect(session.requiresMusicQueueReplacementConfirmation('member')).toBe(false);
+    session.applyMusicSharedSnapshot({ ...snapshot, queue_edited: false,
+      entries: [{ kind: 'acquisition', request_id: '11111111-1111-4111-8111-111111111111', state: 'failed' }] });
+    expect(session.requiresMusicQueueReplacementConfirmation('member')).toBe(false);
+    session.applyMusicSharedSnapshot({ ...snapshot, queue_edited: false,
+      entries: [{ kind: 'acquisition', request_id: '11111111-1111-4111-8111-111111111111', state: 'awaiting_import' }] });
+    expect(session.requiresMusicQueueReplacementConfirmation('member')).toBe(true);
+    session.applyMusicSharedSnapshot({ ...snapshot, queue_edited: false });
+    expect(session.requiresMusicQueueReplacementConfirmation('member')).toBe(false);
+    expect(session.requiresMusicQueueReplacementConfirmation('other')).toBe(false);
+  });
+
+  it('keeps the replacement decision unchanged when Play next fails', async () => {
+    const session = await loadSession();
+    session.setMusicOwner('member');
+    await vi.waitFor(() => expect(session.musicSession().sharedRevision).toBe(0));
+    mocks.putShared.mockRejectedValueOnce(new Error('network unavailable'));
+    await expect(session.playAlbumNext('member', ['first'])).rejects.toThrow('network unavailable');
+    expect(session.musicSession().queueEdited).toBe(false);
+    expect(session.requiresMusicQueueReplacementConfirmation('member')).toBe(false);
+  });
+
+  it('resets edit evidence for a new owner and fresh playback, then adopts an undo snapshot', async () => {
+    const session = await loadSession();
+    const first = track('first');
+    session.setMusicOwner('member');
+    session.applyMusicSharedSnapshot({ revision: 2, queue: [first], current_index: 0, position_seconds: 0,
+      repeat: 'off', shuffle: false, active_output: { kind: 'browser' }, updated_at: null, removed_count: 0, queue_edited: true });
+    expect(session.musicSession().queueEdited).toBe(true);
+    session.setMusicOwner('other');
+    expect(session.musicSession().queueEdited).toBe(false);
+    mocks.getQueue.mockResolvedValue([first]);
+    await session.playMusic('other', { item_ids: [first.id] });
+    expect(session.musicSession().queueEdited).toBe(false);
+    session.applyMusicSharedSnapshot({ revision: 3, queue: [first], current_index: 0, position_seconds: 0,
+      repeat: 'off', shuffle: false, active_output: { kind: 'browser' }, updated_at: null, removed_count: 0, queue_edited: true });
+    // Undo is a normal shared restore and its authoritative snapshot clears the edit marker.
+    session.applyMusicSharedSnapshot({ revision: 4, queue: [first], current_index: 0, position_seconds: 0,
+      repeat: 'off', shuffle: false, active_output: { kind: 'browser' }, updated_at: null, removed_count: 0, queue_edited: false });
+    expect(session.musicSession().queueEdited).toBe(false);
+  });
+
   it('keeps continuation off by default and stores the opt-in on this device', async () => {
     const session = await loadSession();
     expect(session.musicSession().continuation).toBe(false);
@@ -492,6 +547,7 @@ describe('musicSession', () => {
     ]);
     expect(controller.play).toHaveBeenCalledTimes(plays);
     expect(session.musicSession().queue.map(({ id }) => id)).toEqual(['a', 'c', 'b']);
+    expect(session.musicSession().queueEdited).toBe(true);
   });
 
   it('ignores late refresh and expires Undo on a request with unchanged playable IDs', async () => {

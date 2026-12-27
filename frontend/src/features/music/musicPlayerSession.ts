@@ -71,7 +71,8 @@ export async function removeUpcomingMusicRecommendations(): Promise<void> {
       if (current !== generation || owner !== state.owner || revision !== state.sharedRevision) return;
       if (payload.unavailable_policy !== state.unavailablePolicy) saved.unavailable_policy = state.unavailablePolicy;
       if (activeController() && !applySharedUpcoming(saved)) throw new Error('The queue changed while removing tracks. Refresh your queue.');
-      emit({ history: queueHistory(saved), queue: saved.queue, sharedRevision: saved.revision, sharedEntries: saved.entries ?? [], sharedEntryIndex: saved.entry_index ?? null });
+      emit({ history: queueHistory(saved), queue: saved.queue, sharedRevision: saved.revision, sharedEntries: saved.entries ?? [],
+        sharedEntryIndex: saved.entry_index ?? null, queueEdited: saved.queue_edited ?? state.queueEdited });
       applyGain();
       persist();
     } catch (error) {
@@ -212,7 +213,8 @@ function moveUpcoming(from: number, to: number, undo: boolean): void {
   activeController()?.replaceUpcoming(playableSources(queue, state.playback.index, entries));
   emit({ queue, sharedEntries: entries, sharedEntryIndex: state.sharedEntryIndex ?? entryForFlatIndex(entries, state.playback.index),
     message: undo ? 'Queue move undone.' : null,
-    lastMove: undo ? null : { from, to, summary: `Moved ${track.title} from position ${from + 1} to ${to + 1}.` } });
+    lastMove: undo ? null : { from, to, summary: `Moved ${track.title} from position ${from + 1} to ${to + 1}.` },
+    ...(undo ? {} : { queueEdited: true }) });
   applyGain();
   markSharedDirty();
 }
@@ -227,7 +229,8 @@ export async function acknowledgeMusicBrowserOutput(ticket: string): Promise<voi
   if (owner !== state.owner || current !== generation || musicCast()?.ticket !== ticket) {
     throw new Error('The output changed before the browser transfer completed.');
   }
-  emit({ history: queueHistory(saved, state.sharedEntries), sharedRevision: saved.revision, sharedConflict: null });
+  emit({ history: queueHistory(saved, state.sharedEntries), sharedRevision: saved.revision, sharedConflict: null,
+    queueEdited: saved.queue_edited ?? state.queueEdited });
   finishOutputTransfer();
 }
 

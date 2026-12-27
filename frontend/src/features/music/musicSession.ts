@@ -24,6 +24,8 @@ export interface MusicSession {
   repeat: MusicRepeatMode;
   shuffle: boolean;
   sharedRevision: number | null;
+  /** A local or server-confirmed manual queue edit. */
+  queueEdited?: boolean;
   updatingRecommendations?: boolean;
   history?: { generation: number; summary?: string | null; remote: boolean };
   undoing?: boolean;
@@ -59,7 +61,7 @@ function emptyQueue() {
 
 function emptySession(owner: string | null): MusicSession {
   return { ...emptyQueue(), owner, volume: 0.8, normalize: true, repeat: 'off', shuffle: false, sharedRevision: null,
-    sharedConflict: null, crossfadeSeconds: 0, sleepUntil: null, unavailablePolicy: 'skip', continuation: false };
+    queueEdited: false, sharedConflict: null, crossfadeSeconds: 0, sleepUntil: null, unavailablePolicy: 'skip', continuation: false };
 }
 
 let state = emptySession(null);
@@ -127,6 +129,14 @@ export function useMusicSession(): MusicSession {
 export const useCurrentMusicTrack = (owner?: string) => useSyncExternalStore(subscribe,
   () => owner && owner === state.owner ? state.queue[state.playback.index]?.id : undefined);
 export const musicSession = (): MusicSession => state;
+
+/** Replacing a queue needs confirmation only when structured state says it is disruptive. */
+export function requiresMusicQueueReplacementConfirmation(owner: string): boolean {
+  if (owner !== state.owner) return false;
+  if (!state.queue.length && !state.sharedEntries.length) return false;
+  return state.queueEdited === true || state.sharedEntries.some((entry) =>
+    entry.kind === 'acquisition' && entry.state !== 'playable' && entry.state !== 'failed');
+}
 if (typeof window !== 'undefined') window.addEventListener('online', () => { if (state.owner) void restoreMusicSharedSession(state.owner); });
 
 const sourceFor = (track: MusicTrack): MusicSource => ({
@@ -243,7 +253,8 @@ export function applyMusicSharedSnapshot(snapshot: MusicSharedSnapshot): void {
     disposePlayback();
     const entries = snapshot.entries ?? trackRefs(snapshot.queue);
     emit({ history: queueHistory(snapshot, entries), queue: snapshot.queue, repeat: snapshot.repeat, shuffle: snapshot.shuffle,
-      sharedRevision: snapshot.revision, sharedConflict: null, sharedEntries: entries, sharedEntryIndex: snapshot.entry_index ?? snapshot.current_index, unavailablePolicy: snapshot.unavailable_policy ?? 'skip', playback: { ...EMPTY_PLAYBACK, index: snapshot.current_index ?? -1, position: snapshot.position_seconds } });
+      sharedRevision: snapshot.revision, sharedConflict: null, sharedEntries: entries, sharedEntryIndex: snapshot.entry_index ?? snapshot.current_index,
+      queueEdited: snapshot.queue_edited ?? false, unavailablePolicy: snapshot.unavailable_policy ?? 'skip', playback: { ...EMPTY_PLAYBACK, index: snapshot.current_index ?? -1, position: snapshot.position_seconds } });
   } finally { adoptingShared = false; }
   if (state.owner && snapshot.active_output.kind === 'sonos') {
     const indices = snapshot.active_output.queue_indices;
@@ -338,6 +349,7 @@ export async function syncMusicSharedSession(): Promise<void> {
         } else {
           emit({ history: queueHistory(saved), queue: saved.queue, lastMove: unchangedOrder ? state.lastMove : null, repeat: saved.repeat, shuffle: saved.shuffle, sharedRevision: saved.revision, sharedConflict: null,
             sharedEntries: saved.entries ?? state.sharedEntries, sharedEntryIndex: saved.entry_index ?? state.sharedEntryIndex,
+            queueEdited: saved.queue_edited ?? state.queueEdited,
             unavailablePolicy: saved.unavailable_policy ?? state.unavailablePolicy,
             playback: state.playback });
           if (updatedUpcoming) applyGain();
@@ -658,7 +670,8 @@ async function startMusicQueue(queue: MusicTrack[], index: number, position: num
   if (!queue.length) { emit({ message: 'No tracks are available in this queue.' }); return; }
   const streaming = forceStream || queueNeedsStreaming(queue);
   const player = streaming ? primeStream() : primeEngine();
-  emit({ queue, message: null, mode: streaming ? 'streaming' : 'gapless', sharedEntries: preserveLogical ? state.sharedEntries : trackRefs(queue), sharedEntryIndex: preserveLogical ? entryForFlatIndex(state.sharedEntries, index) : index });
+  emit({ queue, message: null, mode: streaming ? 'streaming' : 'gapless', sharedEntries: preserveLogical ? state.sharedEntries : trackRefs(queue),
+    sharedEntryIndex: preserveLogical ? entryForFlatIndex(state.sharedEntries, index) : index, queueEdited: preserveLogical ? state.queueEdited : false });
   accessStopped = false;
   lastCompleted = null;
   player.setRepeat(controllerRepeat());
@@ -783,7 +796,7 @@ async function insertUpcoming(owner: string, batch: { album: string[] } | { mix:
         emit({ sharedConflict: saved, message: 'The shared queue changed while playing. Choose which queue to keep.' });
         throw new Error('The queue changed while adding tracks.');
       }
-      emit({ history: queueHistory(saved), queue: saved.queue, sharedRevision: saved.revision, sharedEntries: saved.entries ?? [], sharedEntryIndex: saved.entry_index ?? null, unavailablePolicy: saved.unavailable_policy ?? state.unavailablePolicy });
+      emit({ history: queueHistory(saved), queue: saved.queue, sharedRevision: saved.revision, sharedEntries: saved.entries ?? [], sharedEntryIndex: saved.entry_index ?? null, queueEdited: saved.queue_edited ?? state.queueEdited, unavailablePolicy: saved.unavailable_policy ?? state.unavailablePolicy });
       applyGain();
       if (!sharedQueued) sharedDirty = false;
       persist();

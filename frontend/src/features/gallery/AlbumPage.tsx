@@ -6,7 +6,7 @@
 import { type CSSProperties, type KeyboardEvent, type MouseEvent, type Ref, useEffect, useRef, useState } from 'react';
 import { Check, ChevronLeft, Heart, Pencil, Play, Shuffle, SlidersHorizontal } from '../../luminaIcons';
 
-import { musicSession, playAlbumNext, useCurrentMusicTrack } from '../music/musicSession';
+import { playAlbumNext, requiresMusicQueueReplacementConfirmation, useCurrentMusicTrack } from '../music/musicSession';
 import { setFavorite } from '../../api';
 import type { AlbumTrack, TitleDetail, TitleSummary } from '../../types';
 import { errorMessage, formatDuration } from '../../utils';
@@ -196,11 +196,8 @@ export function AlbumPage({ summary, detail, headingRef, backLabel, onBack, onKe
 
   /** Plays a track with the album order queued, so a stored shuffle of this album no longer applies. */
   const play = (track: AlbumTrack, order: readonly AlbumTrack[] = tracks ?? [], startSeconds?: number) => {
-    const current = musicSession();
-    const sameOrder = current.queue.length === order.length && current.queue.every((item, i) => item.id === order[i].item_id)
-      && current.sharedEntries.every(entry => entry.kind === 'track' && !entry.provenance);
-    if (user?.id && current.owner === user.id && !sameOrder && (current.queue.length || current.sharedEntries.length)
-      && !window.confirm('Replace your current queue with this album? You’ll lose any queue edits. Choose Cancel to keep them and use Play next.')) return;
+    if (user?.id && requiresMusicQueueReplacementConfirmation(user.id)
+      && !window.confirm('Replace your current queue with this album? This removes queue edits and pending requests from the queue. Choose Cancel to keep them and use Play next.')) return;
     setAlbumQueue(album.id, order);
     if (startSeconds === undefined) onPlay(track.item_id);
     else onPlay(track.item_id, startSeconds);

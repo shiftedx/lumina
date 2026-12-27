@@ -16,6 +16,8 @@ export type MusicSharedSnapshot = {
   occurrence_ids?: string[] | null;
   queue_generation?: number | null;
   undo_summary?: string | null;
+  /** Structural queue edits, supplied only by history-enabled server snapshots. */
+  queue_edited?: boolean;
   revision: number;
   queue: MusicTrack[];
   current_index: number | null;

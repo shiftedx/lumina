@@ -43,7 +43,7 @@ afterEach(() => {
 describe('AlbumPage', () => {
   it('keeps a queue on cancel and offers Play next without replacing it', async () => {
     const session = await import('../music/musicSession');
-    vi.spyOn(session, 'musicSession').mockReturnValue({ ...session.musicSession(), owner: 'member', sharedEntries: [{ kind: 'track', item_id: 'pick' }] });
+    vi.spyOn(session, 'requiresMusicQueueReplacementConfirmation').mockReturnValue(true);
     vi.spyOn(session, 'useCurrentMusicTrack').mockReturnValue(albumTrack(2).item_id);
     const next = vi.spyOn(session, 'playAlbumNext').mockResolvedValue();
     const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
@@ -52,6 +52,7 @@ describe('AlbumPage', () => {
     await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', { current: true, name: /Song 2/ })));
     const play = screen.getByRole('button', { name: 'Play album' });
     await userEvent.click(play);
+    expect(session.requiresMusicQueueReplacementConfirmation).toHaveBeenCalledWith('member');
     expect(confirm).toHaveBeenCalledWith(expect.stringMatching(/queue edits/));
     await userEvent.click(screen.getByRole('button', { name: 'Play next' }));
     expect(next).toHaveBeenCalledWith('member', tracks.map(track => track.item_id));

@@ -157,6 +157,12 @@ def lyrics(item_id: str, caller: Caller, db: Db, retry: bool = False) -> dict:
     return music.lyrics(_id(item_id), caller.user, db, retry)
 
 
+@router.get("/tracks/{item_id}/waveform")
+def waveform(item_id: str, caller: Caller, db: Db) -> Response:
+    """The native client receives the same member-scoped, already-warmed waveform contract as the web client."""
+    return music.waveform(_id(item_id), caller.user, db)
+
+
 @router.api_route("/tracks/{item_id}/download", methods=["GET", "HEAD"])
 def download(item_id: str, request: Request, caller: Caller, db: Db,
              format_: Literal["native", "flac", "wav"] = Query("native", alias="format")):

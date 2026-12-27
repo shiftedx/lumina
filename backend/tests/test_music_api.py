@@ -1,6 +1,7 @@
 """Music HTTP contracts: visible queues, effective metadata, playback and cast capabilities."""
 from __future__ import annotations
 
+import base64
 import hashlib
 import importlib.util
 import shutil
@@ -28,7 +29,8 @@ from app.models import (
     User,
     utcnow,
 )
-from app.services import member_access, music_audio, music_providers, music_sonos, public_address, screen_time
+from app.routers import music as music_router
+from app.services import media_probe, member_access, music_audio, music_providers, music_sonos, public_address, screen_time
 from app.services.library_search import LibrarySearchService
 from support import make_user, seed_app_settings
 from title_support import ALBUM, ALICE, ARTIST, BOB, ROOT, TRACKS, add_file, seed_gallery, seed_tree, uid
@@ -113,6 +115,41 @@ def test_queue_keeps_requested_order_and_hides_private_and_missing_tracks(music_
     for item_id in (PRIVATE_TRACK, MISSING_TRACK, uid(9999)):
         reply = alice.post("/api/music/queue", json={"item_ids": [item_id]})
         assert (reply.status_code, reply.json()) == (404, {"detail": "Track not found"})
+
+
+def test_waveform_is_private_fingerprint_bound_cache_not_request_time_analysis(
+    music_world, monkeypatch: pytest.MonkeyPatch,
+) -> None:  # noqa: ANN001
+    factory, client_for, _root = music_world
+    encoded = base64.b64encode(bytes(range(256))).decode("ascii")
+    with factory() as db:
+        artifact = db.scalar(select(MediaArtifact).join(
+            LibraryItemArtifact, LibraryItemArtifact.artifact_id == MediaArtifact.id,
+        ).where(LibraryItemArtifact.library_item_id == TRACKS[0]))
+        artifact.probe = {"fingerprint": "fixture-v1", "waveform": {
+            "version": 1, "fingerprint": "fixture-v1", "peaks": encoded,
+        }}
+        db.commit()
+
+    def unexpected_probe(*_args, **_kwargs):  # noqa: ANN002, ANN003
+        raise AssertionError("waveform requests must never run ffprobe or ffmpeg")
+
+    monkeypatch.setattr(media_probe.MediaProbeService, "cached_facts", unexpected_probe)
+    alice = client_for(ALICE)
+    response = alice.get(f"/api/music/tracks/{TRACKS[0]}/waveform")
+    assert response.status_code == 200
+    assert response.headers["cache-control"] == "private, no-store"
+    assert response.json() == {"version": 1, "peaks": encoded}
+
+    with factory() as db:
+        artifact = db.scalar(select(MediaArtifact).join(
+            LibraryItemArtifact, LibraryItemArtifact.artifact_id == MediaArtifact.id,
+        ).where(LibraryItemArtifact.library_item_id == TRACKS[0]))
+        artifact.probe = {**artifact.probe, "waveform": {**artifact.probe["waveform"], "fingerprint": "old-fixture"}}
+        db.commit()
+    stale = alice.get(f"/api/music/tracks/{TRACKS[0]}/waveform")
+    assert stale.status_code == 204 and stale.headers["cache-control"] == "private, no-store" and not stale.content
+    assert alice.get(f"/api/music/tracks/{PRIVATE_TRACK}/waveform").status_code == 404
 
 
 def test_contextual_mix_preview_orders_reasons_and_hides_ineligible_tracks(music_world) -> None:  # noqa: ANN001
@@ -452,13 +489,20 @@ def test_oversize_bulk_edit_rolls_back_every_track(music_world) -> None:  # noqa
         assert db.query(MusicEditBatch).count() == 0
 
 
-def test_native_audio_is_private_and_screen_time_applies_to_music_starts(music_world) -> None:  # noqa: ANN001
+def test_native_audio_is_private_and_screen_time_applies_to_music_starts(
+    music_world, monkeypatch: pytest.MonkeyPatch,
+) -> None:  # noqa: ANN001
     factory, client_for, _root = music_world
     alice = client_for(ALICE)
+    demanded: list[str] = []
+    monkeypatch.setattr(music_router.probe_warming, "prioritize", demanded.append)
     reply = alice.get(f"/api/music/tracks/{TRACKS[0]}/audio?format=native")
     assert reply.status_code == 200
     assert reply.headers["content-type"] in {"audio/flac", "audio/x-flac"}
     assert reply.headers["cache-control"] == "private, max-age=600"
+    assert demanded == [TRACKS[0]]
+    assert alice.head(f"/api/music/tracks/{TRACKS[0]}/audio?format=native").status_code == 200
+    assert demanded == [TRACKS[0]]
 
     with factory() as db:
         db.add(MemberAccess(user_id=ALICE, daily_limit_minutes=0))

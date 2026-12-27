@@ -636,6 +636,19 @@ class TitleService:
         if category is not None:
             narrowed = [] if tuple(types) == CATEGORY_TYPES[category] else [MediaTitle.type.in_(types)]
             return [WALL_TYPES, MediaTitle.category == category, *narrowed, *rest]
+        music_type = tuple(types)
+        if music_type in (("album",), ("artist",)) and member_access.known_denies_section(user, "music"):
+            # Without shared music, drive this wall from the member's own item index.
+            # Artists are visible through an owned child album, or an item linked directly
+            # to the artist, matching visible_title_predicate's paths.
+            owned = select(LibraryItem.title_id).where(
+                LibraryItem.user_id == user.id, LibraryItem.title_id.is_not(None), LibraryItem.status != "missing",
+            )
+            if music_type == ("album",):
+                return [MediaTitle.id.in_(owned), MediaTitle.type == "album", *rest]
+            child = aliased(MediaTitle)
+            owned_parents = select(child.parent_id).where(child.id.in_(owned), child.parent_id.is_not(None))
+            return [or_(MediaTitle.id.in_(owned), MediaTitle.id.in_(owned_parents)), MediaTitle.type == "artist", *rest]
         if set(types) <= {"album", "artist"}:
             return [MediaTitle.type.in_(types), MUSIC_TYPES, *rest]
         wall = [WALL_TYPES] if set(types) <= {"movie", "series"} else []

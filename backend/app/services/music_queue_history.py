@@ -20,7 +20,9 @@ _DDL = str(CreateTable(MusicQueueHistory.__table__).compile(dialect=dialect())).
 def available(db: Session) -> bool:
     definitions = db.scalars(text(
         "SELECT sql FROM sqlite_master WHERE name IN ('music_queue_history', 'music_queue_history_member_delete') "
-        "OR (type = 'trigger' AND tbl_name = 'music_queue_history')"
+        "OR (type = 'trigger' AND tbl_name = 'music_queue_history') "
+        "UNION ALL SELECT NULL FROM pragma_index_list('music_queue_history') "
+        "WHERE [unique] = 1 AND origin <> 'pk'"
     ))
     return set(definitions) == {_DDL, QUEUE_HISTORY_DELETE}
 

@@ -493,3 +493,24 @@ def test_incompatible_history_keeps_session_available(listening_api) -> None:  #
     assert client.post(URL + "/undo", json={"base_revision": 2, "queue_generation": 1}).status_code == 409
     with factory.begin() as db:
         assert db.scalar(text("SELECT revision FROM music_queue_history")) == 1
+
+
+def test_unique_history_index_allows_independent_member_sessions(listening_api) -> None:  # noqa: ANN001
+    from sqlalchemy import text
+
+    client, factory, member = listening_api
+    with factory.begin() as db:
+        db.execute(text("CREATE UNIQUE INDEX unique_revision ON music_queue_history(revision)"))
+
+    queues = {"alice": [TRACK_ONE], "bob": [TRACK_TWO]}
+    for user_id, ids in queues.items():
+        member["id"] = user_id
+        client.put(URL, json=body(0, ids)).raise_for_status()
+
+    for user_id, ids in queues.items():
+        member["id"] = user_id
+        session = client.get(URL).json()
+        assert session["revision"] == 1
+        assert [track["id"] for track in session["queue"]] == ids
+    with factory.begin() as db:
+        assert db.scalar(text("SELECT count(*) FROM music_queue_history")) == 0

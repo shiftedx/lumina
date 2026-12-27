@@ -49,6 +49,7 @@ WAVEFORM_SIZE = music_waveform.PEAK_COUNT
 WAVEFORM_FRAME_BYTES = WAVEFORM_SIZE * WAVEFORM_SIZE
 WAVEFORM_MAX_SECONDS = 30 * 60
 WAVEFORM_SAMPLE_RATE = 2_000
+_UNSUPPORTED_WAVEFORM_TOOLS: set[str] = set()
 
 
 def parse_loudnorm(text: str) -> dict[str, Any]:
@@ -148,7 +149,7 @@ def _waveform_eligible(facts: dict[str, Any]) -> bool:
     """
     duration = facts.get("duration")
     return isinstance(duration, (int, float)) and not isinstance(duration, bool) \
-        and math.isfinite(duration) and 0 <= duration <= WAVEFORM_MAX_SECONDS
+        and math.isfinite(duration) and 0 < duration <= WAVEFORM_MAX_SECONDS
 
 
 def measure_loudness_and_waveform(
@@ -180,11 +181,18 @@ def measure_loudness_and_waveform(
             return None
         if outcome == "timeout":
             return {"error": "timeout"}, None
-        if process.returncode != 0:
-            return {"error": "measure_failed"}, None
         stderr.seek(0, os.SEEK_END)
         stderr.seek(max(0, stderr.tell() - 8192))
-        loudness = parse_loudnorm(stderr.read().decode("utf-8", "replace"))
+        diagnostics = stderr.read().decode("utf-8", "replace")
+        if process.returncode != 0:
+            # Missing filters fail during setup. Do not retry a failed full decode.
+            if "showwavespic" in diagnostics and any(message in diagnostics for message in (
+                "No such filter", "Option not found", "Error applying option", "Error setting option",
+            )):
+                _UNSUPPORTED_WAVEFORM_TOOLS.add(ffmpeg)
+                return {"error": "unsupported_filter"}, None
+            return {"error": "measure_failed"}, None
+        loudness = parse_loudnorm(diagnostics)
         stdout.seek(0, os.SEEK_END)
         if stdout.tell() != WAVEFORM_FRAME_BYTES:
             return loudness, None
@@ -300,7 +308,10 @@ class ProbeWarming:
             if "loudness" in probe and (stale or incomplete):
                 return artifact, True, False
             self._wanted.popleft()
-            if "loudness" not in probe or (self._is_music(db, artifact.id) and not music_waveform.current_or_terminal(probe)):
+            if "loudness" not in probe or (
+                not probe.get("video_codec") and not music_waveform.current_or_terminal(probe)
+                and self._is_music(db, artifact.id)
+            ):
                 return artifact, False, False
         while True:
             while self._probe_ids:
@@ -446,7 +457,7 @@ class ProbeWarming:
             facts = MediaProbeService(db).cached_facts(artifact, path)  # one ffprobe when stale
             fingerprint = (artifact.probe or {}).get("fingerprint")
             ffmpeg = media_tool(db, "ffmpeg")
-            is_music = self._is_music(db, artifact.id)
+            is_music = not facts.get("video_codec") and self._is_music(db, artifact.id)
         audios = [s for s in facts.get("streams") or [] if s.get("type") == "audio"]
         audio = next((s for s in audios if s.get("default")), audios[0] if audios else None)
         waveform: dict[str, Any] | None = None
@@ -458,14 +469,14 @@ class ProbeWarming:
             loudness = {"error": "ffmpeg_unavailable"}
             if is_music:
                 waveform = music_waveform.record(fingerprint, None, error="ffmpeg_unavailable")
-        elif is_music and _waveform_eligible(facts):
+        elif is_music and ffmpeg not in _UNSUPPORTED_WAVEFORM_TOOLS and _waveform_eligible(facts):
             measured = measure_loudness_and_waveform(ffmpeg, path, audio["index"], stop=self._stop, backfill=backfill)
             if measured is None:
                 return False
             loudness, peaks = measured
             if peaks is None:
                 # Keep existing loudness behavior when a bundled ffmpeg lacks the waveform filter.
-                if loudness.get("error") == "measure_failed":
+                if loudness.get("error") == "unsupported_filter":
                     loudness = measure_loudness(ffmpeg, path, audio["index"], stop=self._stop, backfill=backfill)
                     if loudness is None:
                         return False
@@ -478,7 +489,8 @@ class ProbeWarming:
             loudness = measure_loudness(ffmpeg, path, audio["index"], stop=self._stop, backfill=backfill)
             if loudness is None:
                 return False
-            waveform = music_waveform.record(fingerprint, None, error="duration_unsupported")
+            reason = "unsupported_filter" if ffmpeg in _UNSUPPORTED_WAVEFORM_TOOLS else "duration_unsupported"
+            waveform = music_waveform.record(fingerprint, None, error=reason)
         else:
             loudness = measure_loudness(ffmpeg, path, audio["index"], stop=self._stop, backfill=backfill)
             if loudness is None:

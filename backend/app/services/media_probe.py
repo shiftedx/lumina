@@ -553,7 +553,7 @@ class MediaProbeService:
                     artifact.probe = cached
         return {
             key: value for key, value in cached.items()
-            if key not in {"fingerprint", _PROBE_CACHE_VERSION_KEY, "chapter_probe_error"}
+            if key not in {"fingerprint", _PROBE_CACHE_VERSION_KEY, "chapter_probe_error", "waveform"}
         }
 
     def plan(self, item: LibraryItem) -> dict[str, Any]:

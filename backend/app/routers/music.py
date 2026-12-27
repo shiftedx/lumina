@@ -97,7 +97,8 @@ def audio(item_id: str, request: Request, format_: Literal["native", "flac", "wa
         _guard_music_resources(db, request, user, item, playback, resource_policy.playback_device(request))
         # Bounded in-memory demand only: worker-side ffprobe/ffmpeg runs after
         # this response path and only once while the item is queued.
-        probe_warming.prioritize(item.id)
+        if request.headers.get("range", "bytes=0-").lower().startswith("bytes=0-"):
+            probe_warming.prioritize(item.id)
     return _music_audio_response(playback, headers={"Cache-Control": "private, max-age=600"})
 
 
@@ -106,7 +107,16 @@ def waveform(item_id: str, user: User = Depends(get_current_user), db: Session =
     item = music_library.visible_tracks(db, user, [item_id])[0]
     screen_time.enforce(db, user)
     found = MediaArtifactService(db).artifact_for(item.id)
-    encoded = music_waveform.peaks_from_probe(found[0].probe if found else None)
+    encoded = None
+    if found and found[0].lifecycle == "available" and found[1].enabled:
+        artifact, _root = found
+        probe = artifact.probe or {}
+        # A rescan may have noticed a replacement before the background worker refreshes its probe.
+        expected = f"{artifact.size}:{artifact.mtime_ns}"
+        if artifact.size is None or artifact.mtime_ns is None or expected in (
+            probe.get("fingerprint"), probe.get("_scan_fingerprint"),
+        ):
+            encoded = music_waveform.peaks_from_probe(probe)
     headers = {"Cache-Control": "private, no-store"}
     if encoded is None:
         return Response(status_code=204, headers=headers)
@@ -384,7 +394,8 @@ def cast_audio(ticket_id: str, item_id: str, request: Request, token: str | None
         raise HTTPException(404, "Track is unavailable") from error
     if request.method != "HEAD":
         _guard_music_resources(db, request, user, item, playback, f"cast:{ticket.id}")
-        probe_warming.prioritize(item.id)
+        if request.headers.get("range", "bytes=0-").lower().startswith("bytes=0-"):
+            probe_warming.prioritize(item.id)
     return _music_audio_response(playback, headers={"Cache-Control": "no-store"})
 
 

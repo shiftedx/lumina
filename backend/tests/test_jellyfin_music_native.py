@@ -211,8 +211,9 @@ def test_native_waveform_maps_ids_and_preserves_the_private_web_contract(native)
         artifact = db.scalar(select(MediaArtifact).join(
             LibraryItemArtifact, LibraryItemArtifact.artifact_id == MediaArtifact.id,
         ).where(LibraryItemArtifact.library_item_id == ONE))
-        artifact.probe = {"fingerprint": "native-waveform", "waveform": {
-            "version": 1, "fingerprint": "native-waveform", "peaks": encoded,
+        fingerprint = f"{artifact.size}:{artifact.mtime_ns}"
+        artifact.probe = {"fingerprint": fingerprint, "waveform": {
+            "version": 1, "fingerprint": fingerprint, "peaks": encoded,
         }}
     response = call(native, "GET", path)
     assert response.headers["cache-control"] == "private, no-store"

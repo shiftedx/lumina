@@ -126,8 +126,9 @@ def test_waveform_is_private_fingerprint_bound_cache_not_request_time_analysis(
         artifact = db.scalar(select(MediaArtifact).join(
             LibraryItemArtifact, LibraryItemArtifact.artifact_id == MediaArtifact.id,
         ).where(LibraryItemArtifact.library_item_id == TRACKS[0]))
-        artifact.probe = {"fingerprint": "fixture-v1", "waveform": {
-            "version": 1, "fingerprint": "fixture-v1", "peaks": encoded,
+        fingerprint = f"{artifact.size}:{artifact.mtime_ns}"
+        artifact.probe = {"fingerprint": fingerprint, "waveform": {
+            "version": 1, "fingerprint": fingerprint, "peaks": encoded,
         }}
         db.commit()
 
@@ -501,6 +502,7 @@ def test_native_audio_is_private_and_screen_time_applies_to_music_starts(
     assert reply.headers["content-type"] in {"audio/flac", "audio/x-flac"}
     assert reply.headers["cache-control"] == "private, max-age=600"
     assert demanded == [TRACKS[0]]
+    assert alice.get(f"/api/music/tracks/{TRACKS[0]}/audio?format=native", headers={"Range": "bytes=1-"}).status_code == 206
     assert alice.head(f"/api/music/tracks/{TRACKS[0]}/audio?format=native").status_code == 200
     assert demanded == [TRACKS[0]]
 

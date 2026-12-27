@@ -1073,6 +1073,7 @@ def test_connected_audio_compatibility_keeps_auth_ranges_and_releases_files(jf, 
     from app.models import DeviceToken, StorageRoot
     from app.security import session_digest
     from app.services import music_audio
+    from app.services.probe_warming import probe_warming
     from sqlalchemy import select
     from title_support import ROOT, add_file, uid
 
@@ -1084,7 +1085,7 @@ def test_connected_audio_compatibility_keeps_auth_ranges_and_releases_files(jf, 
         db.commit()
     converted = tmp_path / "compatible.flac"
     converted.write_bytes(b"fLaC-compatible-audio")
-    prepared, released, admitted = [], [], []
+    prepared, released, admitted, prioritized = [], [], [], []
 
     class Playback:
         path = converted
@@ -1104,26 +1105,32 @@ def test_connected_audio_compatibility_keeps_auth_ranges_and_releases_files(jf, 
 
     monkeypatch.setattr(music_audio, "playback_file", prepare)
     monkeypatch.setattr(music_audio, "guard_resources", admit)
+    monkeypatch.setattr(probe_warming, "prioritize", prioritized.append)
     path = f"/Audio/{jellyfin_id(track)}/stream"
     response = jf.get(path, params={"format": "flac", "ApiKey": ALICE_TOKEN}, headers={"Range": "bytes=0-3"})
     assert response.status_code == 206 and response.content == b"fLaC"
     assert response.headers["content-type"] == "audio/flac"
     assert response.headers["content-range"] == f"bytes 0-3/{converted.stat().st_size}"
     assert prepared == released == admitted == [True]
+    assert prioritized == [track]
     head = jf.head(path, params={"format": "flac"}, headers=mediabrowser(ALICE_TOKEN))
     assert head.status_code == 200 and head.headers["content-length"] == str(converted.stat().st_size)
     assert len(prepared) == len(released) == 2 and len(admitted) == 1
+    assert jf.get(path, params={"format": "flac", "ApiKey": ALICE_TOKEN}, headers={"Range": "bytes=4-7"}).status_code == 206
+    assert prioritized == [track]
+    native = jf.get(path, headers=mediabrowser(ALICE_TOKEN))
+    assert native.status_code == 200 and prioritized == [track, track]
     assert get(jf, path, token=None, format="flac").status_code == 401
     assert get(jf, f"/Audio/{jellyfin_id(hidden)}/stream", format="flac").status_code == 404
     assert get(jf, path, format="wav").status_code == 400
     assert get(jf, f"/api/music/tracks/{track}/audio", format="flac").status_code == 401
-    assert len(prepared) == 2
+    assert len(prepared) == 3
     with db_module.SessionLocal() as db:
         token = db.scalar(select(DeviceToken).where(DeviceToken.token_digest == session_digest(ALICE_TOKEN)))
         db.delete(token)
         db.commit()
     assert get(jf, path, format="flac").status_code == 401
-    assert len(prepared) == 2
+    assert len(prepared) == 3
 
 
 def test_native_backdrop_framing_reuses_web_analysis_and_requires_visibility(jf, monkeypatch) -> None:  # noqa: ANN001

@@ -132,7 +132,9 @@ struct PlaybackScreen: View {
                     if playback.hasFinished {
                         finishedVideo
                     } else {
-                        TVNativeVideoPlayer(playback: playback, videoGravity: videoGravity,
+                        TVNativeVideoPlayer(playback: playback,
+                                            swipeEnabled: scenePhase == .active && !videoSettingsVisible && displayedError == nil,
+                                            videoGravity: videoGravity,
                                             onSettings: presentVideoSettings, onDismiss: finish,
                                             onMediaSelection: nativeTVMediaSelection)
                             .ignoresSafeArea()

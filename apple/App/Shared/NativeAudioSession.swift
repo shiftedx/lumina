@@ -812,6 +812,7 @@ final class NativeAudioSession {
                 playback?.configureAudioQueue(tracks.map(\.mediaItem), index: snapshot.currentIndex ?? 0, repeatMode: snapshot.repeatMode)
                 transport?.replaceUpcoming(tracks)
             }
+            if case .album = batch, saved.queueEdited == nil { snapshot.queueEdited = true }
             persist()
             return saved
         } catch MusicAPIError.conflict(let server) {
@@ -998,6 +999,7 @@ final class NativeAudioSession {
         snapshot.occurrenceIDs = saved.occurrenceIDs
         snapshot.queueGeneration = saved.queueGeneration
         snapshot.undoSummary = saved.undoSummary
+        if let edited = saved.queueEdited { snapshot.queueEdited = edited }
     }
 
     private func liveOccurrence(_ value: MusicListeningSnapshot) -> String? {

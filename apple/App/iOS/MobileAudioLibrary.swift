@@ -619,7 +619,7 @@ struct MusicCollectionView: View {
             .accessibilityIdentifier("musicPlayNextButton")
         }
         Button {
-            confirmPlay(shuffle: true) { playCollection(shuffled: true) }
+            confirmPlay { playCollection(shuffled: true) }
         } label: {
             Label("Shuffle", glyph: .shuffle, size: 24)
         }
@@ -629,12 +629,12 @@ struct MusicCollectionView: View {
         .accessibilityIdentifier("musicShuffleButton")
     }
 
-    private func confirmPlay(shuffle: Bool = false, _ action: @escaping () -> Void) {
-        let sameOrder = !shuffle && audioSession.tracks.count == children.count
-            && zip(audioSession.tracks, children).allSatisfy { $0.id == $1.id }
-            && audioSession.snapshot.entries.allSatisfy { $0.kind == "track" && $0.provenance == nil }
-        if sameOrder || (audioSession.tracks.isEmpty && audioSession.snapshot.entries.isEmpty) { action() }
-        else { replacement = action }
+    private func confirmPlay(_ action: @escaping () -> Void) {
+        if audioSession.snapshot.requiresAlbumReplacementConfirmation {
+            replacement = action
+        } else {
+            action()
+        }
     }
 
     private func playTrack(_ track: MediaItem) {

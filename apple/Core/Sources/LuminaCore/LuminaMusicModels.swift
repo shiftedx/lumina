@@ -177,6 +177,8 @@ public struct MusicListeningSnapshot: Codable, Sendable {
     public var occurrenceIDs: [String]?
     public var queueGeneration: Int?
     public var undoSummary: String?
+    /// Server-provided structural-edit signal when queue history is available.
+    public var queueEdited: Bool?
     public var removedCount: Int
     public var entries: [MusicQueueEntry]
     public var entryIndex: Int?
@@ -193,6 +195,15 @@ public struct MusicListeningSnapshot: Codable, Sendable {
         return nil
     }
 
+    /// An album can replace an untouched album queue without another decision.
+    /// Generated suggestions are disposable; member edits and pending requests are not.
+    public var requiresAlbumReplacementConfirmation: Bool {
+        guard !queue.isEmpty || !entries.isEmpty else { return false }
+        return queueEdited == true || entries.contains {
+            $0.kind == "acquisition" && $0.state != "playable" && $0.state != "failed"
+        }
+    }
+
     public mutating func moveUpcoming(from: Int, to: Int) -> Bool {
         guard from != to, queue.indices.contains(from), queue.indices.contains(to),
               min(from, to) > (currentIndex ?? -1) else { return false }
@@ -207,18 +218,20 @@ public struct MusicListeningSnapshot: Codable, Sendable {
         }
         let track = queue.remove(at: from)
         queue.insert(track, at: to)
+        queueEdited = true
         return true
     }
 
-    public init(revision: Int = 0, queue: [MusicTrack] = [], currentIndex: Int? = nil, positionSeconds: Double = 0, repeatMode: String = "off", shuffle: Bool = false, activeOutput: MusicOutput = .init(), entries: [MusicQueueEntry] = [], entryIndex: Int? = nil, unavailablePolicy: String = "skip") {
+    public init(revision: Int = 0, queue: [MusicTrack] = [], currentIndex: Int? = nil, positionSeconds: Double = 0, repeatMode: String = "off", shuffle: Bool = false, activeOutput: MusicOutput = .init(), entries: [MusicQueueEntry] = [], entryIndex: Int? = nil, unavailablePolicy: String = "skip", queueEdited: Bool? = nil) {
         self.revision = revision; self.queue = queue; self.currentIndex = currentIndex
         self.positionSeconds = positionSeconds; self.repeatMode = repeatMode; self.shuffle = shuffle
         self.activeOutput = activeOutput; self.entries = entries; self.entryIndex = entryIndex
         self.unavailablePolicy = unavailablePolicy; self.removedCount = 0
+        self.queueEdited = queueEdited
     }
     enum CodingKeys: String, CodingKey {
         case revision, queue, shuffle, entries
-        case occurrenceIDs = "occurrence_ids", queueGeneration = "queue_generation", undoSummary = "undo_summary"
+        case occurrenceIDs = "occurrence_ids", queueGeneration = "queue_generation", undoSummary = "undo_summary", queueEdited = "queue_edited"
         case currentIndex = "current_index", positionSeconds = "position_seconds", repeatMode = "repeat"
         case activeOutput = "active_output", updatedAt = "updated_at", removedCount = "removed_count"
         case entryIndex = "entry_index", unavailablePolicy = "unavailable_policy"
@@ -251,6 +264,7 @@ public struct MusicListeningSnapshot: Codable, Sendable {
             queueGeneration = try values.decodeIfPresent(Int.self, forKey: .queueGeneration)
             undoSummary = try values.decodeIfPresent(String.self, forKey: .undoSummary)
         }
+        queueEdited = try values.decodeIfPresent(Bool.self, forKey: .queueEdited)
         unavailablePolicy = try values.decodeIfPresent(String.self, forKey: .unavailablePolicy) ?? "skip"
     }
 }

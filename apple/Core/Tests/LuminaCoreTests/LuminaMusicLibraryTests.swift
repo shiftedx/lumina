@@ -23,6 +23,7 @@ final class LuminaMusicLibraryTests: XCTestCase {
                                            positionSeconds: 48, entries: entries, entryIndex: 0)
         XCTAssertFalse(saved.moveUpcoming(from: 3, to: 1))
         XCTAssertTrue(saved.moveUpcoming(from: 3, to: 2))
+        XCTAssertTrue(saved.requiresAlbumReplacementConfirmation)
         XCTAssertEqual(saved.queue, [a, b, a, b])
         XCTAssertEqual(saved.entries[3].provenance?.reason, .sameArtist)
         saved.positionSeconds = 3
@@ -33,6 +34,33 @@ final class LuminaMusicLibraryTests: XCTestCase {
         XCTAssertEqual(saved.positionSeconds, 3)
         saved.currentIndex = 2
         XCTAssertFalse(saved.moveUpcoming(from: 3, to: 2))
+    }
+
+    func testAlbumReplacementConfirmsOnlyManualEditsOrPendingRequests() throws {
+        let first = try JSONDecoder().decode(MusicTrack.self, from: musicJSON(trackJSON()))
+        let second = try JSONDecoder().decode(MusicTrack.self, from: musicJSON(trackJSON(id: musicTrackTwoID)))
+        let untouched = MusicListeningSnapshot(queue: [first, second], entries: [
+            .init(kind: "track", itemID: first.id), .init(kind: "track", itemID: second.id),
+        ])
+        let generated = MusicListeningSnapshot(queue: [second], entries: [
+            .init(kind: "track", itemID: second.id, provenance: .init(reason: .sameArtist)),
+        ])
+        let manual = MusicListeningSnapshot(queue: [second], entries: [
+            .init(kind: "track", itemID: second.id),
+        ], queueEdited: true)
+        let pending = MusicListeningSnapshot(queue: [first], entries: [
+            .init(kind: "track", itemID: first.id), .init(kind: "acquisition", requestID: UUID().uuidString),
+        ])
+
+        XCTAssertFalse(MusicListeningSnapshot().requiresAlbumReplacementConfirmation)
+        XCTAssertFalse(untouched.requiresAlbumReplacementConfirmation)
+        XCTAssertFalse(generated.requiresAlbumReplacementConfirmation)
+        XCTAssertTrue(manual.requiresAlbumReplacementConfirmation)
+        XCTAssertTrue(pending.requiresAlbumReplacementConfirmation)
+        XCTAssertFalse(MusicListeningSnapshot(queue: [second], entries: manual.entries, queueEdited: false)
+            .requiresAlbumReplacementConfirmation)
+        XCTAssertTrue(MusicListeningSnapshot(queue: [second], entries: generated.entries, queueEdited: true)
+            .requiresAlbumReplacementConfirmation)
     }
 
     func testHomeCapabilityFallsBackWithoutTouchingSavedQueue() async throws {

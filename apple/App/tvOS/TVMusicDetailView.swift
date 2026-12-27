@@ -478,9 +478,7 @@ struct TVMusicDetailView: View {
             return
         }
 
-        let sameOrder = !shuffle && sharesActiveAlbumQueue
-            && audioSession.snapshot.entries.allSatisfy { $0.kind == "track" && $0.provenance == nil }
-        if !sameOrder && (!audioSession.tracks.isEmpty || !audioSession.snapshot.entries.isEmpty) {
+        if audioSession.snapshot.requiresAlbumReplacementConfirmation {
             replacement = { startAlbum(at: index, shuffle: shuffle) }
         } else {
             startAlbum(at: index, shuffle: shuffle)

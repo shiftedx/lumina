@@ -1,4 +1,20 @@
-"""Offline G0 evidence check. Run with --template > review.json, then review.json.
+"""Offline G0 evidence check. Run with --template > review.json, then
+--identity trusted.json review.json. Supply a trusted independent checkout
+verification record from outside the submission: candidate, immediate_parent,
+pinned_baseline (full SHAs), clean (true), verifier and command. The verifier
+must check the clean build checkout, first parent and pre-work baseline pin.
+This offline tool cannot authenticate reviewers or execute their commands.
+
+Each non-PM artifact is a JSON manifest: scope (platform or shared), claim
+(group/key, zero-based for timings), candidate, command, fixture, seed, build,
+os, device, network, power_mode, provenance, failures ([]), release (true for
+platforms), physical (true for platforms), refresh_hz. Timing manifests also
+record route, receiver, metric, state and pair_order (parent and baseline
+arrays of candidate-first or reference-first, one per pair). Include raw
+observations for human review. Record paired_bootstrap_95_pct as lower/upper
+percent changes versus each reference, in that order. Costs use p95 values
+(counts for deterministic totals). Unsupported entries contain device, route,
+receiver and capability (position, gapless or sample_rate).
 
 Keep the bundle private. Use synthetic identifiers and relative paths to nonempty
 local artifacts. Fill each check with {"decision":"Pass","artifact":"..."} after
@@ -12,7 +28,7 @@ with platform, candidate, pm, decision, review_sha256 (SHA256 of the entire
 review file as submitted), and captures (relative artifact name to SHA256
 for every shared and platform capture except pm_record). Finalize paths before
 approval. Reviewers must independently verify contents and provenance. A timeout must remain in the row
-as null. Set issues and unsupported to lists of descriptions.
+as null. Set issues to a list of descriptions.
 Set blocking_issues to [] only after triage clears all release blockers.
 Count distinct listeners per task. Record focus attempts free of reversals,
 decorative stops and traps under clean. Attach paired bootstrap intervals and independent review under comparison.
@@ -23,6 +39,8 @@ A clean report verifies submitted evidence structure and selected limits only.
 import argparse
 import hashlib
 import json
+from decimal import Decimal
+from fractions import Fraction
 import math
 import re
 from pathlib import Path
@@ -48,6 +66,11 @@ UI FIRST PLAY DSP ROUTE QUEUE API NET MEM OFF BG POWER
 """
 ZERO = """
 inserted_samples dropped_samples underruns clipping speaker_restarts duplicate_sessions
+callback_allocations callback_locks callback_network callback_database callback_decoding
+screen_off_animations screen_off_art_refreshes extra_polls inactive_polls abandoned_requests
+uncapped_retries range_failures full_file_previews play_path_jobs pressure_pause_failures
+unchanged_reprocessing restart_failures rising_memory_trends warm_refetches lost_selections
+ui_thread_writes audio_thread_writes progress_reencodes offline_dependencies
 lost_picks duplicate_picks stale_results duplicate_fetches gaps stalls freezes leaks unbounded_growth
 """
 WEB_LIMITS = dict(main_gzip_bytes=347456, offline_gzip_bytes=80137, main_assets=5, offline_assets=4)
@@ -92,17 +115,102 @@ def applies(platform, route, metric):
             or metric == "route_intent" or metric.startswith("audible_"))
 
 
+REFERENCES = ("parent", "baseline")
+COSTS = """
+peak_mib requests bytes idle_wakeups cpu_seconds energy_joules wakeups
+reduced_cpu_seconds reduced_energy_joules reduced_wakeups
+"""
+# Inclusive maxima except for the callback fraction. Negative heap deltas are valid.
+CAPS = dict(callback_p99_fraction=0.5, retained_growth_mib=5, hitch_ms=100,
+            position_error_ms=250, extra_queries=2, audio_file_mib=128, artwork_file_mib=2,
+            workers=1, playback_jobs_regression_pct=5, api_jobs_regression_pct=5)
+NATIVE = dict(decoded_mib=64, compressed_mib=32, active_loads=4, speculative_renditions=16)
+MINIMUM = dict(frames_within_two_periods_pct=99, memory_cycles=20, idle_seconds=60,
+               memory_soaks=3, power_minutes=30, reduced_power_minutes=30,
+               soak_minutes=30, release_soak_minutes=60, members=6, queue_capacity=1)
+COUNTS = set(MINIMUM) - {"frames_within_two_periods_pct", "idle_seconds", "power_minutes",
+                         "reduced_power_minutes", "soak_minutes", "release_soak_minutes"}
+COUNTS.update(("workers", "extra_queries", "active_loads", "speculative_renditions"))
+
+
+def intervals():
+    return {key: [None, None] for key in REFERENCES}
+
+
+def number(value):
+    return type(value) in (int, float) and math.isfinite(value)
+
+
+def exact(value):
+    return Fraction(str(value))
+
+
+def compare(row, current, reference, key, label, errors, timed=False):
+    current, reference = exact(current), exact(reference)
+    if (not timed or current - reference >= 1) and current * 100 > reference * 105:
+        errors.append(f"{label} regression vs {key}")
+    intervals_by_ref = row.get("paired_bootstrap_95_pct", {})
+    bounds = intervals_by_ref.get(key)
+    if not (set(intervals_by_ref) == set(REFERENCES) and isinstance(bounds, list) and len(bounds) == 2 and all(map(number, bounds))
+            and -100 <= bounds[0] <= bounds[1]
+            and (bounds[1] <= 5 or (timed and bounds[0] > 5 and current - reference < 1
+                                    and exact(bounds[1]) * reference < 100))):
+        errors.append(f"{label} invalid or inconclusive interval vs {key}")
+
+
+def measurements(platform, card, spec, errors):
+    metrics = card["measurements"]
+    if metrics.keys() != spec["measurements"].keys():
+        errors.append("missing or unknown measurements")
+    for name in spec["measurements"]:
+        value = metrics.get(name)
+        low = MINIMUM.get(name, 0)
+        high = CAPS.get(name, NATIVE.get(name, math.inf))
+        if name == "buffered_mib":
+            high = 256 if platform == "Web" else 128
+        if name == "frames_within_two_periods_pct":
+            high = 100
+        if name == "retained_growth_mib" or name.endswith("_regression_pct"):
+            low = -math.inf if name == "retained_growth_mib" else -100
+        if name == "workers":
+            low = 1
+        if (not number(value) or not low <= value <= high or name in COUNTS and type(value) is not int
+                or name == "callback_p99_fraction" and not 0 < value < high):
+            errors.append(name)
+    costs = card["costs"]
+    if costs.keys() != spec["costs"].keys():
+        errors.append("missing or unknown costs")
+    for name, row in costs.items():
+        values = [row[k] for k in ("candidate", *REFERENCES)]
+        if name in ("requests", "bytes", "idle_wakeups", "wakeups", "reduced_wakeups") and any(
+                type(v) is not int for v in values):
+            errors.append(name)
+            continue
+        if not all(number(v) and v >= 0 for v in values) or (
+                name in ("peak_mib", "cpu_seconds", "energy_joules", "reduced_cpu_seconds",
+                         "reduced_energy_joules") and min(values) == 0):
+            errors.append(name)
+            continue
+        for key in REFERENCES:
+            compare(row, row["candidate"], row[key], key, name, errors)
+
+
 def template():
     bundle = dict(candidate="", parent="", baseline="", shared=checks(SHARED))
     for platform, tasks in JOURNEYS.items():
         card = bundle[platform] = dict(
             candidate="", reviewer="", pm="", decision="", issues=None, blocking_issues=None, unsupported=None,
+            oldest_supported=None, high_refresh=None,
+            measurements=dict.fromkeys([*CAPS, *MINIMUM, "buffered_mib",
+                                        *(NATIVE if platform != "Web" else ())]),
+            costs={name: dict(candidate=None, parent=None, baseline=None,
+                              paired_bootstrap_95_pct=intervals()) for name in COSTS.split()},
             incidents=dict.fromkeys(ZERO.split()),
             checks=checks(COMMON + EXTRA[platform]),
             tasks={task: dict(unassisted=None, attempted=None, destructive=None, artifact="")
                    for task in tasks.split()},
             routes=[dict(device="", route=route, receiver="") for route in ROUTES[platform]],
-            timings=[dict(metric=name, state=state, device="", route=route, receiver="", candidate=[], baseline=[], parent=[], artifact="")
+            timings=[dict(metric=name, state=state, device="", route=route, receiver="", candidate=[], baseline=[], parent=[], paired_bootstrap_95_pct=intervals(), artifact="")
                      for route in ROUTES[platform] for name in LIMITS if applies(platform, route, name)
                      for state in (("warm",) if name.startswith("search") or name.endswith("warm")
                                    else ("cold",) if name.endswith("cold") else ("cold", "warm"))],
@@ -129,10 +237,34 @@ def digest(path):
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
+def manifest_valid(data, scope, label, bundle, row):
+    fields = "command fixture seed build os device network power_mode provenance"
+    if (not isinstance(data, dict) or data.get("scope") != scope or data.get("claim") != label
+            or data.get("candidate") != bundle["candidate"] or data.get("failures") != []
+            or not all(present(data.get(k)) for k in fields.split())):
+        return False
+    if scope == "shared":
+        return True
+    hz = data.get("refresh_hz")
+    if (data.get("physical") is not True or data.get("release") is not True
+            or not number(hz) or hz <= 0):
+        return False
+    if label.startswith("timings/"):
+        if any(data.get(k) != row[k] for k in ("device", "route", "receiver", "metric", "state")):
+            return False
+        for key in REFERENCES:
+            order = data.get("pair_order", {}).get(key)
+            if (not isinstance(order, list) or len(order) != len(row["candidate"])
+                    or set(order) != {"candidate-first", "reference-first"}):
+                return False
+    return True
+
+
 def verify_captures(root, bundle, platform, card, review_hash, owners, report):
     captures = {}
     errors = report[platform]["blockers"]
     approval = None
+    high_refresh = False
     for group in ("shared", "checks", "tasks", "focus", "timings"):
         rows = bundle["shared"] if group == "shared" else card.get(group, {})
         for key, row in (enumerate(rows) if group == "timings" else rows.items()):
@@ -157,9 +289,19 @@ def verify_captures(root, bundle, platform, card, review_hash, owners, report):
                     elif owner != platform:
                         report[owner]["blockers"].append("reused evidence")
             if group == "checks" and key == "pm_record":
-                approval = json.loads(path.read_text(), object_pairs_hook=unique_object)
+                approval = decode(path.read_bytes())
             else:
                 captures[name] = fingerprint
+                try:
+                    data = decode(path.read_bytes())
+                    if not manifest_valid(data, scope, label, bundle, row):
+                        errors.append(f"manifest {label}")
+                    elif group == "timings" and data["refresh_hz"] >= 120:
+                        high_refresh = True
+                except (ValueError, TypeError, AttributeError):
+                    errors.append(f"manifest {label}")
+    if card.get("high_refresh") is True and not high_refresh:
+        errors.append("missing high refresh timing")
     expected = dict(platform=platform, candidate=bundle["candidate"], pm=card["pm"],
                     decision="Pass", review_sha256=review_hash, captures=captures)
     if not isinstance(approval, dict) or any(approval.get(k) != v for k, v in expected.items()):
@@ -168,10 +310,10 @@ def verify_captures(root, bundle, platform, card, review_hash, owners, report):
 
 def distribution(values, minimum):
     if not isinstance(values, list) or len(values) < minimum or any(
-        type(v) not in (float, int) or not math.isfinite(v) or v < 0 for v in values
+        type(v) not in (float, int) or not math.isfinite(v) or v <= 0 for v in values
     ):
         raise ValueError("invalid or insufficient samples")
-    return dict(n=len(values), p50=median(values), p95=sorted(values)[math.ceil(.95 * len(values)) - 1],
+    return dict(n=len(values), p50=median(values), p95=sorted(values)[(95 * len(values) - 1) // 100],
                 worst=max(values))
 
 
@@ -221,21 +363,20 @@ def timings(platform, card, expected, errors):
             results.append(dict(metric=name, **{k: row[k] for k in ("route", "device", "receiver", "artifact")},
                                 state=state, **stats))
             current = stats["candidate"]
-            if current["p95"] > cap or (mid and current["p50"] > mid):
+            if current["p95"] > cap or (mid and median(map(exact, row["candidate"])) > mid):
                 errors.append(f"{label} absolute limit")
             for key in ("parent", "baseline"):
                 ref = stats[key]
                 if ref["n"] != current["n"]:
                     errors.append(f"{label} unmatched {key}")
-                if current["p95"] - ref["p95"] >= 1 and current["p95"] > ref["p95"] * 1.05:
-                    errors.append(f"{label} regression vs {key}")
+                compare(row, current["p95"], ref["p95"], key, label, errors, timed=True)
         except (ValueError, KeyError) as exc:
             errors.append(f"{label} {exc}")
     errors.extend(f"missing {name} {state} {target}" for name, state, target in sorted(missing))
     return results
 
 
-def review(root, bundle, review_hash):
+def review(root, bundle, review_hash, identity=None):
     required = template()
     owners = {}
     report = {p: dict(blockers=[]) for p in JOURNEYS}
@@ -248,10 +389,24 @@ def review(root, bundle, review_hash):
             output["submitted_decision"] = card.get("decision")
             spec = required[platform]
             for key in ("candidate", "parent", "baseline"):
-                if not re.fullmatch("[0-9a-f]{40}", bundle[key]):
+                if not re.fullmatch("[0-9a-f]{40}", bundle[key]) or bundle[key] == "0" * 40:
                     errors.append(key)
             if card["candidate"] != bundle["candidate"] or bundle["candidate"] in (bundle["baseline"], bundle["parent"]):
                 errors.append("candidate mismatch or reused reference")
+            if not (isinstance(identity, dict) and identity.get("clean") is True
+                    and identity.get("candidate") == bundle["candidate"]
+                    and identity.get("immediate_parent") == bundle["parent"]
+                    and identity.get("pinned_baseline") == bundle["baseline"]
+                    and present(identity.get("command")) and present(identity.get("verifier"))
+                    and identity["verifier"] not in (card["pm"], card["reviewer"])):
+                errors.append("independent checkout verification")
+            if card.keys() != spec.keys():
+                errors.append("missing or unknown platform fields")
+            if platform != "Web" and card.get("oldest_supported") is not True:
+                errors.append("oldest supported physical device")
+            if not any(isinstance(bundle.get(p), dict) and bundle[p].get("high_refresh") is True
+                       for p in JOURNEYS):
+                errors.append("missing high refresh coverage")
             for key in ("reviewer", "pm"):
                 if not present(card.get(key)):
                     errors.append(key)
@@ -259,14 +414,23 @@ def review(root, bundle, review_hash):
                 errors.append("PM decision")
             if card.get("blocking_issues") != []:
                 errors.append("blocking_issues")
-            for key in ("issues", "unsupported"):
-                items = output[key] = card.get(key)
-                if not isinstance(items, list) or not all(map(present, items)):
-                    errors.append(key)
+            items = output["issues"] = card.get("issues")
+            if not isinstance(items, list) or not all(map(present, items)):
+                errors.append("issues")
+            unsupported = output["unsupported"] = card.get("unsupported")
+            if not isinstance(unsupported, list) or any(
+                not isinstance(item, dict) or set(item) != {"device", "route", "receiver", "capability"}
+                or item["capability"] not in ("position", "gapless", "sample_rate")
+                or endpoint(item) not in map(endpoint, card["routes"]) for item in unsupported
+            ):
+                errors.append("unsupported")
+            if card["incidents"].keys() != spec["incidents"].keys():
+                errors.append("missing or unknown incident")
+            measurements(platform, card, spec, errors)
             for group, names in ((bundle["shared"], required["shared"]), (card["checks"], spec["checks"])):
                 for key in set(names) | group.keys():
                     row = group.get(key, {})
-                    if row.get("decision") != "Pass":
+                    if set(row) != {"decision", "artifact"} or row.get("decision") != "Pass":
                         errors.append(key)
             for key in ZERO.split():
                 count = card["incidents"].get(key)
@@ -292,7 +456,7 @@ def review(root, bundle, review_hash):
             if platform == "tvOS":
                 for key in FOCUS:
                     row = card["focus"].get(key, {})
-                    if row.get("clean") != 20 or row.get("attempts") != 20:
+                    if any(type(row.get(k)) is not int or row[k] != 20 for k in ("clean", "attempts")):
                         errors.append(key)
             output["timings_ms"] = timings(platform, card, spec["timings"], errors)
             verify_captures(root, bundle, platform, card, review_hash, owners, report)
@@ -310,21 +474,37 @@ def unique_object(pairs):
     return obj
 
 
+def precise_float(token):
+    value = float(token)
+    if not math.isfinite(value) or Decimal(token) != Decimal(str(value)):
+        raise ValueError("nonfinite or imprecise number")
+    return value
+
+
+def decode(raw):
+    return json.loads(raw, object_pairs_hook=unique_object, parse_float=precise_float,
+                      parse_constant=precise_float)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     group = parser.add_mutually_exclusive_group(required=True)
     group.add_argument("--template", action="store_true")
     group.add_argument("bundle", nargs="?", type=Path)
+    parser.add_argument("--identity", type=Path)
     args = parser.parse_args()
     if args.template:
         print(json.dumps(template(), indent=2))
         return 0
     try:
         raw = args.bundle.read_bytes()
-        data = json.loads(raw, object_pairs_hook=unique_object)
-        report = review(args.bundle.resolve().parent, data, hashlib.sha256(raw).hexdigest())
+        data = decode(raw)
+        identity = None
+        if args.identity and not args.identity.resolve().is_relative_to(args.bundle.resolve().parent):
+            identity = decode(args.identity.read_bytes())
+        report = review(args.bundle.resolve().parent, data, hashlib.sha256(raw).hexdigest(), identity)
         print(json.dumps(report, indent=2, allow_nan=False))
-    except (ValueError, OSError) as exc:
+    except (ValueError, OSError, OverflowError, RecursionError) as exc:
         parser.error(str(exc))
     return int(any(card["blockers"] for card in report.values()))
 

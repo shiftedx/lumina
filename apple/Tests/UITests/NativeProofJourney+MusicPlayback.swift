@@ -791,9 +791,21 @@ extension NativeProofJourney {
         let next = element("musicPlayNextButton")
         try waitForExistence(next, timeout: 20, named: "Play next")
         XCTAssertTrue(waitUntil(timeout: 20) { next.isEnabled })
+        let beforeNext = try await api.musicJSON(identity: identity, path: "session") as? [String: Any]
+        let baseRevision = try XCTUnwrap(beforeNext?["revision"] as? Int)
+        var expectedQueue = try XCTUnwrap(beforeNext?["queue"] as? [[String: Any]]).compactMap { $0["id"] as? String }
+        let insertion = (beforeNext?["current_index"] as? Int ?? -1) + 1
+        guard (0...expectedQueue.count).contains(insertion) else { throw ProofFailure.ui("Invalid queue cursor before Play next.") }
+        expectedQueue.insert(contentsOf: [fixture.audioTrackID, fixture.audioSecondTrackID], at: insertion)
         try activateMediaControl(next, in: "musicCollectionScreen")
         try waitForExistence(menuAction("Album queued next."), timeout: 20, named: "album queued without playing")
         XCTAssertFalse(element("audioPlayerStage").exists)
+        let accepted = try await api.musicJSON(identity: identity, path: "session") as? [String: Any]
+        XCTAssertGreaterThan(try XCTUnwrap(accepted?["revision"] as? Int), baseRevision)
+        let acceptedQueue = try XCTUnwrap(accepted?["queue"] as? [[String: Any]]).compactMap { $0["id"] as? String }
+        XCTAssertEqual(acceptedQueue.map { $0.replacingOccurrences(of: "-", with: "").lowercased() },
+                       expectedQueue.map { $0.replacingOccurrences(of: "-", with: "").lowercased() },
+                       "Play next must preserve existing occurrences around the inserted album.")
         try activateMediaControl(element("musicShuffleButton"), in: "musicCollectionScreen")
         let warning = application!.alerts["Replace your queue?"]
         try waitForExistence(warning, timeout: 10, named: "queue replacement warning")

@@ -447,11 +447,34 @@ def install_music_navigation_fixture(app: Any, provisioned: dict[str, Any]) -> N
     pending = asyncio.Event()
     release = asyncio.Event()
 
+    denied_writes: int | None = None
+    checkpoint_seen = asyncio.Event()
+
     @app.middleware("http")
     async def music_navigation(request, call_next):  # noqa: ANN001, ANN202
-        nonlocal first_pages, paging, hold
+        nonlocal first_pages, paging, hold, denied_writes
         path = request.url.path
+        if denied_writes is not None and request.method == "PUT" and path == "/Lumina/Music/session":
+            denied_writes += 1
+            checkpoint_seen.set()
+            return JSONResponse({"detail": "Checkpoint denied"}, status_code=403)
         if request.method == "POST" and path.startswith("/proof/navigation/music-"):
+            if path.endswith("/music-deny-checkpoint"):
+                checkpoint_seen.clear()
+                denied_writes = 0
+                return JSONResponse({"ok": True})
+            if path.endswith("/music-check-single-denial"):
+                try:
+                    await asyncio.wait_for(checkpoint_seen.wait(), timeout=10)
+                    # Allow several debounced writes from transport shutdown to arrive.
+                    await asyncio.sleep(2)
+                    if denied_writes != 1:
+                        return JSONResponse({"writes": denied_writes}, status_code=409)
+                    return JSONResponse({"ok": True})
+                except TimeoutError:
+                    return JSONResponse({"detail": "No checkpoint received"}, status_code=408)
+                finally:
+                    denied_writes = None
             if path.endswith(("/music-pages", "/music-reset")):
                 first_pages = 0
                 paging = path.endswith("/music-pages")

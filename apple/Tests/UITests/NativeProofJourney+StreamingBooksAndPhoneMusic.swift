@@ -1015,6 +1015,16 @@ extension NativeProofJourney {
         XCTAssertEqual(after.currentIndex, before.currentIndex, "Dismissing Now Playing Track Radio must preserve the selected queue entry.")
         try activateVisibleCenterWhenNeeded(application!.buttons["Done"], named: "Listening options Done")
         XCTAssertTrue(disappears(element("audioOptionsSheet"), timeout: 10), "Listening options must close before stopping playback.")
+
+        // Deny the next periodic checkpoint while the transport is still running.
+        let transport = element("audioPlayPauseButton")
+        XCTAssertTrue(waitUntil(timeout: 5) { transport.label == "Pause" })
+        try await api.setNavigationFixture("music-deny-checkpoint")
+        try await api.setNavigationFixture("music-check-single-denial")
+        XCTAssertTrue(waitUntil(timeout: 5) { transport.label == "Replay" }, "Denied checkpoint must stop playback.")
+        let denied = try await queueState(api: api, identity: identity, source: "Denied playback checkpoint")
+        XCTAssertEqual(denied.ids, after.ids)
+        XCTAssertEqual(denied.currentIndex, after.currentIndex)
     }
 
     private func proofMusicAPI(_ fixture: ProofFixture) async throws -> (ProofAPI, APIIdentity) {

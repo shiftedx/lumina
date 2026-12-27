@@ -69,8 +69,10 @@ extension NativeProofJourney {
     #endif
 
     func nativeSwitchValue(_ control: XCUIElement) -> Bool? {
-        if let value = control.value as? NSNumber { return value.boolValue }
-        switch (control.value as? String)?.lowercased() {
+        // Each value lookup can request a new accessibility snapshot.
+        let rawValue = control.value
+        if let value = rawValue as? NSNumber { return value.boolValue }
+        switch (rawValue as? String)?.lowercased() {
         case "1", "on", "true": return true
         case "0", "off", "false": return false
         default: return nil
@@ -89,10 +91,10 @@ extension NativeProofJourney {
         let native = element(identifier)
         #endif
         try waitForExistence(native, timeout: 10, named: "native \(identifier) switch")
-        guard nativeSwitchValue(native) != nil else {
+        guard let currentValue = nativeSwitchValue(native) else {
             throw ProofFailure.ui("The native \(identifier) switch did not expose an on/off accessibility value.")
         }
-        if nativeSwitchValue(native) != enabled {
+        if currentValue != enabled {
             #if os(iOS)
             try waitForHittable(native, timeout: 10, named: identifier)
             // A SwiftUI Form switch's frame may include its label. Hit the trailing

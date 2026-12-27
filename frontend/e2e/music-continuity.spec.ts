@@ -1,7 +1,7 @@
 import { expect, test, type Page } from '@playwright/test';
 
 import { mockGalleryWall } from './gallery-mock';
-import { mockApi, signIn } from './lumina-mock';
+import { mockApi, signIn, user } from './lumina-mock';
 import { mockMusic } from './music-mock';
 
 const requestId = '11111111-1111-4111-8111-111111111111';
@@ -52,11 +52,15 @@ test('a member change in another tab closes the authenticated queue without logg
   await mockGalleryWall(page);
   await mockMusic(page);
   await mockRequestQueue(page);
+  await page.goto('/audio/title/album-1');
+  await expect(page.locator('.g-auth')).toBeVisible();
+  await page.route('**/api/session/me', (route) => route.fulfill({ json: {
+    user, music_storage_id: 'scope-member-a',
+  } }));
   const logouts: string[] = [];
   page.on('request', (request) => {
     if (request.url().endsWith('/api/session/logout')) logouts.push(request.method());
   });
-  await page.goto('/audio/title/album-1');
   await signIn(page);
   const player = page.getByRole('region', { name: 'Music player', exact: true });
   await player.getByRole('button', { name: 'Open queue' }).click();
@@ -66,13 +70,13 @@ test('a member change in another tab closes the authenticated queue without logg
   await other.route('**/member-transition', (route) => route.fulfill({ contentType: 'text/html', body: '<title>Member</title>' }));
   await other.goto('/member-transition');
   await other.evaluate(() => {
-    localStorage.setItem('lumina:music:active-owner', 'member-b');
-    localStorage.setItem('lumina:music:offline-owner', 'member-b');
+    localStorage.setItem('lumina:music:active-storage-v2', JSON.stringify({ version: 2, storageId: 'scope-member-b' }));
   });
   await expect(room).toHaveCount(0);
   await expect(player).toHaveCount(0);
   await expect(page.getByText(/Requested album/)).toHaveCount(0);
-  expect(await page.evaluate(() => localStorage.getItem('lumina:music:active-owner'))).toBe('member-b');
+  expect(await page.evaluate(() => localStorage.getItem('lumina:music:active-storage-v2')))
+    .toBe(JSON.stringify({ version: 2, storageId: 'scope-member-b' }));
   expect(logouts).toEqual([]);
 });
 

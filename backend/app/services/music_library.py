@@ -129,7 +129,7 @@ def manifests(
         select(MediaTitle, parent)
         .outerjoin(parent, (parent.id == MediaTitle.parent_id) & (parent.type == "artist"))
         .where(MediaTitle.id.in_(album_ids), MediaTitle.type == "album")
-    )}
+    )} if album_ids else {}
     facts = {item_id: probe or {} for item_id, probe in db.execute(
         select(LibraryItemArtifact.library_item_id, MediaArtifact.probe)
         .join(MediaArtifact, MediaArtifact.id == LibraryItemArtifact.artifact_id)

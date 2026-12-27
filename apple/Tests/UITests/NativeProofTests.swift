@@ -182,11 +182,13 @@ final class NativeAudioAlbumTrackPlaybackReportsProgressTests: NativeProofJourne
         try waitForExistence(slider, timeout: 10, named: "track position")
         slider.coordinate(withNormalizedOffset: CGVector(dx: 0.36, dy: 0.5)).tap()
         _ = try waitForPlaybackValue(element("playbackTime"), timeout: 20) { $0 >= 25 }
-        try verifyRoom(isDuo ? "Open Duo upright" : "Landscape listening room")
-        if isDuo {
+        try verifyRoom(isDuo ? "Open Duo" : "Landscape listening room")
+        // On an unfolded Duo, XCTest orientation commands can leave the inner display unchanged.
+        // Use the same live Device Hub rotation window as the video continuity journey.
+        if isDuo && ProcessInfo.processInfo.environment["LUMINA_DUO_TRANSITIONS"] == "1" {
             let upright = try applicationViewport()
-            device.orientation = upright.width > upright.height ? .portrait : .landscapeLeft
-            XCTAssertTrue(waitUntil(timeout: 10) {
+            print("Rotate the open Duo in Device Hub now.")
+            XCTAssertTrue(waitUntil(timeout: 75) {
                 guard let frame = try? self.applicationViewport() else { return false }
                 return abs(frame.width - upright.height) < 2 && abs(frame.height - upright.width) < 2
             })

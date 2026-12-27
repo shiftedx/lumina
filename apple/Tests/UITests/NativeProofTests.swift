@@ -151,15 +151,27 @@ final class NativeAudioAlbumTrackPlaybackReportsProgressTests: NativeProofJourne
             try waitForExistence(lyrics, timeout: 12, named: "listening room footer")
             try attachFrame(named: name)
             for control in [cover, title, waveform, play, output, lyrics, queue, element("audioFavoriteButton"),
-                            element("audioExpandArtwork"), element("audioOptionsButton")] {
-                XCTAssertTrue(hasVisibleFrame(control), "Missing wide control: \(control.identifier)")
+                            element("audioOptionsButton")] {
+                XCTAssertTrue(hasVisibleFrame(control), "Missing player control: \(control.identifier)")
             }
             XCTAssertEqual(cover.frame.width, cover.frame.height, accuracy: 2)
-            XCTAssertEqual(cover.frame.midY, window.midY, accuracy: window.height * 0.015)
-            XCTAssertEqual(cover.frame.midX, window.minX + window.width * 0.27, accuracy: 3)
-            XCTAssertEqual(waveform.frame.midX, window.minX + window.width * 0.723, accuracy: 3)
-            XCTAssertEqual(cover.frame.width, min(window.width * 0.386, window.height * 0.62), accuracy: 3)
-            XCTAssertLessThan(cover.frame.maxX, title.frame.minX)
+            if window.height > window.width {
+                XCTAssertTrue(hasVisibleFrame(element("closePlayerButton")))
+                XCTAssertEqual(cover.frame.midX, window.midX, accuracy: 3)
+                XCTAssertEqual(waveform.frame.midX, window.midX, accuracy: 3)
+                XCTAssertGreaterThan(cover.frame.width, window.width * 0.68)
+                XCTAssertLessThan(cover.frame.minY, window.minY + window.height * 0.15)
+                XCTAssertLessThan(cover.frame.maxY, title.frame.minY)
+                XCTAssertLessThan(play.frame.maxY, queue.frame.minY)
+                XCTAssertLessThanOrEqual(queue.frame.maxY, window.maxY)
+            } else {
+                XCTAssertTrue(hasVisibleFrame(element("audioExpandArtwork")))
+                XCTAssertEqual(cover.frame.midY, window.midY, accuracy: window.height * 0.015)
+                XCTAssertEqual(cover.frame.midX, window.minX + window.width * 0.27, accuracy: 3)
+                XCTAssertEqual(waveform.frame.midX, window.minX + window.width * 0.723, accuracy: 3)
+                XCTAssertEqual(cover.frame.width, min(window.width * 0.386, window.height * 0.62), accuracy: 3)
+                XCTAssertLessThan(cover.frame.maxX, title.frame.minX)
+            }
             XCTAssertLessThan(title.frame.maxY, waveform.frame.minY)
             XCTAssertLessThan(waveform.frame.maxY, play.frame.minY)
             XCTAssertEqual(waveform.frame.midX, play.frame.midX, accuracy: 3)

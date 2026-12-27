@@ -135,7 +135,11 @@ extension PlaybackScreen {
     var audioStage: some View {
         GeometryReader { geometry in
             if listeningRoomFits(geometry.size) {
-                listeningRoom(in: geometry)
+                if geometry.size.height > geometry.size.width {
+                    phoneAudioStage(in: geometry)
+                } else {
+                    listeningRoom(in: geometry)
+                }
             } else if expandedAudioFits(geometry.size) {
                 expandedAudioStage(in: geometry)
             } else if usesStandardPhonePushedChrome {
@@ -162,10 +166,11 @@ extension PlaybackScreen {
     var usesExpandedAudioLayout: Bool { usesListeningRoom || expandedAudioFits(audioStageSize) }
 
     private func phoneAudioStage(in geometry: GeometryProxy) -> some View {
+        let unfolded = listeningRoomFits(geometry.size)
         let inset = (geometry.size.width * 0.069).rounded()
         let height = geometry.size.height
-        let gap = min(32, max(12, (height - geometry.size.width - 245) / 4))
-        let side = max(128, min(geometry.size.width - inset * 2, height - 328 - gap * 3))
+        let gap: CGFloat = unfolded ? 24 : min(32, max(12, (height - geometry.size.width - 245) / 4))
+        let side = max(128, min(geometry.size.width - inset * 2, height - (unfolded ? 384 : 328) - gap * 3))
         return ScrollView {
             VStack(spacing: 0) {
                 VStack(spacing: 0) {
@@ -220,6 +225,7 @@ extension PlaybackScreen {
                     Spacer(minLength: 28)
                     phoneAudioUtilities.padding(.horizontal, -6)
                 }
+                .padding(.vertical, unfolded ? 12 : 0)
                 .frame(minHeight: height, alignment: .top)
                 VStack(alignment: .leading, spacing: 16) {
                     if let error = displayedError ?? playback.syncError {
@@ -233,7 +239,9 @@ extension PlaybackScreen {
                 .padding(.top, geometry.safeAreaInsets.bottom + 16)
                 .padding(.bottom, 16)
             }
+            .frame(maxWidth: unfolded ? side : .infinity)
             .padding(.horizontal, inset)
+            .frame(maxWidth: .infinity)
         }
         .scrollBounceBehavior(.basedOnSize)
         .background {
@@ -252,6 +260,7 @@ extension PlaybackScreen {
                     .padding(24)
                     .background(LuminaTheme.theater)
                     .navigationTitle("Lyrics")
+                    .accessibilityIdentifier("audioLyrics")
                     .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { phoneLyricsPresented = false } } }
             }
             .preferredColorScheme(.dark)
@@ -282,7 +291,7 @@ extension PlaybackScreen {
     }
 
     private var transportDiameter: CGFloat {
-        usesListeningRoom ? min(88, max(56, audioStageSize.width * 0.0545)) : 68
+        usesListeningRoom && audioStageSize.width >= audioStageSize.height ? min(88, max(56, audioStageSize.width * 0.0545)) : 68
     }
 
     private var phoneAudioTransport: some View {

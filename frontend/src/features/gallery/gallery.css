@@ -41,6 +41,10 @@
 
 .gallery .g-grid { position: relative; }
 .gallery .g-row { position: absolute; right: 0; left: 0; display: grid; align-items: start; }
+/* During a fling keep the palette and sharp posters, without compositing a
+   blurred preview and a separate fading layer for each passing image. */
+.gallery .g-grid[data-flinging] .g-art-preview { display: none; }
+.gallery .g-grid[data-flinging] .g-art-image { transition: none; }
 .gallery .g-row .g-poster { height: 100%; }
 .gallery .g-slot { display: block; height: calc(100% - var(--g-caption-height)); border-radius: var(--g-radius-sheet); background: var(--g-paper-2); }
 .gallery .g-feature { position: relative; height: calc(100% - var(--g-caption-height)); padding: 0; overflow: hidden; border: 0; border-radius: var(--g-radius-sheet); background: none; color: var(--g-on-art); text-align: left; cursor: pointer; }
@@ -130,7 +134,9 @@
 .gallery .g-still-title { display: -webkit-box; overflow: hidden; font: 500 15px / 1.4 var(--g-sans); overflow-wrap: anywhere; text-underline-offset: 3px; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
 
 .gallery .g-still-grid { display: grid; align-items: start; gap: var(--g-grid-gap); }
-.gallery .g-still-grid > .g-still-card { content-visibility: auto; contain-intrinsic-size: auto 280px; }
+.gallery .g-still-grid.is-windowed .g-still-caption .g-label { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.gallery .g-still-grid.is-windowed .g-still-caption { grid-template-columns: minmax(0, 1fr); }
+.gallery .g-still-grid:not(.is-windowed) > [role="listitem"] > .g-still-card, .gallery .g-still-grid > .g-still-card { content-visibility: auto; contain-intrinsic-size: auto 280px; }
 .gallery .g-still-slot { display: block; aspect-ratio: 16 / 9; border-radius: var(--g-radius-sheet); background: var(--g-paper-2); }
 .gallery.is-square .g-still-slot { aspect-ratio: 1 / 1; }
 .gallery .g-sentinel { height: 1px; }

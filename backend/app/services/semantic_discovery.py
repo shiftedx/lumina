@@ -3,7 +3,7 @@ from __future__ import annotations
 import math
 import re
 import threading
-from collections import OrderedDict
+from collections import Counter, OrderedDict
 from collections.abc import Collection, Sequence
 from dataclasses import dataclass, field
 from functools import lru_cache
@@ -12,7 +12,7 @@ from typing import Literal, Protocol
 
 from sqlalchemy import or_, select
 from sqlalchemy.engine import Row
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, load_only
 
 from app.models import LibraryNote, LibraryItem, LibraryTag, MediaTitle, SourceAutomation, User
 from app.services import embeddings
@@ -177,9 +177,9 @@ class DeterministicLocalEncoder:
 
     def encode(self, text: str) -> dict[str, float]:
         features: dict[str, float] = {}
-        for token in _content_tokens(text):
+        for token, count in Counter(_content_tokens(text)).items():
             stem = _stem(token)
-            features[f"term:{stem}"] = features.get(f"term:{stem}", 0.0) + 1.0
+            features[f"term:{stem}"] = features.get(f"term:{stem}", 0.0) + count
             intents = set(self._lexicon.intents_for(token)) | set(self._lexicon.intents_for(stem))
             for intent in intents:
                 features[f"intent:{intent}"] = 2.5
@@ -261,6 +261,7 @@ class SemanticDiscovery:
         # Ranking reads only the request's snapshot. Keeping it outside the
         # process-wide cache lock lets concurrent searches rank in parallel.
         matches = self._rank(indexed, normalized_query, mode, query_embedding)[:limit]
+        self._load_moment_items(db, matches, types)
         return DiscoveryResult(
             query=normalized_query,
             mode=mode,
@@ -281,7 +282,17 @@ class SemanticDiscovery:
         }
         indexed = tuple(_IndexedDocument(document=document, embedding={}) for document in documents)
         matches = self._rank(indexed, query, "hybrid", {}, semantic_scores=scores, semantic_floor=DENSE_SEMANTIC_FLOOR)
-        return DiscoveryResult(query=query, mode="hybrid", matches=tuple(matches[:limit]), index_generation=0)
+        matches = matches[:limit]
+        self._load_moment_items(db, matches, types)
+        return DiscoveryResult(query=query, mode="hybrid", matches=tuple(matches), index_generation=0)
+
+    @staticmethod
+    def _load_moment_items(db: Session, matches: list[DiscoveryMatch], types: Collection[str] | None) -> None:
+        # Fill deferred columns in the identity map in one batch before returning.
+        if types is None:
+            ids = [m.library_item.id for m in matches if m.kind == "moment" and m.library_item is not None]
+            if ids:
+                db.scalars(select(LibraryItem).where(LibraryItem.id.in_(ids))).all()
 
     def _synchronize(self, index: _MemberIndex, documents: list[SearchDocument]) -> None:
         # Accumulate: only the current query's candidates are (re)indexed, and a
@@ -398,9 +409,16 @@ class SemanticDiscovery:
         full_ids = {
             hit.item_id for hit in moments if needs_moments and hit.start_ms is not None
         } | {item.id for item in links.values() if needs_library and not item.title_id}
+        # Untyped searches rank transcript text with just the item's title.
+        # Avoid decoding large format lists for windows outside the final page.
+        moment_only_ids = full_ids - set(item_ids) if types is None else set()
+        full_ids -= moment_only_ids
         items = {
             item.id: item for item in db.query(LibraryItem).filter(LibraryItem.id.in_(full_ids)).all()
         } if full_ids else {}
+        if moment_only_ids:
+            rows = db.scalars(select(LibraryItem).options(load_only(LibraryItem.title)).where(LibraryItem.id.in_(moment_only_ids)))
+            items.update((item.id, item) for item in rows)
         versions: dict[str, list[str]] = {}
         summaries_by_title: dict[str, list[str]] = {}
         for item_id in item_ids:
@@ -585,6 +603,7 @@ def _content_tokens(text: str) -> list[str]:
     return [token for token in _tokens(text) if token not in _STOP_WORDS]
 
 
+@lru_cache(maxsize=4096)
 def _stem(token: str) -> str:
     for suffix in ("ation", "ing", "ies", "ed", "es", "s"):
         if token.endswith(suffix) and len(token) > len(suffix) + 3:

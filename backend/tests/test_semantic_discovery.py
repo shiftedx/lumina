@@ -558,7 +558,8 @@ def test_dense_search_passes_requested_types_to_candidate_materialization(monkey
     assert seen == [{"movie"}]
 
 
-def test_episode_search_keeps_full_item_payload_for_moment_hits() -> None:
+@pytest.mark.parametrize("types", [None, {"episode", "moment", "library"}])
+def test_episode_search_keeps_full_item_payload_for_moment_hits(types: set[str] | None) -> None:
     from app.services.semantic_discovery import match_title_id
     from app.services.transcripts import TranscriptService
 
@@ -579,9 +580,9 @@ def test_episode_search_keeps_full_item_payload_for_moment_hits() -> None:
     session.commit()
     reindex(session)
 
-    result = SemanticDiscovery().search(
-        session, member, "vermilion stapler", limit=10, types={"episode", "moment", "library"},
-    )
+    session.expunge(item)
+    result = SemanticDiscovery().search(session, member, "vermilion stapler", limit=10, types=types)
+    session.close()  # Returned moments must carry their complete payload without lazy reads.
     moment = next(match for match in result.matches if match.kind == "moment")
 
     assert (moment.record_id, moment.start_ms, match_title_id(moment)) == ("episode-version@61000", 61_000, "episode")

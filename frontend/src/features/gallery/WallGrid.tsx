@@ -3,13 +3,14 @@
  * focused row in the DOM, one tab stop with a roving tabindex, and a wide feature tile on every sixth row of the
  * default wall.
  */
-import { type CSSProperties, type KeyboardEvent, type MouseEvent, type Ref, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { memo, type KeyboardEvent, type MouseEvent, type Ref, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 
 import { recordMetric, sinceNavigation, startLongTaskCount } from '../../perfMetrics';
 import type { TitleSummary } from '../../types';
 import { AlbumCard } from './AlbumCard';
 import { FeatureTile } from './FeatureTile';
-import { prefersReducedMotion, rowCells, rowCount, rowOf, rowStart, verticalNeighbour, visibleRows, wallColumns, wallFeatured, type WallKind, type WallLayout, type WallQuery } from './galleryModel';
+import { WallRowPriority } from './GalleryArt';
+import { prefersReducedMotion, rowCells, rowCount, rowOf, rowStart, verticalNeighbour, visibleRows, wallColumns, wallFeatured, type WallCell, type WallKind, type WallLayout, type WallQuery } from './galleryModel';
 import { type LoadPriority, setScrollVelocity } from './imageLoader';
 import { PosterCard } from './PosterCard';
 import type { WallStore } from './wallPages';
@@ -51,6 +52,31 @@ type WallGridProps = {
   /** Select mode (bulk edit): a click picks the title instead of opening it. */
   select?: { on: boolean; selected: ReadonlySet<string>; pick: (title: TitleSummary, index: number, shift: boolean) => void };
 };
+
+type GridCellProps = WallCell & {
+  title: TitleSummary | undefined;
+  shape: WallGridProps['shape'];
+  position: number;
+  sizes: string;
+  tabIndex: number;
+  selected?: boolean;
+  setFocus: (index: number) => void;
+  open: (index: number, title: TitleSummary, event?: MouseEvent) => void;
+};
+
+// Keep layout objects and event closures inside the memo boundary. Overlapping rows
+// retain their cards unless the title, layout or interaction state changes.
+const GridCell = memo(function GridCell({ index, column, span, title, shape, position, sizes, tabIndex, selected, setFocus, open }: GridCellProps) {
+  const style = { gridColumn: `${column + 1} / span ${span}` };
+  if (!title) return <span aria-hidden="true" className="g-slot" data-index={index} style={style} />;
+  const onFocus = () => setFocus(index);
+  const onOpen = (opened: TitleSummary, event?: MouseEvent<HTMLButtonElement>) => open(index, opened, event);
+  const props = { title, position, priority: 4 as const, sizes, tabIndex, style, onFocus, onOpen };
+  const picking = selected === undefined ? null : { selectable: true, selected };
+  if (span === 3) return <FeatureTile index={index} {...props} {...picking} />;
+  const Card = shape === 'square' ? AlbumCard : PosterCard;
+  return <Card caption className="g-cell" data-index={index} {...props} {...(shape === 'square' ? null : picking)} />;
+});
 
 export function WallGrid({ store, query, label, metricLabel, shape = 'poster', featured = true, onOpen, onExitUp, onLetter, stickyOffset, handle, select }: WallGridProps) {
   useSyncExternalStore(store.subscribe, store.snapshot); // re-render as pages land
@@ -95,6 +121,7 @@ export function WallGrid({ store, query, label, metricLabel, shape = 'poster', f
   useLayoutEffect(() => measureRange.current(), [pitch, rows]);
 
   useEffect(() => {
+    const grid = box.current;
     let lastY = window.scrollY;
     let lastAt = performance.now();
     let idle: ReturnType<typeof setTimeout> | undefined;
@@ -102,7 +129,9 @@ export function WallGrid({ store, query, label, metricLabel, shape = 'poster', f
     const onScroll = () => {
       const now = performance.now();
       const y = window.scrollY;
-      if (now > lastAt) setScrollVelocity(Math.abs(y - lastY) / window.innerHeight / ((now - lastAt) / 1000));
+      if (now > lastAt && setScrollVelocity(Math.abs(y - lastY) / window.innerHeight / ((now - lastAt) / 1000))) {
+        grid?.toggleAttribute('data-flinging', true);
+      }
       if (y !== lastY) direction.current = y > lastY ? 1 : -1;
       lastY = y;
       lastAt = now;
@@ -111,6 +140,7 @@ export function WallGrid({ store, query, label, metricLabel, shape = 'poster', f
       stopCount ??= startLongTaskCount();
       clearTimeout(idle);
       idle = setTimeout(() => {
+        grid?.removeAttribute('data-flinging');
         if (stopCount) recordMetric('long_tasks', 'wall_scroll', stopCount());
         stopCount = null;
       }, SCROLL_IDLE_MS);
@@ -123,6 +153,7 @@ export function WallGrid({ store, query, label, metricLabel, shape = 'poster', f
       window.removeEventListener('scroll', onScroll);
       window.removeEventListener('resize', onResize);
       clearTimeout(idle);
+      grid?.removeAttribute('data-flinging');
       if (stopCount) recordMetric('long_tasks', 'wall_scroll', stopCount());
     };
   }, [store]);
@@ -252,11 +283,11 @@ export function WallGrid({ store, query, label, metricLabel, shape = 'poster', f
     },
   }));
 
-  const open = (index: number, title: TitleSummary, event?: MouseEvent) => {
+  const open = useCallback((index: number, title: TitleSummary, event?: MouseEvent) => {
     if (select?.on) { select.pick(title, index, Boolean(event?.shiftKey)); return; }
     store.freeze(window.scrollY, index);
     onOpen(title);
-  };
+  }, [select, store, onOpen]);
   const firstLoad = !scrolled.current;
   const priorityOf = (row: number): LoadPriority => {
     if (row >= range.first && row <= range.last) return firstLoad && row < LOADING_ROWS ? 1 : 2;
@@ -292,20 +323,25 @@ export function WallGrid({ store, query, label, metricLabel, shape = 'poster', f
       style={{ height: Math.max(0, rows * pitch - gap) }}>
       {shown.map((row) => (
         <div className="g-row" data-row={row} key={row} style={{ top: row * pitch, height: rowHeight, gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))`, columnGap: gap }}>
-          {rowCells(row, layout, total).map((cell) => {
-            const title = loaded ? store.itemAt(cell.index) : undefined;
-            const style: CSSProperties = { gridColumn: `${cell.column + 1} / span ${cell.span}` };
-            if (!title) return <span aria-hidden="true" className="g-slot" data-index={cell.index} key={cell.index} style={style} />;
-            const priority = priorityOf(row);
-            const position = row * 1000 + cell.column;
-            const tabIndex = cell.index === focus ? 0 : -1;
-            const onFocus = () => setFocus(cell.index);
-            const onOpenCell = (opened: TitleSummary, event?: MouseEvent<HTMLButtonElement>) => open(cell.index, opened, event);
-            const picking = select?.on ? { selectable: true, selected: select.selected.has(title.id) } : null;
-            if (cell.span === 3) return <FeatureTile index={cell.index} key={cell.index} onFocus={onFocus} onOpen={onOpenCell} position={position} priority={priority} sizes={tileSizes} style={style} tabIndex={tabIndex} title={title} {...picking} />;
-            const Card = shape === 'square' ? AlbumCard : PosterCard;
-            return <Card caption className="g-cell" data-index={cell.index} key={cell.index} onFocus={onFocus} onOpen={onOpenCell} position={position} priority={priority} sizes={sizes} style={style} tabIndex={tabIndex} title={title} {...(shape === 'square' ? null : picking)} />;
-          })}
+          <WallRowPriority.Provider value={priorityOf(row)}>
+            {rowCells(row, layout, total).map((cell) => {
+              const title = loaded ? store.itemAt(cell.index) : undefined;
+              return (
+                <GridCell
+                  {...cell}
+                  key={cell.index}
+                  open={open}
+                  position={row * 1000 + cell.column}
+                  selected={select?.on && title ? select.selected.has(title.id) : undefined}
+                  setFocus={setFocus}
+                  shape={shape}
+                  sizes={cell.span === 3 ? tileSizes : sizes}
+                  tabIndex={cell.index === focus ? 0 : -1}
+                  title={title}
+                />
+              );
+            })}
+          </WallRowPriority.Provider>
         </div>
       ))}
     </div>

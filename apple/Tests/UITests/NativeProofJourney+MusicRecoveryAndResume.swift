@@ -372,6 +372,7 @@ extension NativeProofJourney {
         try signIn(using: fixture)
         try selectDestination("Audio", screen: "audioScreen")
         #if os(iOS)
+        try browseFromMusicHome()
         try activate(element("musicOptionsMenu"))
         try activate(application!.buttons["Artists"].firstMatch)
         let artist = element("audioItem-\(fixture.audioArtistID)")
@@ -625,9 +626,13 @@ extension NativeProofJourney {
 
     #if os(iOS)
     func browseFromMusicHome() throws {
-        let browse = element("musicHomeBrowseButton")
-        guard browse.waitForExistence(timeout: 3) else { return }
-        try activateMediaControl(browse)
+        // Both destinations expose audioScreen. Wait for an action that identifies the destination.
+        let action = application!.descendants(matching: .any).matching(
+            NSPredicate(format: "identifier IN %@", ["musicHomeBrowseButton", "musicOptionsMenu"])
+        ).firstMatch
+        try waitForExistence(action, timeout: 20, named: "Music Home Browse or catalog options")
+        if action.identifier == "musicOptionsMenu" { return }
+        try activateMediaControl(element("musicHomeBrowseButton"))
         try waitForExistence(element("musicOptionsMenu"), timeout: 20,
                               named: "music catalog after Music Home Browse")
     }

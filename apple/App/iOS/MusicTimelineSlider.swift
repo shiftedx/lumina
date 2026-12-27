@@ -1,9 +1,11 @@
+import LuminaCore
 import SwiftUI
 import UIKit
 
 struct MusicTimeline: View {
     let elapsed: Double
     let duration: Double
+    let waveform: MusicWaveform?
     let onEditing: (Bool) -> Void
     let seek: (Double) -> Void
     @State private var preview: Double?
@@ -27,7 +29,7 @@ struct MusicTimeline: View {
                     if preview != nil { preview = seconds }
                     else { commit(seconds) } // A discrete accessibility or keyboard adjustment.
                 }
-            ), duration: duration, onEditing: { editing in
+            ), duration: duration, showsWaveform: waveform != nil, onEditing: { editing in
                 if editing {
                     preview = elapsed
                 } else if let target = preview {
@@ -40,6 +42,14 @@ struct MusicTimeline: View {
                 onEditing(false)
             })
             .frame(height: 44)
+            .background {
+                if let waveform {
+                    MusicWaveformView(waveform: waveform, progress: duration > 0 ? (preview ?? elapsed) / duration : 0)
+                        .frame(height: 32)
+                        .accessibilityHidden(true)
+                        .allowsHitTesting(false)
+                }
+            }
             .accessibilityLabel("Track position")
             .accessibilityHint("Drag away vertically and release to cancel.")
             .accessibilityValue(Duration.seconds(preview ?? elapsed).formatted(.time(pattern: .minuteSecond)))
@@ -67,13 +77,12 @@ struct MusicTimeline: View {
 struct MusicTimelineSlider: UIViewRepresentable {
     @Binding var value: Double
     let duration: Double
+    let showsWaveform: Bool
     let onEditing: (Bool) -> Void
     var onCancel: (() -> Void)? = nil
 
     func makeUIView(context: Context) -> Control {
         let control = Control()
-        control.minimumTrackTintColor = UIColor(LuminaTheme.brand)
-        control.maximumTrackTintColor = UIColor.white.withAlphaComponent(0.2)
         control.accessibilityLabel = "Track position"
         control.addTarget(context.coordinator, action: #selector(Coordinator.changed(_:)), for: .valueChanged)
         return control
@@ -81,6 +90,8 @@ struct MusicTimelineSlider: UIViewRepresentable {
 
     func updateUIView(_ control: Control, context: Context) {
         context.coordinator.parent = self
+        control.minimumTrackTintColor = showsWaveform ? .clear : UIColor(LuminaTheme.brand)
+        control.maximumTrackTintColor = showsWaveform ? .clear : UIColor.white.withAlphaComponent(0.2)
         control.onEditing = onEditing
         control.onCancel = onCancel
         control.maximumValue = Float(max(1, duration))

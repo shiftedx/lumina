@@ -80,6 +80,7 @@ extension PlaybackScreen {
         #if os(tvOS)
         TVMusicTimeline(elapsed: playback.elapsedSeconds, duration: playback.request.item.durationSeconds,
                         occurrence: "\(playback.queueIndex):\(playback.request.item.id)",
+                        waveform: displayedAudioWaveform,
                         focused: focusedAudioControl == .timeline,
                         seek: { playback.seek(to: $0) },
                         up: { focusedAudioControl = .artwork },
@@ -90,6 +91,7 @@ extension PlaybackScreen {
         #else
         VStack(spacing: 8) {
             MusicTimeline(elapsed: playback.elapsedSeconds, duration: playback.request.item.durationSeconds,
+                          waveform: displayedAudioWaveform,
                           onEditing: { editing in
                 if editing {
                     audioIsScrubbing = true
@@ -298,11 +300,77 @@ extension PlaybackScreen {
 
 }
 
+/// The expensive bar geometry is keyed only by the fixed waveform and its laid-out size.
+/// Playback progress changes the clipping rectangle, never the 256-bar path.
+@MainActor
+private final class MusicWaveformPathCache {
+    static let shared = MusicWaveformPathCache()
+    private let paths = NSCache<NSString, MusicWaveformPath>()
+
+    private init() { paths.countLimit = 48 }
+
+    func path(for waveform: MusicWaveform, size: CGSize) -> Path {
+        let width = max(0, size.width.rounded())
+        let height = max(0, size.height.rounded())
+        let key = "\(waveform.visualCacheKey)|\(Int(width))x\(Int(height))" as NSString
+        if let cached = paths.object(forKey: key) { return cached.path }
+        guard width > 0, height > 0 else { return Path() }
+        var path = Path()
+        let step = width / CGFloat(waveform.peaks.count)
+        let barWidth = min(3, max(1, step * 0.58))
+        for (index, peak) in waveform.peaks.enumerated() {
+            let magnitude = max(0.10, CGFloat(peak) / 255)
+            let barHeight = max(2, height * magnitude)
+            let rect = CGRect(x: CGFloat(index) * step + (step - barWidth) / 2,
+                              y: (height - barHeight) / 2, width: barWidth, height: barHeight)
+            path.addPath(Path(roundedRect: rect, cornerRadius: min(barWidth, barHeight) / 2))
+        }
+        paths.setObject(MusicWaveformPath(path), forKey: key)
+        return path
+    }
+}
+
+@MainActor
+private final class MusicWaveformPath {
+    let path: Path
+    init(_ path: Path) { self.path = path }
+}
+
+private struct MusicWaveformProgressClip: Shape {
+    let progress: Double
+    func path(in rect: CGRect) -> Path {
+        let value = progress.isFinite ? min(1, max(0, progress)) : 0
+        return Path(CGRect(x: rect.minX, y: rect.minY, width: rect.width * value, height: rect.height))
+    }
+}
+
+struct MusicWaveformView: View {
+    let waveform: MusicWaveform
+    let progress: Double
+
+    var body: some View {
+        GeometryReader { geometry in
+            let path = MusicWaveformPathCache.shared.path(for: waveform, size: geometry.size)
+            ZStack {
+                Canvas { context, _ in
+                    context.fill(path, with: .color(.white.opacity(0.30)))
+                }
+                Canvas { context, _ in
+                    context.fill(path, with: .color(LuminaTheme.brand))
+                }
+                .clipShape(MusicWaveformProgressClip(progress: progress))
+            }
+        }
+        .accessibilityHidden(true)
+    }
+}
+
 #if os(tvOS)
 private struct TVMusicTimeline: View {
     let elapsed: Double
     let duration: Double
     let occurrence: String
+    let waveform: MusicWaveform?
     let focused: Bool
     let seek: (Double) -> Void
     let up: () -> Void
@@ -325,8 +393,14 @@ private struct TVMusicTimeline: View {
             seek(target)
         } label: {
             VStack(spacing: 8) {
-                ProgressView(value: min(seconds, max(1, duration)), total: max(1, duration))
-                    .tint(focused ? .white : LuminaTheme.brand)
+                if let waveform {
+                    MusicWaveformView(waveform: waveform, progress: duration > 0 ? seconds / duration : 0)
+                        .frame(height: 36)
+                } else {
+                    ProgressView(value: min(seconds, max(1, duration)), total: max(1, duration))
+                        .tint(focused ? .white : LuminaTheme.brand)
+                        .frame(height: 36)
+                }
                 HStack {
                     Text(current)
                     Spacer()

@@ -46,6 +46,12 @@ struct PlaybackScreen: View {
     }
     @FocusState var focusedAudioControl: TVAudioFocus?
     #endif
+    struct AudioWaveformFetchKey: Hashable {
+        let memberID: String
+        let itemID: String
+    }
+    @State var audioWaveform: MusicWaveform?
+    @State var audioWaveformKey: AudioWaveformFetchKey?
     @State var videoIsScrubbing = false
     #if os(iOS)
     @Environment(\.accessibilityReduceMotion) var reduceMotion
@@ -268,6 +274,9 @@ struct PlaybackScreen: View {
         .task(id: playback.request.id) {
             await playback.refreshVideoActions()
         }
+        .task(id: audioWaveformFetchKey) {
+            await refreshAudioWaveform()
+        }
         .background {
             Color.clear
                 .alert("Still watching?", isPresented: Binding(
@@ -461,6 +470,45 @@ struct PlaybackScreen: View {
         #endif
     }
 
+}
+
+extension PlaybackScreen {
+    /// Only a visible, locally-playing track may make the optional waveform request.
+    var audioWaveformFetchKey: AudioWaveformFetchKey? {
+        guard requestedPlayback.request.item.isAudio,
+              playback.isPlaying,
+              audioSession.playback === playback,
+              !store.isOffline,
+              !audioSession.isSonos,
+              !audioSession.isRemoteOutput,
+              audioSession.pendingSpeakerStop == nil,
+              let memberID = store.music.sessionIdentity else { return nil }
+        return .init(memberID: memberID, itemID: playback.request.item.id)
+    }
+
+    func refreshAudioWaveform() async {
+        guard let key = audioWaveformFetchKey else { return }
+        audioWaveformKey = key
+        audioWaveform = store.music.cachedWaveform(for: key.itemID)
+        do {
+            let waveform = try await store.music.waveform(for: playback.request.item)
+            try Task.checkCancellation()
+            guard audioWaveformFetchKey == key else { return }
+            audioWaveform = waveform
+        } catch is CancellationError {
+            return
+        } catch {
+            guard audioWaveformFetchKey == key else { return }
+            audioWaveform = nil
+        }
+    }
+
+    var displayedAudioWaveform: MusicWaveform? {
+        guard let key = audioWaveformKey, key.memberID == store.music.sessionIdentity,
+              key.itemID == playback.request.item.id, !audioSession.isSonos,
+              !audioSession.isRemoteOutput else { return nil }
+        return audioWaveform
+    }
 }
 
 @MainActor @Observable

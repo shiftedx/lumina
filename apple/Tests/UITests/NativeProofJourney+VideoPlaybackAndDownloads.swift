@@ -1229,13 +1229,13 @@ extension NativeProofJourney {
             try activate(clearDownloads)
             try activate(menuAction("Remove downloads"))
         }
-        try musicBack()
+        try navigateBackFromMusicScreen("musicLibraryScreen", to: "audioScreen")
         try openMusicLibrarySection("playlists")
         try activate(element("musicPlaylist-\(sharedID)"))
         try waitForExistence(element("musicPlaylistDetailScreen"), timeout: 20, named: "shared playlist")
         try revealMusicControl(element("downloadAudioButton"))
         try activate(element("downloadAudioButton"))
-        try musicBack()
+        try navigateBackFromMusicScreen("musicPlaylistDetailScreen", to: "musicLibraryScreen")
         try waitForExistence(element("musicLibraryScreen"), timeout: 20, named: "music library after playlist")
         try activate(element("musicLibrarySectionPicker"))
         try activate(menuAction("Downloads"))
@@ -1264,4 +1264,19 @@ extension NativeProofJourney {
         completed = true
     }
 
+    private func navigateBackFromMusicScreen(_ source: String, to destination: String) throws {
+        #if os(iOS)
+        let back = application!.buttons.matching(identifier: "BackButton").firstMatch
+        try waitForHittable(back, timeout: 15, named: "native Back from \(source)")
+        try activateMediaControl(back)
+        #else
+        try musicBack()
+        #endif
+        // The destination can already exist behind a pushed detail.
+        guard waitUntil(timeout: 15, condition: {
+            !self.hasVisibleFrame(self.element(source)) && self.hasVisibleFrame(self.element(destination))
+        }) else {
+            throw ProofFailure.ui("Back from \(source) did not return to \(destination).")
+        }
+    }
 }

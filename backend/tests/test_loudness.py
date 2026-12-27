@@ -13,11 +13,12 @@ from sqlalchemy.exc import OperationalError
 
 from app import db as db_module
 from app.config import settings
-from app.models import LibraryItemArtifact, MediaArtifact, StorageRoot
-from app.services import library_import
+from app.models import LibraryItem, LibraryItemArtifact, MediaArtifact, MusicTrackOverride, StorageRoot, User
+from app.services import library_import, music_waveform
 from app.services import probe_warming as pw
 from app.services.media_probe import PROBE_CACHE_VERSION, loudness_gain_db
-from app.services.probe_warming import ProbeWarming, measure_loudness, parse_loudnorm
+from app.services.music_library import manifests
+from app.services.probe_warming import ProbeWarming, measure_loudness, measure_loudness_and_waveform, parse_loudnorm
 from tests.test_v1_artifacts import _client, _download, household  # noqa: F401
 from tests.test_v1_probe import make_media
 
@@ -50,10 +51,77 @@ def _audio(path: Path, seconds: int) -> Path:
     return path
 
 
+def _energy_signal(path: Path, expression: str, *, channels: str = "mono", seconds: float = 4) -> Path:
+    subprocess.run([
+        "ffmpeg", "-v", "error", "-y", "-f", "lavfi",
+        "-i", f"aevalsrc={expression}:s=48000:c={channels}:d={seconds}", "-c:a", "pcm_s16le", str(path),
+    ], check=True, timeout=120)
+    return path
+
+
 @needs_ffmpeg
 def test_a_known_sine_measures_within_one_lu(tmp_path: Path) -> None:
     result = measure_loudness(shutil.which("ffmpeg"), _audio(tmp_path / "sine.m4a", 6), 0, stop=threading.Event())
     assert abs(result["i"] - (-21.8)) <= 1  # lavfi sine: amplitude 1/8 at 440 Hz
+
+
+@needs_ffmpeg
+def test_split_filter_keeps_loudness_and_reflects_low_then_high_amplitude(tmp_path: Path) -> None:
+    """The waveform is derived from the same decode and retains real amplitude differences."""
+    media = tmp_path / "low-high.wav"
+    subprocess.run([
+        "ffmpeg", "-v", "error", "-y",
+        "-f", "lavfi", "-i", "sine=frequency=440:duration=2",
+        "-f", "lavfi", "-i", "sine=frequency=440:duration=2",
+        "-filter_complex", "[0:a]volume=0.05[low];[1:a]volume=0.8[high];[low][high]concat=n=2:v=0:a=1[out]",
+        "-map", "[out]", "-c:a", "pcm_s16le", str(media),
+    ], check=True, timeout=120)
+
+    result = measure_loudness_and_waveform(shutil.which("ffmpeg"), media, 0, stop=threading.Event())
+    assert result is not None
+    loudness, peaks = result
+    assert abs(loudness["i"] - (-21.8)) <= 4
+    assert peaks is not None and len(peaks) == 256
+    assert sum(peaks[-64:]) > sum(peaks[:64]) * 4
+
+
+@needs_ffmpeg
+def test_energy_waveform_preserves_quiet_fades_silence_and_antiphase_stereo(tmp_path: Path) -> None:
+    """The bounded energy path keeps low-level detail without stereo phase cancellation."""
+    ffmpeg = shutil.which("ffmpeg")
+
+    def peaks(name: str, expression: str, *, channels: str = "mono") -> bytes:
+        result = measure_loudness_and_waveform(
+            ffmpeg, _energy_signal(tmp_path / f"{name}.wav", expression, channels=channels), 0, stop=threading.Event(),
+        )
+        assert result is not None and result[1] is not None
+        return result[1]
+
+    silence = peaks("silence", "0")
+    constant = peaks("constant", "0.6*sin(2*PI*440*t)")
+    fade = peaks("quiet-fade", "(0.003+0.077*t/4)*sin(2*PI*440*t)")
+    antiphase = peaks("antiphase", "0.8*sin(2*PI*440*t)|-0.8*sin(2*PI*440*t)", channels="stereo")
+
+    assert silence == bytes(256)
+    assert min(constant[8:-8]) >= 225 and max(constant[8:-8]) <= 235
+    assert len(set(fade)) >= 30 and sum(fade[-32:]) > sum(fade[:32]) * 20
+    assert min(antiphase[8:-8]) >= 225
+
+
+@needs_ffmpeg
+def test_energy_waveform_interpolates_ultra_short_recordings_without_silent_tail(tmp_path: Path) -> None:
+    result = measure_loudness_and_waveform(
+        shutil.which("ffmpeg"), _energy_signal(tmp_path / "brief.wav", "0.4*sin(2*PI*440*t)", seconds=1), 0,
+        stop=threading.Event(),
+    )
+    assert result is not None and result[1] is not None
+    assert min(result[1]) >= 225
+
+
+def test_energy_waveform_rejects_unbounded_or_malformed_raw_output() -> None:
+    assert pw._waveform_energy_peaks(b"") is None
+    assert pw._waveform_energy_peaks(b"\0" * (pw.WAVEFORM_MAX_BYTES + 1)) is None
+    assert pw._waveform_energy_peaks(b"\0" * (pw.WAVEFORM_MAX_BYTES - 1)) is None
 
 
 @needs_ffmpeg
@@ -97,6 +165,17 @@ def worker(monkeypatch: pytest.MonkeyPatch) -> ProbeWarming:
 def _loudness(name: str):
     with db_module.SessionLocal() as db:
         return next((a.probe or {}).get("loudness") for a in db.query(MediaArtifact).all() if a.relative_path.endswith(name))
+
+
+def test_playback_demands_are_deduped_and_bounded() -> None:
+    warming = ProbeWarming()
+    warming.prioritize("same-track")
+    warming.prioritize("same-track")
+    for number in range(101):
+        warming.prioritize(f"track-{number}")
+    assert len(warming._wanted) == 100
+    assert "same-track" not in warming._wanted and "track-0" not in warming._wanted
+    assert "track-100" in warming._wanted
 
 
 def _ready_audio(path: Path) -> str:
@@ -149,6 +228,65 @@ def test_demanded_loudness_waits_for_quiet_without_losing_priority(
     busy = False
     assert worker.run_once()
     assert list(worker._wanted) == [] and worker.measured == ["clip.mp4"]
+
+
+def test_music_warming_records_the_split_filter_waveform_once(
+    household: None, worker: ProbeWarming, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    item_id = _ready_audio(settings.library_root / "alice" / "track.mp4")
+    monkeypatch.setattr(worker, "_is_music", lambda _db, _artifact_id: True)
+    monkeypatch.setattr(
+        pw.MediaProbeService,
+        "cached_facts",
+        lambda self, artifact, path: {"duration": 12.0, "streams": [{"type": "audio", "index": 0, "default": True}]},
+    )
+    monkeypatch.setattr(pw, "media_tool", lambda _db, _name: "ffmpeg")
+    calls: list[Path] = []
+
+    def split_measure(_ffmpeg, path, _stream_index, *, stop, backfill=False):  # noqa: ANN001
+        calls.append(path)
+        return MEASURED, bytes(range(256))
+
+    monkeypatch.setattr(pw, "measure_loudness_and_waveform", split_measure)
+    assert worker.run_once()
+    assert calls == [settings.library_root / "alice" / "track.mp4"] and worker.measured == []
+    with db_module.SessionLocal() as db:
+        waveform = db.query(MediaArtifact).one().probe["waveform"]
+    assert waveform["version"] == 1 and waveform["analysis_revision"] == music_waveform.ANALYSIS_REVISION and waveform["peaks"]
+
+
+def test_background_upgrade_does_not_redecode_an_existing_loudness_record(
+    household: None, worker: ProbeWarming, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Only a listener demand may add a waveform to an already analyzed library."""
+    _ready_audio(settings.library_root / "alice" / "already-analyzed.mp4")
+    with db_module.SessionLocal() as db:
+        artifact = db.query(MediaArtifact).one()
+        stale = music_waveform.record(artifact.probe.get("fingerprint"), bytes(range(256)))
+        stale["analysis_revision"] = music_waveform.ANALYSIS_REVISION - 1
+        artifact.probe = {**artifact.probe, "loudness": MEASURED, "waveform": stale}
+        db.commit()
+    monkeypatch.setattr(worker, "_is_music", lambda _db, _artifact_id: True)
+    monkeypatch.setattr(pw, "measure_loudness_and_waveform", lambda *_args, **_kwargs: pytest.fail("must be demand-only"))
+    assert not worker.run_once() and worker.measured == []
+
+    monkeypatch.setattr(
+        pw.MediaProbeService,
+        "cached_facts",
+        lambda self, artifact, path: {"duration": 12.0, "streams": [{"type": "audio", "index": 0, "default": True}]},
+    )
+    monkeypatch.setattr(pw, "media_tool", lambda _db, _name: "ffmpeg")
+    calls: list[Path] = []
+    monkeypatch.setattr(
+        pw, "measure_loudness_and_waveform",
+        lambda _ffmpeg, path, _stream_index, *, stop, backfill=False: calls.append(path) or (MEASURED, bytes(range(256))),
+    )
+    with db_module.SessionLocal() as db:
+        item_id = db.query(LibraryItem).one().id
+    worker.prioritize(item_id)
+    assert worker.run_once() and calls == [settings.library_root / "alice" / "already-analyzed.mp4"]
+    with db_module.SessionLocal() as db:
+        assert db.query(MediaArtifact).one().probe["waveform"]["analysis_revision"] == music_waveform.ANALYSIS_REVISION
 
 
 @pytest.mark.parametrize("backfill", [False, True], ids=["foreground-activity", "backfill-window"])

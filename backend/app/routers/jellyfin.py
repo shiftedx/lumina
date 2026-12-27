@@ -59,6 +59,7 @@ from app.services.library import LibraryService
 from app.services.local_playback_sessions import sessions
 from app.services.media_artifacts import MediaArtifactService
 from app.services.media_probe import MediaProbeService
+from app.services.probe_warming import probe_warming
 from app.services.media_response import MediaFileResponse, media_content_type
 from app.services.m2ts_irap_index import m2ts_irap_indexes, pair_from_facts
 from app.services.media_titles import from_ticks, parse_item_id, to_ticks
@@ -633,7 +634,9 @@ def audio_stream(item_id: str, request: Request, user: Caller, db: Db, format_: 
         raise HTTPException(status_code=404, detail="Item not found")
     screen_time.enforce(db, user, fresh=True)
     if format_ == "native":
-        return media_file(item_id, request, user, db, None, audio=True)
+        response = media_file(item_id, request, user, db, None, audio=True)
+        _prioritize_initial_audio_waveform(request, entity.item.id)
+        return response
     try:
         found = jf.stream_file(db, user, item_id, None)
         if found is None:
@@ -652,10 +655,24 @@ def audio_stream(item_id: str, request: Request, user: Caller, db: Db, format_: 
         if request.method == "GET":
             music_audio.guard_resources(db, request, user, entity.item, playback, device)
             activity.touch(user.id, version_id, device)
+            _prioritize_initial_audio_waveform(request, entity.item.id)
         return music_audio.audio_response(playback, headers={"Cache-Control": "private, max-age=600"})
     except BaseException:
         playback.release()
         raise
+
+
+def _prioritize_initial_audio_waveform(request: Request, item_id: str) -> None:
+    """A first play can warm its seek UI; later seeks and metadata HEADs must stay side-effect free."""
+    if request.method != "GET":
+        return
+    range_header = request.headers.get("range")
+    if range_header is not None:
+        unit, equals, interval = range_header.partition("=")
+        start, dash, _end = interval.partition("-")
+        if unit.strip().lower() != "bytes" or equals != "=" or dash != "-" or start.strip() != "0" or "," in interval:
+            return
+    probe_warming.prioritize(item_id)
 
 
 @router.api_route("/items/{item_id}/file", methods=["GET", "HEAD"])

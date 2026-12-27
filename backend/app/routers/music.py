@@ -9,6 +9,7 @@ from typing import Literal
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
 from fastapi.concurrency import run_in_threadpool
+from fastapi.responses import JSONResponse
 from starlette.requests import ClientDisconnect
 from sqlalchemy import select, func, and_, delete
 from sqlalchemy.orm import Session
@@ -21,10 +22,12 @@ from app.persistence import write_transaction
 from app.routers.titles import visible_title_or_404
 from app.security import get_admin_user, get_current_user
 from app.config import settings
-from app.services import resource_policy, music_audio, music_curation, music_home, music_library, music_playlists, music_providers, music_videos, public_address, screen_time
+from app.services import resource_policy, music_audio, music_curation, music_home, music_library, music_playlists, music_providers, music_videos, music_waveform, public_address, screen_time
 from app.services.library import LibraryService
+from app.services.media_artifacts import MediaArtifactService
 from app.services.media_response import MediaFileResponse
 from app.services.metadata_editor import Batch, can_edit_details, get_detail_editor, write_user_field
+from app.services.probe_warming import probe_warming
 from app.services.rate_limit import enforce_rate_limit
 
 
@@ -92,7 +95,32 @@ def audio(item_id: str, request: Request, format_: Literal["native", "flac", "wa
         raise HTTPException(404, "Track is unavailable") from error
     if not download and request.method != "HEAD":
         _guard_music_resources(db, request, user, item, playback, resource_policy.playback_device(request))
+        # Bounded in-memory demand only: worker-side ffprobe/ffmpeg runs after
+        # this response path and only once while the item is queued.
+        if request.headers.get("range", "bytes=0-").lower().startswith("bytes=0-"):
+            probe_warming.prioritize(item.id)
     return _music_audio_response(playback, headers={"Cache-Control": "private, max-age=600"})
+
+
+def waveform(item_id: str, user: User = Depends(get_current_user), db: Session = Depends(get_db, scope="function")) -> Response:
+    """Serve only an already-warmed private waveform. This endpoint never probes or decodes media."""
+    item = music_library.visible_tracks(db, user, [item_id])[0]
+    screen_time.enforce(db, user)
+    found = MediaArtifactService(db).artifact_for(item.id)
+    encoded = None
+    if found and found[0].lifecycle == "available" and found[1].enabled:
+        artifact, _root = found
+        probe = artifact.probe or {}
+        # A rescan may have noticed a replacement before the background worker refreshes its probe.
+        expected = f"{artifact.size}:{artifact.mtime_ns}"
+        if artifact.size is None or artifact.mtime_ns is None or expected in (
+            probe.get("fingerprint"), probe.get("_scan_fingerprint"),
+        ):
+            encoded = music_waveform.peaks_from_probe(probe)
+    headers = {"Cache-Control": "private, no-store"}
+    if encoded is None:
+        return Response(status_code=204, headers=headers)
+    return JSONResponse({"version": music_waveform.WAVEFORM_VERSION, "peaks": encoded}, headers=headers)
 
 
 def edit_tracks(body: MusicTrackEdit, user: User = Depends(get_detail_editor), db: Session = Depends(get_db, scope="function")) -> dict:
@@ -366,6 +394,8 @@ def cast_audio(ticket_id: str, item_id: str, request: Request, token: str | None
         raise HTTPException(404, "Track is unavailable") from error
     if request.method != "HEAD":
         _guard_music_resources(db, request, user, item, playback, f"cast:{ticket.id}")
+        if request.headers.get("range", "bytes=0-").lower().startswith("bytes=0-"):
+            probe_warming.prioritize(item.id)
     return _music_audio_response(playback, headers={"Cache-Control": "no-store"})
 
 
@@ -525,6 +555,7 @@ def register(app: FastAPI, artwork=None) -> None:  # noqa: ANN001
     app.add_api_route("/api/music/tracks/{item_id}", get_track, methods=["GET"])
     app.add_api_route("/api/music/tracks/{item_id}/metadata", track_metadata, methods=["GET"])
     app.add_api_route("/api/music/tracks/{item_id}/audio", audio, methods=["GET", "HEAD"])
+    app.add_api_route("/api/music/tracks/{item_id}/waveform", waveform, methods=["GET"])
     app.add_api_route("/api/music/tracks/{item_id}/lyrics", lyrics, methods=["GET"])
     app.add_api_route("/api/music/tracks/{item_id}/lyrics", save_lyrics, methods=["PUT"])
     app.add_api_route("/api/music/tracks/{item_id}/videos", videos, methods=["GET"])

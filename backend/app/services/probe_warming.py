@@ -16,6 +16,7 @@ import math
 import os
 import re
 import signal
+import struct
 import subprocess
 import tempfile
 import threading
@@ -27,7 +28,7 @@ from sqlalchemy import and_, func, or_
 from sqlalchemy.exc import OperationalError
 
 from app.db import SessionLocal
-from app.models import MediaArtifact, StorageRoot
+from app.models import LibraryItem, LibraryItemArtifact, MediaArtifact, StorageRoot
 from app.persistence import write_transaction
 from app.services import library_import
 from app.services.background_work import background_work
@@ -35,6 +36,7 @@ from app.services.local_playback_sessions import sessions
 from app.services.media_artifacts import MediaArtifactService, artifact_file
 from app.services.media_probe import LOCAL_INPUT_ARGS, MediaProbeService, media_tool
 from app.services.m2ts_irap_index import m2ts_irap_indexes, pair_from_facts
+from app.services import music_waveform
 
 logger = logging.getLogger(__name__)
 IDLE_SECONDS = 60
@@ -44,6 +46,12 @@ LOUDNESS_TIMEOUT_SECONDS = 3600  # of running time; time paused for video encode
 LOUDNORM_JSON = re.compile(r"\{[^{}]*\"input_i\"[^{}]*\}")
 SCAN_FINGERPRINT_KEY = "_scan_fingerprint"
 PROBE_BATCH_SIZE = 32
+WAVEFORM_SIZE = music_waveform.PEAK_COUNT
+WAVEFORM_MAX_SECONDS = 30 * 60
+WAVEFORM_SAMPLE_RATE = 64
+WAVEFORM_SAMPLE_BYTES = 4
+WAVEFORM_MAX_BYTES = WAVEFORM_MAX_SECONDS * WAVEFORM_SAMPLE_RATE * WAVEFORM_SAMPLE_BYTES
+_UNSUPPORTED_WAVEFORM_TOOLS: set[str] = set()
 
 
 def parse_loudnorm(text: str) -> dict[str, Any]:
@@ -64,6 +72,36 @@ def _signal(process: subprocess.Popen, sig: int) -> None:
         process.send_signal(sig)
 
 
+def _wait_for_measurement(process: subprocess.Popen, *, stop: threading.Event, backfill: bool) -> str | None:
+    """Share the background-work scheduler between plain and split-filter analysis."""
+    ran, video_blocked = 0.0, False
+    background_work.register(process, backfill=backfill)
+    try:
+        while process.poll() is None:
+            if stop.is_set():
+                return "stopped"
+            if ran > LOUDNESS_TIMEOUT_SECONDS:
+                return "timeout"
+            blocked = background_work.sync(process, backfill=backfill)
+            video_busy = sessions.video_encodes() > 0
+            if video_busy:
+                _signal(process, signal.SIGSTOP)
+            elif video_blocked and not blocked:
+                _signal(process, signal.SIGCONT)
+            video_blocked, blocked = video_busy, blocked or video_busy
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                process.wait(timeout=POLL_SECONDS)
+            if not blocked:
+                ran += POLL_SECONDS
+    finally:
+        background_work.unregister(process)
+        if process.poll() is None:
+            _signal(process, signal.SIGCONT)
+            process.kill()
+            process.wait()
+    return None
+
+
 def measure_loudness(
     ffmpeg: str, path: Path, stream_index: int, *, stop: threading.Event, backfill: bool = False,
 ) -> dict[str, Any] | None:
@@ -80,36 +118,114 @@ def measure_loudness(
         process = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=stderr)
         with contextlib.suppress(OSError):  # background work: yield the CPU to playback and the UI
             os.setpriority(os.PRIO_PROCESS, process.pid, 19)
-        ran, video_blocked = 0.0, False
-        background_work.register(process, backfill=backfill)
-        try:
-            while process.poll() is None:
-                if stop.is_set():
-                    return None
-                if ran > LOUDNESS_TIMEOUT_SECONDS:
-                    return {"error": "timeout"}
-                blocked = background_work.sync(process, backfill=backfill)
-                video_busy = sessions.video_encodes() > 0
-                if video_busy:
-                    _signal(process, signal.SIGSTOP)
-                elif video_blocked and not blocked:
-                    _signal(process, signal.SIGCONT)
-                video_blocked, blocked = video_busy, blocked or video_busy
-                with contextlib.suppress(subprocess.TimeoutExpired):
-                    process.wait(timeout=POLL_SECONDS)
-                if not blocked:
-                    ran += POLL_SECONDS
-        finally:
-            background_work.unregister(process)
-            if process.poll() is None:
-                _signal(process, signal.SIGCONT)
-                process.kill()
-                process.wait()
+        outcome = _wait_for_measurement(process, stop=stop, backfill=backfill)
+        if outcome == "stopped":
+            return None
+        if outcome == "timeout":
+            return {"error": "timeout"}
         if process.returncode != 0:
             return {"error": "measure_failed"}
         stderr.seek(0, os.SEEK_END)
         stderr.seek(max(0, stderr.tell() - 8192))
         return parse_loudnorm(stderr.read().decode("utf-8", "replace"))
+
+
+def _waveform_energy_peaks(raw: bytes) -> bytes | None:
+    """Reduce bounded float energy samples to perceptually weighted relative RMS peaks."""
+    if not raw or len(raw) > WAVEFORM_MAX_BYTES or len(raw) % WAVEFORM_SAMPLE_BYTES:
+        return None
+    samples = []
+    for (energy,) in struct.iter_unpack("<f", raw):
+        if not math.isfinite(energy):
+            return None
+        samples.append(max(0.0, energy))
+    if len(samples) < WAVEFORM_SIZE:
+        # A short recording may have fewer 64 Hz samples than display columns.
+        # Interpolate its time axis rather than manufacturing a trailing silent gap.
+        if len(samples) == 1:
+            energies = [samples[0]] * WAVEFORM_SIZE
+        else:
+            energies = []
+            for index in range(WAVEFORM_SIZE):
+                position = index * (len(samples) - 1) / (WAVEFORM_SIZE - 1)
+                lower = int(position)
+                upper = min(lower + 1, len(samples) - 1)
+                energies.append(samples[lower] + (samples[upper] - samples[lower]) * (position - lower))
+    else:
+        totals, counts = [0.0] * WAVEFORM_SIZE, [0] * WAVEFORM_SIZE
+        for index, energy in enumerate(samples):
+            bucket = min(WAVEFORM_SIZE - 1, index * WAVEFORM_SIZE // len(samples))
+            totals[bucket] += energy
+            counts[bucket] += 1
+        energies = [total / count for total, count in zip(totals, counts, strict=True)]
+    reference = sorted(energies)[math.ceil(WAVEFORM_SIZE * 0.99) - 1]
+    if reference <= 0:
+        reference = max(energies)
+    if reference <= 0:
+        return bytes(WAVEFORM_SIZE)
+    return bytes(min(255, round(230 * (math.sqrt(energy / reference) ** 1.5))) for energy in energies)
+
+
+def _waveform_eligible(facts: dict[str, Any]) -> bool:
+    """Only analyze a complete, reasonably sized track waveform.
+
+    The bounded energy branch downmixes, resamples, and trims defensively, but
+    declining a file whose probe duration is unknown or exceeds the UI's useful
+    range avoids silently presenting a waveform for only its first section.
+    """
+    duration = facts.get("duration")
+    return isinstance(duration, (int, float)) and not isinstance(duration, bool) \
+        and math.isfinite(duration) and 0 < duration <= WAVEFORM_MAX_SECONDS
+
+
+def measure_loudness_and_waveform(
+    ffmpeg: str, path: Path, stream_index: int, *, stop: threading.Event, backfill: bool = False,
+) -> tuple[dict[str, Any], bytes | None] | None:
+    """Measure loudness and 256 peaks in one bounded split-filter decode.
+
+    The waveform branch emits at most 30 minutes of 64 Hz float energy, never
+    source PCM. The source is squared before resampling so opposite stereo
+    channels cannot cancel, then a robust relative RMS scale preserves contrast.
+    """
+    graph = (
+        f"[0:{stream_index}]asplit=2[loudness][waveform];"
+        "[loudness]loudnorm=print_format=json[loudness_out];"
+        f"[waveform]aformat=channel_layouts=stereo,"
+        f"aeval=exprs=(val(0)*val(0)+val(1)*val(1))/2:c=mono,aresample={WAVEFORM_SAMPLE_RATE},"
+        f"atrim=duration={WAVEFORM_MAX_SECONDS},aformat=sample_fmts=flt[waveform_out]"
+    )
+    cmd = [
+        ffmpeg, "-nostdin", "-hide_banner", "-nostats", "-threads", "1", "-filter_threads", "1",
+        "-filter_complex_threads", "1", *LOCAL_INPUT_ARGS, "-i", str(path), "-filter_complex", graph,
+        "-map", "[loudness_out]", "-f", "null", "-", "-map", "[waveform_out]",
+        "-f", "f32le", "-ac", "1", "-ar", str(WAVEFORM_SAMPLE_RATE), "-",
+    ]
+    with tempfile.TemporaryFile() as stdout, tempfile.TemporaryFile() as stderr:
+        process = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=stdout, stderr=stderr)
+        with contextlib.suppress(OSError):
+            os.setpriority(os.PRIO_PROCESS, process.pid, 19)
+        outcome = _wait_for_measurement(process, stop=stop, backfill=backfill)
+        if outcome == "stopped":
+            return None
+        if outcome == "timeout":
+            return {"error": "timeout"}, None
+        stderr.seek(0, os.SEEK_END)
+        stderr.seek(max(0, stderr.tell() - 8192))
+        diagnostics = stderr.read().decode("utf-8", "replace")
+        if process.returncode != 0:
+            # Missing waveform filters fail during setup. Do not retry a failed full decode.
+            if any(name in diagnostics for name in ("aeval", "aformat", "aresample")) and any(message in diagnostics for message in (
+                "No such filter", "Option not found", "Error applying option", "Error setting option",
+            )):
+                _UNSUPPORTED_WAVEFORM_TOOLS.add(ffmpeg)
+                return {"error": "unsupported_filter"}, None
+            return {"error": "measure_failed"}, None
+        loudness = parse_loudnorm(diagnostics)
+        stdout.seek(0, os.SEEK_END)
+        if stdout.tell() > WAVEFORM_MAX_BYTES:
+            return loudness, None
+        stdout.seek(0)
+        return loudness, _waveform_energy_peaks(stdout.read())
 
 
 class ProbeWarming:
@@ -187,6 +303,15 @@ class ProbeWarming:
         )
         return or_(MediaArtifact.probe.is_(None), stale, incomplete)
 
+    @staticmethod
+    def _is_music(db, artifact_id: str) -> bool:  # noqa: ANN001
+        return db.query(LibraryItem.id).join(
+            LibraryItemArtifact, LibraryItemArtifact.library_item_id == LibraryItem.id,
+        ).filter(
+            LibraryItemArtifact.artifact_id == artifact_id,
+            LibraryItem.kind.in_(("track", "audio")),
+        ).first() is not None
+
     def _next(self, db) -> tuple[MediaArtifact, bool, bool] | None:  # noqa: ANN001
         """Return (artifact, probe_only, backfill), prioritizing opened items then codec readiness."""
         if background_work.busy() or sessions.video_encodes() > 0:
@@ -211,7 +336,10 @@ class ProbeWarming:
             if "loudness" in probe and (stale or incomplete):
                 return artifact, True, False
             self._wanted.popleft()
-            if "loudness" not in probe:
+            if "loudness" not in probe or (
+                not probe.get("video_codec") and not music_waveform.current_or_terminal(probe)
+                and self._is_music(db, artifact.id)
+            ):
                 return artifact, False, False
         while True:
             while self._probe_ids:
@@ -254,10 +382,16 @@ class ProbeWarming:
                 self._probe_ids.clear()
         if not background_work.backfill_allowed():
             return None
+        # Do not turn an upgrade into a library-wide second decode: existing
+        # loudness records receive a waveform only after an explicit item
+        # demand above.  The normal background pass remains loudness-only.
         unmeasured = (
             db.query(MediaArtifact)
             .join(StorageRoot, StorageRoot.id == MediaArtifact.root_id)
-            .filter(MediaArtifact.lifecycle == "available", StorageRoot.enabled.is_(True), func.json_extract(MediaArtifact.probe, "$.loudness").is_(None))
+            .filter(
+                MediaArtifact.lifecycle == "available", StorageRoot.enabled.is_(True),
+                func.json_extract(MediaArtifact.probe, "$.loudness").is_(None),
+            )
             .order_by(MediaArtifact.created_at.desc())
             .first()
         )
@@ -286,12 +420,18 @@ class ProbeWarming:
                                 f"{artifact.size}:{artifact.mtime_ns}"
                                 if artifact.size is not None and artifact.mtime_ns is not None else None
                             )
-                            artifact.probe = {
+                            probe = {
                                 "fingerprint": fingerprint, "error": "probe_failed",
                                 "loudness": {"error": "measure_failed"},
                             }
+                            if self._is_music(db, artifact.id):
+                                probe["waveform"] = music_waveform.record(fingerprint, None, error="probe_failed")
+                            artifact.probe = probe
                         else:
-                            artifact.probe = {**(artifact.probe or {}), "loudness": {"error": "measure_failed"}}
+                            probe = {**(artifact.probe or {}), "loudness": {"error": "measure_failed"}}
+                            if self._is_music(db, artifact.id):
+                                probe["waveform"] = music_waveform.record(probe.get("fingerprint"), None, error="measure_failed")
+                            artifact.probe = probe
             return True
 
     def _probe(self, artifact_id: str) -> bool:
@@ -337,17 +477,48 @@ class ProbeWarming:
             except FileNotFoundError:
                 # Marked so it is not picked again; a returning file gets a new fingerprint and is probed afresh.
                 with write_transaction(db, name="probe_warming"):
-                    artifact.probe = {"fingerprint": None, "error": "missing", "loudness": {"error": "missing"}}
+                    probe = {"fingerprint": None, "error": "missing", "loudness": {"error": "missing"}}
+                    if self._is_music(db, artifact.id):
+                        probe["waveform"] = music_waveform.record(None, None, error="missing")
+                    artifact.probe = probe
                 return True
             facts = MediaProbeService(db).cached_facts(artifact, path)  # one ffprobe when stale
             fingerprint = (artifact.probe or {}).get("fingerprint")
             ffmpeg = media_tool(db, "ffmpeg")
+            is_music = not facts.get("video_codec") and self._is_music(db, artifact.id)
         audios = [s for s in facts.get("streams") or [] if s.get("type") == "audio"]
         audio = next((s for s in audios if s.get("default")), audios[0] if audios else None)
+        waveform: dict[str, Any] | None = None
         if facts.get("error") or audio is None:
             loudness: dict[str, Any] | None = {"error": facts.get("error") or "no_audio"}
+            if is_music:
+                waveform = music_waveform.record(fingerprint, None, error=loudness["error"])
         elif not ffmpeg:
             loudness = {"error": "ffmpeg_unavailable"}
+            if is_music:
+                waveform = music_waveform.record(fingerprint, None, error="ffmpeg_unavailable")
+        elif is_music and ffmpeg not in _UNSUPPORTED_WAVEFORM_TOOLS and _waveform_eligible(facts):
+            measured = measure_loudness_and_waveform(ffmpeg, path, audio["index"], stop=self._stop, backfill=backfill)
+            if measured is None:
+                return False
+            loudness, peaks = measured
+            if peaks is None:
+                # Keep existing loudness behavior when a bundled ffmpeg lacks the waveform filter.
+                if loudness.get("error") == "unsupported_filter":
+                    loudness = measure_loudness(ffmpeg, path, audio["index"], stop=self._stop, backfill=backfill)
+                    if loudness is None:
+                        return False
+                waveform = music_waveform.record(fingerprint, None, error="measure_failed")
+            else:
+                waveform = music_waveform.record(fingerprint, peaks)
+        elif is_music:
+            # Never hand a partial image to a listener.  The normal loudness
+            # pass remains available for long or incompletely-probed tracks.
+            loudness = measure_loudness(ffmpeg, path, audio["index"], stop=self._stop, backfill=backfill)
+            if loudness is None:
+                return False
+            reason = "unsupported_filter" if ffmpeg in _UNSUPPORTED_WAVEFORM_TOOLS else "duration_unsupported"
+            waveform = music_waveform.record(fingerprint, None, error=reason)
         else:
             loudness = measure_loudness(ffmpeg, path, audio["index"], stop=self._stop, backfill=backfill)
             if loudness is None:
@@ -358,7 +529,7 @@ class ProbeWarming:
             if artifact is None or probe.get("fingerprint") != fingerprint:
                 return True  # the file changed while measuring; its new version is measured next
             with write_transaction(db, name="probe_warming"):
-                artifact.probe = {**probe, "loudness": loudness}
+                artifact.probe = {**probe, "loudness": loudness, **({"waveform": waveform} if waveform is not None else {})}
         return True
 
 

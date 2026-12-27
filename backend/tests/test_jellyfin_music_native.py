@@ -1,4 +1,5 @@
 """Native Audio retains the music services' member and credential boundaries."""
+import base64
 from pathlib import Path
 
 import pytest
@@ -8,9 +9,11 @@ from sqlalchemy import select
 from app import db as db_module
 from app.config import settings
 from app.main import app
-from app.models import AppSettings, DeviceToken, LibraryItem, MediaTitle, MemberAccess, MusicTrackOverride, PlaybackProgress, StorageRoot, utcnow
-from app.security import session_digest
+from app.models import AppSettings, DeviceToken, LibraryItem, LibraryItemArtifact, MediaArtifact, MediaTitle, MemberAccess, MusicTrackOverride, PlaybackProgress, StorageRoot, User, utcnow
+from app.routers import music_listening_session
+from app.security import get_current_user, session_digest
 from app.services.media_titles import jellyfin_id
+from app.services import music_waveform
 from title_support import ALICE, ALICE_TOKEN, BOB, BOB_TOKEN, ROOT, add_file, jellyfin_household, mediabrowser, uid
 
 BASE = "/Lumina/Music"
@@ -162,6 +165,27 @@ def test_native_metadata_lyrics_mixes_and_queue_mapping(native):  # noqa: ANN001
     assert_native_track(contextual.json()["items"][0])
     assert call(native, "GET", f"/tracks/{HIDDEN}/lyrics").status_code == 404
     assert call(native, "GET", "/contextual-mix", params={"seed_kind": "track", "seed_id": HIDDEN}).status_code == 404
+
+
+def test_native_waveform_maps_ids_and_preserves_the_private_web_contract(native):  # noqa: ANN001
+    path = f"/tracks/{jellyfin_id(ONE)}/waveform"
+    absent = call(native, "GET", path)
+    assert (absent.status_code, absent.content, absent.headers["cache-control"]) == (204, b"", "private, no-store")
+
+    encoded = base64.b64encode(bytes(range(256))).decode("ascii")
+    with db_module.SessionLocal.begin() as db:
+        artifact = db.scalar(select(MediaArtifact).join(
+            LibraryItemArtifact, LibraryItemArtifact.artifact_id == MediaArtifact.id,
+        ).where(LibraryItemArtifact.library_item_id == ONE))
+        fingerprint = f"{artifact.size}:{artifact.mtime_ns}"
+        artifact.probe = {"fingerprint": fingerprint, "waveform": {
+            "version": 1, "analysis_revision": music_waveform.ANALYSIS_REVISION, "fingerprint": fingerprint, "peaks": encoded,
+        }}
+    response = call(native, "GET", path)
+    assert response.headers["cache-control"] == "private, no-store"
+    assert response.json() == {"version": 1, "peaks": encoded}
+    assert call(native, "GET", f"/tracks/{jellyfin_id(HIDDEN)}/waveform").status_code == 404
+    assert native.get(BASE + path).status_code == 401
 
 
 def test_native_music_home_has_compact_resume_and_shared_layout(native):  # noqa: ANN001

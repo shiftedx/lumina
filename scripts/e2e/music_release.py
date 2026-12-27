@@ -10,15 +10,19 @@ Each non-PM artifact is a JSON manifest: scope (platform or shared), claim
 os, device, network, power_mode, provenance, failures ([]), release (true for
 platforms), physical (true for platforms), refresh_hz. Timing manifests also
 record route, receiver, metric, state, cpu_slowdown (4 for Web) and pair_order (parent and baseline
-arrays of candidate-first or reference-first, one per pair). Every manifest
+arrays of candidate-first or reference-first, one per pair). Derive pair_order
+from the recorded seed with this checker's Random("{seed}:{scope}:{claim}:{reference}")
+sequence. Every manifest
 includes parent and baseline SHAs. Timing and costs/<name> manifests include
 observations matching candidate, parent and baseline arrays and pair_order.
 Supply 30–1000 aligned observations (100 minimum for search), including
 repeated count measurements. Report paired_bootstrap_95_pct per reference
 as percent change in nearest-rank p95, nearest-rank endpoints at 2.5 and
 97.5 percent of 1000 paired resamples (Random(42).choices, reset per row).
-checks/comparison observations include measurements and incidents, plus
-grid and entries for Web. Task and focus observations mirror non-artifact fields. Unsupported entries contain device, route,
+Every shared and platform check except pm_record includes observations with its
+submitted result. A result has status "pass", a nonempty summary, a relative
+retained command-output artifact and its SHA-256. checks/comparison observations include
+measurements and incidents, plus grid and entries for Web. Task and focus observations mirror non-artifact fields. Unsupported entries contain device, route,
 receiver and capability (position, gapless or sample_rate).
 
 Keep the bundle private. Use synthetic identifiers and relative paths to nonempty
@@ -104,7 +108,7 @@ for size in (50000, 250000):
 
 
 def checks(names):
-    return {name: dict(decision="", artifact="") for name in names.split()}
+    return {name: dict(decision="", result=None, artifact="") for name in names.split()}
 
 
 for action in ("seek_preview", "open_queue", "open_lyrics"):
@@ -157,6 +161,18 @@ def exact(value):
     return Fraction(str(value))
 
 
+def valid_check_result(root, value, manifest_path):
+    if not (isinstance(value, dict) and set(value) == {"status", "summary", "output_artifact", "output_sha256"}
+            and value["status"] == "pass" and present(value["summary"])
+            and present(value["output_artifact"]) and not Path(value["output_artifact"]).is_absolute()
+            and isinstance(value["output_sha256"], str)
+            and re.fullmatch(r"[0-9a-f]{64}", value["output_sha256"]) is not None):
+        return False
+    output_path = (root / value["output_artifact"]).resolve()
+    return (output_path.is_relative_to(root) and output_path.is_file() and output_path.stat().st_size
+            and output_path != manifest_path and digest(output_path) == value["output_sha256"])
+
+
 SAMPLES = ("candidate", *REFERENCES)
 MAX_PAIRS = 1000
 RESAMPLES = 1000
@@ -164,6 +180,25 @@ RESAMPLES = 1000
 
 def p95(values):
     return sorted(values)[(95 * len(values) - 1) // 100]
+
+
+def randomized_pair_order(seed, scope, label, reference, count):
+    """Reproduce the pre-recorded randomized order for one paired run."""
+    rng = random.Random(f"{seed}:{scope}:{label}:{reference}")
+    # Randomize both order and a bounded allocation. This avoids a fixed 50/50
+    # pattern while keeping a small sample from becoming effectively one-sided.
+    span = max(1, count // 6)
+    candidate_count = count // 2 + rng.randint(-span, span)
+    order = ["candidate-first"] * candidate_count + ["reference-first"] * (count - candidate_count)
+    rng.shuffle(order)
+    return order
+
+
+def pair_order_is_plausibly_random(order):
+    # Permit ordinary variation while rejecting a sequence that has effectively
+    # become one-sided. The seeded sequence prevents post-hoc reordering.
+    imbalance = abs(2 * order.count("candidate-first") - len(order))
+    return imbalance <= max(2, math.ceil(len(order) / 3))
 
 
 def bootstrap(candidate, reference):
@@ -262,6 +297,9 @@ def template():
                      for state in (("warm",) if name.endswith("warm")
                                    else ("cold",) if name.endswith("cold") else ("cold", "warm"))],
         )
+        # This is the signed approval record itself, so it has no separate
+        # command result capture.
+        card["checks"]["pm_record"] = dict(decision="", artifact="")
         if platform == "Web":
             card["entries"] = dict.fromkeys(WEB_LIMITS)
             card["grid"] = {
@@ -284,22 +322,25 @@ def digest(path):
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
-def manifest_valid(data, scope, label, bundle, row):
+def manifest_valid(root, data, scope, label, bundle, row):
     fields = "command fixture seed build os device network power_mode provenance"
     if (not isinstance(data, dict) or data.get("scope") != scope or data.get("claim") != label
             or any(data.get(k) != bundle[k] for k in SAMPLES) or data.get("failures") != []
             or not all(present(data.get(k)) for k in fields.split())):
         return False
-    if scope == "shared":
-        return True
-    hz = data.get("refresh_hz")
-    if (data.get("physical") is not True or data.get("release") is not True
-            or not number(hz) or hz <= 0):
-        return False
+    if scope != "shared":
+        hz = data.get("refresh_hz")
+        if (data.get("physical") is not True or data.get("release") is not True
+                or not number(hz) or hz <= 0):
+            return False
+    if label.startswith("shared/") or (label.startswith("checks/") and label != "checks/comparison"):
+        expected = {"result": row["result"]}
+        return (valid_check_result(root, row.get("result"), (root / row["artifact"]).resolve())
+                and json.dumps(data.get("observations"), sort_keys=True) == json.dumps(expected, sort_keys=True))
     card = bundle[scope]
     if label == "checks/comparison":
-        fields = ("measurements", "incidents", "grid", "entries")
-        expected = {k: card[k] for k in fields if k in card}
+        expected = {"result": row["result"]}
+        expected.update({k: card[k] for k in ("measurements", "incidents", "grid", "entries") if k in card})
     elif label.startswith(("tasks/", "focus/")):
         expected = {k: v for k, v in row.items() if k != "artifact"}
     elif label.startswith(("timings/", "costs/")):
@@ -317,7 +358,8 @@ def manifest_valid(data, scope, label, bundle, row):
         for key in REFERENCES:
             order = data.get("pair_order", {}).get(key)
             if (not isinstance(order, list) or len(order) != len(row["candidate"])
-                    or set(order) != {"candidate-first", "reference-first"}):
+                    or order != randomized_pair_order(data["seed"], scope, label, key, len(row["candidate"]))
+                    or not pair_order_is_plausibly_random(order)):
                 return False
     return True
 
@@ -356,7 +398,7 @@ def verify_captures(root, bundle, platform, card, review_hash, owners, report):
                 captures[name] = fingerprint
                 try:
                     data = decode(path.read_bytes())
-                    if not manifest_valid(data, scope, label, bundle, row):
+                    if not manifest_valid(root, data, scope, label, bundle, row):
                         errors.append(f"manifest {label}")
                     elif group == "timings" and row["metric"] == "input" and data["refresh_hz"] >= 120:
                         high_states.setdefault(endpoint(row), set()).add(row["state"])
@@ -494,7 +536,11 @@ def review(root, bundle, review_hash, identity=None):
             for group, names in ((bundle["shared"], required["shared"]), (card["checks"], spec["checks"])):
                 for key in set(names) | group.keys():
                     row = group.get(key, {})
-                    if set(row) != {"decision", "artifact"} or row.get("decision") != "Pass":
+                    is_pm_record = group is card["checks"] and key == "pm_record"
+                    fields = {"decision", "artifact"} if is_pm_record else {"decision", "result", "artifact"}
+                    if set(row) != fields or row.get("decision") != "Pass" or (
+                        not is_pm_record and not valid_check_result(root, row.get("result"), (root / row.get("artifact", "")).resolve())
+                    ):
                         errors.append(key)
             for key in ZERO.split():
                 count = card["incidents"].get(key)

@@ -1,6 +1,7 @@
 """Synthetic CLI regression checks. No device results are persisted."""
 import hashlib
 import json
+import random
 import subprocess
 import sys
 import tempfile
@@ -9,6 +10,21 @@ from pathlib import Path
 
 SCRIPT = Path(__file__).with_name("music_release.py")
 PLATFORMS = ("iPhone", "iPad", "Web", "tvOS")
+
+
+def successful_result(claim, output_artifact):
+    output = f"synthetic command output for {claim}".encode()
+    return dict(status="pass", summary=f"{claim} completed", output_artifact=output_artifact,
+                output_sha256=hashlib.sha256(output).hexdigest()), output
+
+
+def pair_order(seed, scope, claim, reference, count):
+    rng = random.Random(f"{seed}:{scope}:{claim}:{reference}")
+    span = max(1, count // 6)
+    candidate_count = count // 2 + rng.randint(-span, span)
+    order = ["candidate-first"] * candidate_count + ["reference-first"] * (count - candidate_count)
+    rng.shuffle(order)
+    return order
 
 
 class ReleaseCheck(unittest.TestCase):
@@ -53,10 +69,14 @@ class ReleaseCheck(unittest.TestCase):
             if claim.startswith(("timings/", "costs/")):
                 manifest["observations"] = {k: row[k] for k in ("candidate", "parent", "baseline")}
                 manifest["pair_order"] = {
-                    key: ["candidate-first", "reference-first"] * (len(row[key]) // 2)
+                    key: pair_order(manifest["seed"], scope, claim, key, len(row[key]))
                     for key in ("parent", "baseline")}
+            elif claim.startswith("shared/") or (claim.startswith("checks/") and claim != "checks/comparison"):
+                manifest["observations"] = {"result": row["result"]}
             elif claim == "checks/comparison":
-                manifest["observations"] = {k: card[k] for k in ("measurements", "incidents", "grid", "entries") if k in card}
+                manifest["observations"] = dict(result=row["result"], **{
+                    k: card[k] for k in ("measurements", "incidents", "grid", "entries") if k in card
+                })
             elif claim.startswith(("tasks/", "focus/")):
                 manifest["observations"] = {k: v for k, v in row.items() if k != "artifact"}
             raw = json.dumps(manifest).encode()
@@ -65,9 +85,17 @@ class ReleaseCheck(unittest.TestCase):
             index[name] = hashlib.sha256(raw).hexdigest()
 
         listed = []
+
+        def attach_result(row, claim):
+            name = f"output-{len(listed)}.txt"
+            result, output = successful_result(claim, name)
+            self.path.with_name(name).write_bytes(output)
+            row["result"] = result
+
         shared = {}
         for key, row in self.bundle["shared"].items():
             row.update(decision="Pass")
+            attach_result(row, f"shared/{key}")
             capture(row, shared, "shared", f"shared/{key}")
         for platform in PLATFORMS:
             card = self.bundle[platform]
@@ -100,6 +128,7 @@ class ReleaseCheck(unittest.TestCase):
                 if key == "pm_record":
                     row["artifact"] = platform + ".json"
                 else:
+                    attach_result(row, f"checks/{key}")
                     capture(row, index, platform, f"checks/{key}")
             for key, row in card["tasks"].items():
                 row.update(attempted=12, unassisted=11, destructive=0)
@@ -123,9 +152,15 @@ class ReleaseCheck(unittest.TestCase):
         self.approvals[platform]["captures"][path.name] = hashlib.sha256(path.read_bytes()).hexdigest()
 
     def sync_web(self, row):
-        fields = ("measurements", "incidents", "grid", "entries") if "decision" in row else (
-            "candidate", "parent", "baseline")
-        source = self.bundle["Web"] if "decision" in row else row
+        if row is self.bundle["Web"]["checks"]["comparison"]:
+            source = self.bundle["Web"]
+            self.rewrite("Web", row, lambda data: data.update(observations=dict(
+                result=row["result"], **{key: source[key] for key in ("measurements", "incidents", "grid", "entries")})))
+            return
+        elif "decision" in row:
+            fields, source = ("result",), row
+        else:
+            fields, source = ("candidate", "parent", "baseline"), row
         self.rewrite("Web", row, lambda data: data.update(observations={k: source[k] for k in fields}))
 
     def test_independent_veto(self):
@@ -264,6 +299,38 @@ class ReleaseCheck(unittest.TestCase):
         self.bundle["iPhone"]["timings"][0]["parent"][0] = 99
         for card in self.evaluate().values():
             self.assertIn("manifest", str(card["blockers"]))
+
+    def test_generic_check_requires_bound_result(self):
+        check = self.bundle["iPhone"]["checks"]["sound"]
+        self.rewrite("iPhone", check, lambda data: data.update(observations={}))
+        result = self.evaluate()
+        self.assertIn("manifest checks/sound", result["iPhone"]["blockers"])
+
+        output = self.path.with_name(check["result"]["output_artifact"])
+        output.write_text("tampered command output")
+        self.assertIn("sound", self.evaluate()["iPhone"]["blockers"])
+
+        check["result"] = dict(status="pass", summary="", output_artifact="output-0.txt", output_sha256="a" * 64)
+        self.rewrite("iPhone", check, lambda data: data.update(observations={"result": check["result"]}))
+        self.assertIn("sound", self.evaluate()["iPhone"]["blockers"])
+
+    def test_pair_order_is_seeded_and_accepts_odd_counts(self):
+        row = self.bundle["Web"]["timings"][0]
+        for key in ("candidate", "parent", "baseline"):
+            row[key] = [100] * 31
+
+        def sync_pair_order(data):
+            data["observations"] = {key: row[key] for key in ("candidate", "parent", "baseline")}
+            data["pair_order"] = {
+                key: pair_order(data["seed"], "Web", "timings/0", key, 31)
+                for key in ("parent", "baseline")
+            }
+
+        self.rewrite("Web", row, sync_pair_order)
+        self.assertFalse(self.evaluate(0)["Web"]["blockers"])
+
+        self.rewrite("Web", row, lambda data: data["pair_order"].update(parent=["candidate-first"] * 31))
+        self.assertIn("manifest timings/0", self.evaluate()["Web"]["blockers"])
 
     def test_unsubstantiated_high_refresh_blocks_every_platform(self):
         for platform in PLATFORMS:

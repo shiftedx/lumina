@@ -605,8 +605,13 @@ def make_music(media_root: Path, artwork: Path | None = None) -> None:
     folder.mkdir(parents=True)
     from mutagen.mp4 import MP4
     for number, title, frequency in [(1, AUDIO_TRACK, 440), (2, AUDIO_SECOND_TRACK, 550)]:
+        source = f"sine=frequency={frequency}:duration={AUDIO_TRACK_DURATION_SECONDS}"
+        if os.environ.get("LUMINA_PROOF_MUSIC_TIMECODE") == "1":
+            from e2e.music_fixture import timecoded_source
+
+            source = timecoded_source(number, AUDIO_TRACK_DURATION_SECONDS)
         ffmpeg(
-            "-f", "lavfi", "-i", f"sine=frequency={frequency}:duration={AUDIO_TRACK_DURATION_SECONDS}",
+            "-f", "lavfi", "-i", source,
             "-c:a", "aac", "-metadata", f"title={title}",
             "-metadata", f"artist={AUDIO_ARTIST}", "-metadata", f"album_artist={AUDIO_ARTIST}",
             "-metadata", f"album={AUDIO_ALBUM}", "-metadata", f"track={number}", "-metadata", "date=2026",

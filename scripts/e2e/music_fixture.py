@@ -75,3 +75,52 @@ def build_music(root: Path) -> None:
 
 def add_theme_music(show_folder: Path) -> None:
     write_track(show_folder / "theme.mp3", {})
+
+
+def timecoded_source(track: int, seconds: int) -> str:
+    """C0 mono marker. Integer cycles meet at a nonzero peak each second."""
+    if track not in (1, 2) or seconds != 90:
+        raise ValueError("C0 requires the two 90-second proof tracks")
+    base = 440 if track == 1 else 880
+    return f"aevalsrc=0.125*cos(2*PI*({base}+4*floor(t))*t):s=44100:d={seconds}"
+
+
+def init_scorecards() -> None:
+    """Prepare a private, empty C0 evidence directory for one matched configuration."""
+    import argparse
+    import csv
+    import re
+
+    parser = argparse.ArgumentParser(description=init_scorecards.__doc__)
+    parser.add_argument("directory", type=Path)
+    parser.add_argument("--parent", required=True)
+    parser.add_argument("--candidate", required=True)
+    args = parser.parse_args()
+    if not all(re.fullmatch("[a-f0-9]{40}", sha) for sha in (args.parent, args.candidate)):
+        parser.error("Supply full lowercase commit IDs")
+    args.directory.mkdir(mode=0o700)
+    baseline = "dff23321570a5f82e762bfc17e6020d77587e9d0"
+    gates = "UI GRID FIRST PLAY DSP ROUTE QUEUE API NET MEM OFF JS BG POWER".split()
+    for platform in ("iPhone", "iPad", "Web", "tvOS"):
+        with (args.directory / f"{platform}.csv").open("x", newline="") as output:
+            fields = (
+                "Packet Gate Surface Scenario Device OS Route Network State Seed BaseSHA ParentSHA "
+                "HeadSHA Command Metric Unit N BaselineP50 BaselineP95 ParentP95 CandidateP50 CandidateP95 "
+                "CandidateP99 Worst DeltaPercent Failures RawEvidence Review Decision Rollback "
+                "Owner Build Browser Hz Power Mode DSP Energy PeakMiB Absolute Relative Confidence95"
+            ).split()
+            writer = csv.DictWriter(output, fieldnames=fields)
+            writer.writeheader()
+            for gate in gates:
+                if gate == "JS" and platform != "Web":
+                    continue
+                writer.writerow({
+                    "Packet": "C0", "Surface": platform, "BaseSHA": baseline, "ParentSHA": args.parent,
+                    "HeadSHA": args.candidate, "Seed": "signals-v1", "Gate": gate, "Decision": "Unverified",
+                })
+    for name in ("baseline-failures", "missing-hardware", "timing-definitions", "raw"):
+        (args.directory / name).mkdir()
+
+
+if __name__ == "__main__":
+    init_scorecards()

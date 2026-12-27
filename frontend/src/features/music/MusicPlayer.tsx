@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { type CSSProperties, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Ellipsis, Shuffle, ChevronRight, AudioLines, Mic2, ArrowDownToLine, ChevronDown, ChevronUp, ListMusic, Maximize2, Minimize2, Pause, Play, Repeat, SkipBack, SkipForward, Speaker, Volume2, X } from '../../luminaIcons';
 
 import { castMusic, discoverSonos, getMusicCastStatus, getMusicLyrics, getMusicQueue } from '../../api';
@@ -326,6 +326,7 @@ function TrackPosition({ waveformId, occurrence, duration, position, onSeek }: {
   const [preview, setPreview] = useState<number | null>(null);
   const path = useMusicWaveform(waveformId);
   const elapsed = Math.min(preview ?? position, duration || 0);
+  const waveformProgress = `${duration > 0 ? Math.max(0, Math.min(100, 100 * elapsed / duration)) : 0}%`;
   function cancel() {
     if (drag.current) drag.current.cancelled = true;
     setPreview(null);
@@ -338,10 +339,10 @@ function TrackPosition({ waveformId, occurrence, duration, position, onSeek }: {
     setPreview(null);
   }
   return <label className="music-dock-seek" data-preview={preview !== null || undefined}>
-    {path && duration > 0 ? <svg className="music-waveform" aria-hidden="true" viewBox="0 0 256 40" preserveAspectRatio="none">
-      <path d={path} opacity=".45" />
-      <path d={path} style={{ clipPath: `inset(0 ${100 - 100 * elapsed / duration}% 0 0)` }} />
-      <line x1={256 * elapsed / duration} x2={256 * elapsed / duration} y1="0" y2="40" className="music-playhead" />
+    {path && duration > 0 ? <svg className="music-waveform" aria-hidden="true" viewBox="0 0 300 48" preserveAspectRatio="none">
+      <path className="music-waveform-base" d={path} />
+      <path className="music-waveform-played" d={path} style={{ '--music-waveform-progress': waveformProgress } as CSSProperties} />
+      <line x1={300 * elapsed / duration} x2={300 * elapsed / duration} y1="0" y2="48" className="music-playhead" />
     </svg> : null}
     <input aria-label="Track position" aria-valuetext={`${formatDuration(elapsed)} of ${formatDuration(duration)}`}
       disabled={!duration} max={duration || 1} min={0} step="0.1" type="range" value={elapsed}

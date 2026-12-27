@@ -50,6 +50,8 @@ extension NativeProofJourney {
         try revealMusicControl(element("audioPlayPauseButton"))
         try activate(element("audioPlayPauseButton"))
         #if os(iOS)
+        XCTAssertTrue(waitUntil(timeout: 5) { self.element("audioPlayPauseButton").label == "Play" },
+                      "Playback must pause before changing listening options.")
         if usesWideAudioLayout {
             let close = element("closePlayerButton")
             try waitForHittable(close, timeout: 15, named: "wide player close")
@@ -370,6 +372,7 @@ extension NativeProofJourney {
         try signIn(using: fixture)
         try selectDestination("Audio", screen: "audioScreen")
         #if os(iOS)
+        try browseFromMusicHome()
         try activate(element("musicOptionsMenu"))
         try activate(application!.buttons["Artists"].firstMatch)
         let artist = element("audioItem-\(fixture.audioArtistID)")
@@ -445,14 +448,33 @@ extension NativeProofJourney {
             throw ProofFailure.ui("The Siri Remote could not focus the music control \(control.identifier.isEmpty ? control.label : control.identifier).")
         }
         #else
+        // XCTest reports controls under the pinned output rail as hittable.
+        // Use the same safe area for each of the scrolling listening options.
+        let output = application!.buttons.matching(identifier: "musicChromecastButton").firstMatch
+        let pinned = ["audioQueueButton", "audioLyricsButton", "audioRepeatButton", "musicAirPlayButton", "musicChromecastButton"]
+        func clearsOutputRail() -> Bool {
+            guard UIDevice.current.userInterfaceIdiom == .phone, hasVisibleFrame(output),
+                  !pinned.contains(control.identifier) else { return true }
+            return control.frame.maxY < output.frame.minY - 16
+        }
         for _ in 0..<8 {
-            if control.exists && control.isHittable { return }
+            if control.exists && control.isHittable && clearsOutputRail() { return }
             // The full-player controls live in their own ScrollView. The
             // application gesture can instead target the covered detail screen,
             // leaving an offscreen listening control unreachable.
             let player = application!.scrollViews.matching(identifier: "audioPlayerStage").firstMatch
             if hasVisibleFrame(element("playbackScreen")), player.exists, hasVisibleFrame(player) {
-                if control.exists, !control.frame.isEmpty, control.frame.midY < player.frame.midY {
+                if UIDevice.current.userInterfaceIdiom == .phone, control.exists, !control.frame.isEmpty {
+                    // A full flick can jump past the transport in both directions.
+                    // Drag in the side padding, clear of the artwork and timeline.
+                    let bounds = player.frame.intersection(try applicationViewport())
+                    let limit = bounds.height * 0.25
+                    let delta = min(limit, max(-limit, bounds.midY - control.frame.midY))
+                    let start = player.coordinate(withNormalizedOffset: .zero)
+                        .withOffset(CGVector(dx: 12, dy: bounds.midY - player.frame.minY))
+                    start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: delta)),
+                                withVelocity: .slow, thenHoldForDuration: 0.2)
+                } else if control.exists, !control.frame.isEmpty, control.frame.midY < player.frame.midY {
                     player.swipeDown()
                 } else {
                     player.swipeUp()
@@ -465,6 +487,9 @@ extension NativeProofJourney {
             }
         }
         try waitForHittable(control, timeout: 10, named: "requested music control")
+        guard clearsOutputRail() else {
+            throw ProofFailure.ui("Listening option remained behind the output controls.")
+        }
         #endif
     }
 
@@ -613,9 +638,13 @@ extension NativeProofJourney {
 
     #if os(iOS)
     func browseFromMusicHome() throws {
-        let browse = element("musicHomeBrowseButton")
-        guard browse.waitForExistence(timeout: 3) else { return }
-        try activateMediaControl(browse)
+        // Both destinations expose audioScreen. Wait for an action that identifies the destination.
+        let action = application!.descendants(matching: .any).matching(
+            NSPredicate(format: "identifier IN %@", ["musicHomeBrowseButton", "musicOptionsMenu"])
+        ).firstMatch
+        try waitForExistence(action, timeout: 20, named: "Music Home Browse or catalog options")
+        if action.identifier == "musicOptionsMenu" { return }
+        try activateMediaControl(element("musicHomeBrowseButton"))
         try waitForExistence(element("musicOptionsMenu"), timeout: 20,
                               named: "music catalog after Music Home Browse")
     }
@@ -643,7 +672,7 @@ extension NativeProofJourney {
     func openMusicLibrarySection(_ section: String) throws {
         #if os(iOS)
         try browseFromMusicHome()
-        try activateMediaControl(element("musicOptionsMenu"))
+        try activate(element("musicOptionsMenu"))
         #endif
         try activate(element("musicLibrary-\(section)"))
         try waitForExistence(element("musicLibraryScreen"), timeout: 20, named: "\(section) music library")

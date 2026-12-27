@@ -43,8 +43,10 @@ struct LibraryShellView: View {
                          stacksCategoryHeader: !usesIPadHeaderNavigation && displayWidth >= 600 && displayWidth < displayHeight,
                          usesLandscapeHomeHeader: usesLandscapeHomeHeader)
             #if LUMINA_UI_TESTING
-            .overlay {
-                Color.clear.accessibilityElement()
+            .overlay(alignment: .topLeading) {
+                // The probe reports geometry as a value. Its accessibility frame
+                // must not cover playback controls or the catalog toolbar.
+                Color.clear.frame(width: 1, height: 1).accessibilityElement()
                     .accessibilityIdentifier("navigationOcclusions")
                     .accessibilityValue(navigationOcclusions(in: geometry))
                     .allowsHitTesting(false)

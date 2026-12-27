@@ -73,7 +73,9 @@ function AlbumShelves({ onOpen }: { onOpen: (title: TitleSummary) => void }) {
   useEffect(() => { const refresh = () => { if (document.visibilityState === 'visible') setAttempt((value) => value + 1); }; document.addEventListener('visibilitychange', refresh); return () => document.removeEventListener('visibilitychange', refresh); }, []);
   const played = useFetched('music:recently-played-albums', () => listRecentlyPlayedAlbums({ limit: SHELF_LIMIT }), attempt);
   const added = useFetched('music:recently-added-albums', () => listTitles({ type: 'album', sort: 'created', limit: SHELF_LIMIT }), attempt);
-  return <>{played.error || added.error ? <div role="alert"><p>Some recent albums could not be loaded. The complete catalog is still available below.</p><button className="g-text-button g-button-text" onClick={() => setAttempt((value) => value + 1)} type="button">Try again</button></div> : null}{played.loading || added.loading ? <p role="status">Loading recent albums…</p> : null}{played.data ? <AlbumShelf albums={played.data.items} onOpen={onOpen} title="Recently played" /> : null}{added.data ? <AlbumShelf albums={added.data.items} onOpen={onOpen} title="Recently added" /> : null}</>;
+  const playedIds = new Set(played.data?.items.map(album => album.id));
+  const additions = added.data?.items.filter(album => !playedIds.has(album.id));
+  return <>{played.error || added.error ? <div role="alert"><p>Some recent albums could not be loaded. The complete catalog is still available below.</p><button className="g-text-button g-button-text" onClick={() => setAttempt((value) => value + 1)} type="button">Try again</button></div> : null}{played.loading || added.loading ? <p role="status">Loading recent albums…</p> : null}{played.data ? <AlbumShelf albums={played.data.items} onOpen={onOpen} title="Recently played" /> : null}{additions?.length ? <AlbumShelf albums={additions} onOpen={onOpen} title="Recently added" /> : null}</>;
 }
 
 function MusicSearch({ query, onChange, onOpen }: { query: string; onChange: (query: string) => void; onOpen: (title: TitleSummary) => void }) {
@@ -115,12 +117,12 @@ export function MusicTab({ tools, state, onWallChange, sections, onOpen, onPlay,
           <button aria-pressed={view === value} className="g-chip g-button-text" key={value} onClick={() => show(value)} type="button">{label}</button>
             ))}
           </div>
-          <div className="g-music-head-actions">{savedCount > 0 || view === 'saved' ? <button aria-label="Saved audio" aria-pressed={view === 'saved'} className="g-text-button g-button-text g-music-saved-link" onClick={() => show('saved')} type="button"><span aria-hidden="true">Saved audio{savedCount ? ` · ${savedCount}` : ''}</span></button> : null}{tools}</div>
+          <div className="g-music-head-actions"><button aria-label="Saved audio" aria-pressed={view === 'saved'} className="g-text-button g-button-text g-music-saved-link" onClick={() => show('saved')} type="button"><span aria-hidden="true">Saved audio{savedCount ? ` · ${savedCount}` : ''}</span></button>{tools}</div>
         </div>
         <p className="g-label g-music-library-count">{[counts, sortedBy ? `Sorted by ${sortedBy}` : null].filter(Boolean).join(' · ')}</p>
       </header>
       <MusicSearch onChange={setSearch} onOpen={onOpen} query={search} />
-      {view === 'albums' ? <><AlbumShelves onOpen={onOpen} />{savedCount > 0 ? <SavedAudioShelf onPlay={onPlay} onSeeAll={() => show('saved')} /> : null}</> : null}
+      {view === 'albums' && !search ? <>{sections && sections.albums > 1 ? <AlbumShelves onOpen={onOpen} /> : null}{savedCount > 0 ? <SavedAudioShelf onPlay={onPlay} onSeeAll={() => show('saved')} /> : null}</> : null}
     </>
   );
   if (view === 'saved') {

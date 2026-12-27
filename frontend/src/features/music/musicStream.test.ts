@@ -3,6 +3,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import type { MusicEngineState, MusicSource } from './musicEngine';
+import { musicOutput } from './musicEngine';
 import { MusicStream } from './musicStream';
 
 const source = (id: string): MusicSource => ({
@@ -72,7 +73,12 @@ describe('MusicStream', () => {
       probe: async (url) => { probes.push(url); },
     });
 
-    await stream.play([source('a')]);
+    const started = stream.play([source('a')]);
+    expect(stream.getState().playbackMode).toBeUndefined();
+    await started;
+    expect(musicOutput(stream.getState(), false, true, 48000)).toMatchObject({
+      delivery: 'Automatic PCM fallback · WAV', system: 'Unknown', receiver: 'Unknown',
+    });
 
     expect(probes).toEqual([source('a').url, source('a').fallbackUrl]);
     expect(fake.play).toHaveBeenCalledTimes(2);

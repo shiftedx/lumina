@@ -17,6 +17,7 @@ export interface MusicCastSession {
   duration: number;
   volume: number | null;
   queued: number;
+  onAccessLost?: (index: number, position: number) => void;
 }
 
 type CastStatus = { transport_state?: unknown; state?: unknown; volume?: unknown; position_seconds?: unknown; track?: { duration_seconds?: unknown; position_seconds?: unknown; track_number?: unknown } | null };
@@ -27,8 +28,10 @@ const finite = (value: unknown): number | null => typeof value === 'number' && N
 const boundedInteger = (value: unknown, minimum: number, maximum: number): value is number => typeof value === 'number' && Number.isInteger(value) && value >= minimum && value <= maximum;
 
 let current: MusicCastSession | null = null;
+let recovery: Pick<MusicCastSession, 'owner' | 'ticket' | 'onAccessLost' | 'index' | 'position'> | null = null;
 let browserOwner: string | null = null;
 let restoreGeneration = 0;
+let restoringOwner: string | null = null;
 let lifecycleGeneration = 0;
 const listeners = new Set<() => void>();
 const subscribe = (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; };
@@ -47,7 +50,8 @@ function validSession(value: unknown, owner?: string): value is MusicCastSession
     && typeof cast.duration === 'number' && Number.isFinite(cast.duration) && cast.duration >= 0 && cast.duration <= 7 * 24 * 60 * 60
     && (cast.volume === null || typeof cast.volume === 'number' && Number.isFinite(cast.volume) && cast.volume >= 0 && cast.volume <= 1)
     && boundedInteger(cast.queued, 1, 100)
-    && (!cast.queueIndices || Array.isArray(cast.queueIndices) && cast.queueIndices.length === cast.queued && cast.queueIndices.every((value) => boundedInteger(value, 0, 5000)));
+    && (!cast.queueIndices || Array.isArray(cast.queueIndices) && cast.queueIndices.length === cast.queued && cast.queueIndices.every((value, i, indices) =>
+      boundedInteger(value, 0, 5000) && (i === 0 || value > indices[i - 1])) && cast.queueIndices.includes(cast.index));
 }
 
 let observedPlaying = false;
@@ -66,6 +70,11 @@ export function sonosEvidence(): MusicEvidence | null {
 
 function replaceCurrent(value: MusicCastSession | null, live = false): void {
   observedPlaying = live && value?.playing === true;
+  if (!value || recovery?.ticket !== value.ticket || recovery.owner !== value.owner) recovery = null;
+  if (live && value && recovery) {
+    recovery.index = value.index;
+    recovery.position = value.position;
+  }
   current = value;
   notify();
 }
@@ -82,17 +91,17 @@ function terminalStatusError(error: unknown): boolean {
   return status === 401 || status === 403 || status === 404;
 }
 
-function statusSession(session: MusicCastSession, raw: unknown): MusicCastSession {
+function statusSession(session: MusicCastSession, raw: unknown): MusicCastSession | null {
   const status = (raw && typeof raw === 'object' ? raw : {}) as CastStatus;
-  const trackNumber = finite(status.track?.track_number);
-  const relative = trackNumber !== null && Number.isInteger(trackNumber) && trackNumber >= 1
-    ? Math.min(session.queued - 1, trackNumber - 1) : session.queueIndices?.indexOf(session.index) ?? session.index - session.baseIndex;
-  const position = finite(status.track?.position_seconds) ?? finite(status.position_seconds) ?? session.position;
-  const duration = finite(status.track?.duration_seconds) ?? session.duration;
+  const trackNumber = status.track?.track_number;
+  const position = finite(status.track?.position_seconds) ?? finite(status.position_seconds);
+  if (!boundedInteger(trackNumber, 1, session.queued) || position === null || position < 0 || position > 604800) return null;
+  const index = session.queueIndices?.[trackNumber - 1] ?? session.baseIndex + trackNumber - 1;
+  const duration = finite(status.track?.duration_seconds) ?? (index === session.index ? session.duration : 0);
   const volume = finite(status.volume);
   return {
     ...session,
-    index: session.queueIndices?.[Math.max(0, relative)] ?? session.baseIndex + Math.max(0, relative),
+    index,
     position: Math.max(0, position),
     duration: Math.max(0, duration),
     volume: volume === null ? session.volume : Math.max(0, Math.min(1, volume > 1 ? volume / 100 : volume)),
@@ -103,10 +112,16 @@ function statusSession(session: MusicCastSession, raw: unknown): MusicCastSessio
 export const musicCast = (): MusicCastSession | null => current;
 export const useMusicCast = (): MusicCastSession | null => useSyncExternalStore(subscribe, musicCast);
 
+export function captureCastLifecycle(): () => boolean {
+  const generation = lifecycleGeneration;
+  return () => generation === lifecycleGeneration;
+}
+
 export function setMusicCast(value: MusicCastSession | null): void {
   browserOwner = null;
   lifecycleGeneration += 1;
   restoreGeneration += 1;
+  restoringOwner = null;
   if (!value) return replaceCurrent(null);
   if (!validSession(value)) return;
   replaceCurrent(value);
@@ -116,37 +131,58 @@ export function forgetMusicCast(owner: string): void {
   browserOwner = null;
   lifecycleGeneration += 1;
   restoreGeneration += 1;
+  restoringOwner = null;
   if (current?.owner === owner) replaceCurrent(null);
 }
 
 export function updateMusicCastStatus(ticket: string, raw: unknown): void {
   if (!current || current.ticket !== ticket) return;
-  replaceCurrent(statusSession(current, raw), true);
+  restoreGeneration += 1;
+  restoringOwner = null;
+  const confirmed = statusSession(current, raw);
+  if (confirmed) replaceCurrent(confirmed, true);
+  else replaceCurrent({ ...current, playing: false });
 }
 
 /** Returns true when an expired or forbidden ticket was cleared. Transient failures retain the controller. */
 export function handleMusicCastStatusError(ticket: string, error: unknown): boolean {
   if (current?.ticket !== ticket) return false;
-  observedPlaying = false;
-  if (!terminalStatusError(error)) return false;
-  forgetMusicCast(current.owner);
+  if (!terminalStatusError(error)) {
+    restoreGeneration += 1;
+    restoringOwner = null;
+    if (current.playing) replaceCurrent({ ...current, playing: false });
+    return false;
+  }
+  const { owner } = current;
+  const recover = recovery?.ticket === ticket && recovery.owner === owner ? recovery : undefined;
+  forgetMusicCast(owner);
+  recover?.onAccessLost?.(recover.index, recover.position);
   return true;
 }
 
 /** Validate a server-restored descriptor before publishing speaker controls. */
 export async function restoreSharedMusicCast(value: MusicCastSession): Promise<void> {
   browserOwner = null;
-  const generation = ++restoreGeneration;
   if (!validSession(value)) return;
+  const generation = ++restoreGeneration;
+  restoringOwner = value.owner;
+  if (value.onAccessLost && recovery?.onAccessLost !== value.onAccessLost) {
+    const { owner, ticket, index, position, onAccessLost } = value;
+    recovery = { owner, ticket, index, position, onAccessLost };
+  }
   try {
     const status = await getMusicCastStatus(value.ticket);
     if (generation !== restoreGeneration) return;
-    replaceCurrent(statusSession(value, status), true);
+    const confirmed = statusSession(value, status);
+    if (confirmed) replaceCurrent(confirmed, true);
+    else if (current?.ticket === value.ticket) replaceCurrent({ ...current, playing: false });
   } catch (error) {
     if (generation !== restoreGeneration) return;
     handleMusicCastStatusError(value.ticket, error);
     // A descriptor alone cannot establish a controller. Existing controllers
     // survive transient failures so ordinary status polling can retry.
+  } finally {
+    if (generation === restoreGeneration) restoringOwner = null;
   }
 }
 
@@ -154,16 +190,47 @@ export async function restoreSharedMusicCast(value: MusicCastSession): Promise<v
 export async function restoreMusicCast(owner: string): Promise<void> {
   if (current?.owner !== owner) {
     if (browserOwner !== owner) browserOwner = null;
-    if (current) { lifecycleGeneration += 1; restoreGeneration += 1; replaceCurrent(null); }
+    if (!current && restoringOwner === owner) return;
+    lifecycleGeneration += 1;
+    restoreGeneration += 1;
+    restoringOwner = null;
+    if (current) replaceCurrent(null);
     return;
   }
   await restoreSharedMusicCast(current);
 }
 
+/** Keep the grant until local playback succeeds, but never start over a live speaker. */
+export async function pauseMusicCastForReturn(owner: string, index: number): Promise<MusicCastSession> {
+  const source = current;
+  const generation = lifecycleGeneration;
+  const stale = () => generation !== lifecycleGeneration || current?.owner !== owner || current.ticket !== source?.ticket || current.index !== index;
+  if (!source || stale()) throw new Error('The speaker changed. Refresh its status before returning here.');
+  let status: Record<string, unknown>;
+  try {
+    await controlMusicCast(source.ticket, 'pause');
+    if (stale()) throw new Error('The speaker changed during transfer.');
+    status = await getMusicCastStatus(source.ticket);
+  } catch (error) {
+    if (!stale()) handleMusicCastStatusError(source.ticket, error);
+    throw error;
+  }
+  const confirmed = statusSession(source, status);
+  if (stale() || !confirmed || confirmed.playing || (status.transport_state ?? status.state) !== 'PAUSED_PLAYBACK' || status.playing === true) {
+    throw new Error('The speaker has not confirmed Pause. Retry before returning here.');
+  }
+  restoreGeneration += 1;
+  restoringOwner = null;
+  replaceCurrent(confirmed, true);
+  if (confirmed.index !== index) throw new Error('The speaker changed tracks. Check the track and try again.');
+  return confirmed;
+}
+
 export async function stopMusicCast(owner?: string): Promise<void> {
   const generation = lifecycleGeneration;
-  restoreGeneration += 1;
   if (owner && current && current.owner !== owner) return;
+  restoreGeneration += 1;
+  restoringOwner = null;
   const leaving = current;
   let ticket = leaving?.ticket;
   if (!ticket && owner && OWNER.test(owner)) {

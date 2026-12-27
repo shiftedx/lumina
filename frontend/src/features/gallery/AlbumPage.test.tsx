@@ -1,5 +1,5 @@
 import { createRef } from 'react';
-import { fireEvent, render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -41,6 +41,27 @@ afterEach(() => {
 });
 
 describe('AlbumPage', () => {
+  it('keeps a queue on cancel and offers Play next without replacing it', async () => {
+    const session = await import('../music/musicSession');
+    vi.spyOn(session, 'musicSession').mockReturnValue({ ...session.musicSession(), owner: 'member', sharedEntries: [{ kind: 'track', item_id: 'pick' }] });
+    vi.spyOn(session, 'useCurrentMusicTrack').mockReturnValue(albumTrack(2).item_id);
+    const next = vi.spyOn(session, 'playAlbumNext').mockResolvedValue();
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
+    const tracks = [albumTrack(1), albumTrack(2)];
+    const { props } = albumPage(albumDetail(albumSummary(), tracks), { user: { id: 'member', role: 'member' } });
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', { current: true, name: /Song 2/ })));
+    const play = screen.getByRole('button', { name: 'Play album' });
+    await userEvent.click(play);
+    expect(confirm).toHaveBeenCalledWith(expect.stringMatching(/queue edits/));
+    await userEvent.click(screen.getByRole('button', { name: 'Play next' }));
+    expect(next).toHaveBeenCalledWith('member', tracks.map(track => track.item_id));
+    expect(props.onPlay).not.toHaveBeenCalled();
+    expect(screen.getByRole('button', { current: true, name: /Song 2/ })).toBeTruthy();
+    confirm.mockReturnValue(true);
+    await userEvent.click(play);
+    expect(props.onPlay).toHaveBeenCalledWith(tracks[0].item_id);
+  });
+
   it('sets the kicker, the artist link and the tracklist in order, grouped by disc', async () => {
     const tracks = [
       albumTrack(1, { duration_seconds: 1500 }), albumTrack(2, { duration_seconds: 1380 }),

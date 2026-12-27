@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { MusicSession } from './musicSession';
 import type { MusicTrack } from './musicTypes';
-import { setMusicCast } from './musicCastSession';
+import { forgetMusicCast, musicCast, setMusicCast } from './musicCastSession';
 import { MusicPlayer } from './MusicPlayer';
 
 const mocks = vi.hoisted(() => ({
@@ -43,6 +43,78 @@ beforeEach(() => {
 afterEach(() => { vi.useRealTimers(); setMusicCast(null); delete (navigator as { mediaSession?: unknown }).mediaSession; vi.unstubAllGlobals(); });
 
 describe('MusicPlayer', () => {
+  it('separates saved availability and the browser clock from delivered and receiver formats', async () => {
+    mocks.cached.mockResolvedValue({ audio: new ArrayBuffer(8) });
+    music.queue = [track('one', { sample_rate: 96000 })];
+    music.playback = { ...music.playback, playing: false, playbackMode: 'fallback' };
+    render(<MusicPlayer {...props} />);
+    await userEvent.click(screen.getByRole('button', { name: 'Expand music player for Song one' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Choose audio output' }));
+    const path = within(screen.getByLabelText('Signal path'));
+    expect(await path.findByText('FLAC · 24-bit · 96 kHz · Saved copy available')).toBeTruthy();
+    expect(path.getByText('Automatic PCM fallback · WAV')).toBeTruthy();
+    expect(path.getByText('48 kHz browser clock · system rate unknown')).toBeTruthy();
+    expect(path.getByText('Receiver').nextElementSibling?.textContent).toBe('Unknown');
+    expect(mocks.toggle).not.toHaveBeenCalled();
+    expect(mocks.seek).not.toHaveBeenCalled();
+  });
+
+  it('keeps previewing when another pointer cancels or loses capture', () => {
+    render(<MusicPlayer {...props} />);
+    const slider = screen.getByRole('slider', { name: 'Track position' });
+    function pointer(type: string, pointerId: number) {
+      fireEvent(slider, Object.assign(new Event(type, { bubbles: true }), { pointerId }));
+    }
+    pointer('pointerdown', 1);
+    fireEvent.change(slider, { target: { value: '30' } });
+    pointer('pointercancel', 2);
+    pointer('lostpointercapture', 2);
+    fireEvent.change(slider, { target: { value: '50' } });
+    pointer('pointerup', 2);
+    expect(mocks.seek).not.toHaveBeenCalled();
+    pointer('pointerup', 1);
+    expect(mocks.seek).toHaveBeenCalledExactlyOnceWith(50);
+  });
+
+  it('previews locally, cancels interrupted drags and commits only the final target', async () => {
+    const view = render(<MusicPlayer {...props} />);
+    const slider = screen.getByRole('slider', { name: 'Track position' });
+    slider.focus();
+    for (const interrupt of ['cancel', 'lost', 'escape', 'release']) {
+      fireEvent.pointerDown(slider, { isPrimary: true });
+      fireEvent.change(slider, { target: { value: '45' } });
+      fireEvent.change(slider, { target: { value: '65' } });
+      expect(slider.getAttribute('aria-valuetext')).toContain('1:05');
+      expect(mocks.seek).not.toHaveBeenCalled();
+      if (interrupt === 'lost') fireEvent.lostPointerCapture(slider);
+      if (interrupt === 'cancel') fireEvent.pointerCancel(slider);
+      if (interrupt === 'escape') fireEvent.keyDown(slider, { key: 'Escape' });
+      fireEvent.pointerUp(slider);
+      if (interrupt !== 'release') expect(slider).toHaveProperty('value', '12');
+    }
+    expect(mocks.seek).toHaveBeenCalledExactlyOnceWith(65);
+    fireEvent.pointerDown(slider, { isPrimary: true });
+    fireEvent.change(slider, { target: { value: '90' } });
+    music = { ...music, queue: [queue[0], queue[0]], playback: { ...music.playback, index: 1, position: 23 } };
+    view.rerender(<MusicPlayer {...props} />);
+    expect(document.activeElement).toBe(slider);
+    expect(slider).toHaveProperty('value', '23');
+    fireEvent.change(slider, { target: { value: '91' } });
+    fireEvent.pointerUp(slider);
+    await userEvent.click(screen.getByRole('button', { name: 'Open listening room' }));
+    const room = screen.getByRole('dialog');
+    await userEvent.click(within(room).getByRole('button', { name: 'Lyrics' }));
+    expect(document.activeElement).toBe(within(room).getByRole('region', { name: 'Lyrics' }));
+    await userEvent.click(within(room).getByRole('button', { name: 'Queue' }));
+    expect(within(room).getAllByRole('listitem')[1].getAttribute('aria-current')).toBe('true');
+    await userEvent.click(within(room).getByRole('button', { name: 'Now playing' }));
+    expect(screen.getByLabelText('Track position')).toBe(within(room).getByRole('slider', { name: 'Track position' }));
+    expect(screen.getByLabelText('Track position')).toHaveProperty('value', '23');
+    expect(mocks.seek).toHaveBeenCalledOnce();
+    expect(mocks.playQueue).not.toHaveBeenCalled();
+    expect(mocks.pause).not.toHaveBeenCalled();
+  });
+
   it('keeps the player usable when lyrics return only a provider error', async () => {
     mocks.lyrics.mockResolvedValue({ error: 'Music provider is temporarily unavailable', refreshing: false });
 
@@ -127,8 +199,17 @@ describe('MusicPlayer', () => {
     expect(await screen.findByText('Second Song')).toBeTruthy();
     const expand = screen.queryByRole('button', { name: 'Expand music player for Second Song' });
     if (expand) await userEvent.click(expand);
-    fireEvent.change(await screen.findByRole('slider', { name: /^Track position/ }), { target: { value: '55' } });
+    const slider = await screen.findByRole('slider', { name: /^Track position/ });
+    fireEvent.pointerDown(slider, { isPrimary: true });
+    fireEvent.change(slider, { target: { value: '40' } });
+    fireEvent.change(slider, { target: { value: '55' } });
+    expect(mocks.control).not.toHaveBeenCalled();
+    fireEvent.pointerUp(slider);
     await waitFor(() => expect(mocks.control).toHaveBeenCalledWith('ticket-1', 'seek', 55));
+    expect(mocks.control).toHaveBeenCalledOnce();
+    await userEvent.click(screen.getByRole('button', { name: 'Open listening room' }));
+    const output = within(screen.getByRole('dialog')).getByText(/^Kitchen · Sonos/);
+    expect(output.textContent).not.toMatch(/lossless|browser clock/i);
     handlers.get('nexttrack')?.({ action: 'nexttrack' } as MediaSessionActionDetails);
     await waitFor(() => expect(mocks.control).toHaveBeenCalledWith('ticket-1', 'next', undefined));
   });
@@ -319,6 +400,23 @@ describe('MusicPlayer', () => {
     await userEvent.click(screen.getByRole('button', { name: /Kitchen/ }));
     expect(mocks.cast).toHaveBeenCalledWith('speaker-1', many.slice(0, 100).map((entry) => entry.id), true, expect.objectContaining({ base_revision: 1, current_index: 0, position_seconds: 12 }));
     expect(mocks.cast.mock.invocationCallOrder[0]).toBeLessThan(mocks.pause.mock.invocationCallOrder[0]);
+  });
+
+  it('ignores a speaker transfer acknowledged after member teardown', async () => {
+    let finish!: () => void;
+    mocks.cast.mockImplementationOnce(() => new Promise((resolve) => {
+      finish = () => resolve({ ticket_id: 'old', session: {}, queued_count: 3, current_index: 0, position_seconds: 12 });
+    }));
+    const view = render(<MusicPlayer {...props} />);
+    await userEvent.click(screen.getByRole('button', { name: 'Choose audio output' }));
+    await userEvent.click(await screen.findByRole('button', { name: /Kitchen/ }));
+    forgetMusicCast(props.owner);
+    view.unmount();
+    finish();
+    await mocks.cast.mock.results[0].value;
+    expect(mocks.applyShared).not.toHaveBeenCalled();
+    expect(mocks.pause).not.toHaveBeenCalled();
+    expect(musicCast()).toBeNull();
   });
 
   it('keeps browser playback recoverable when speaker acknowledgement fails', async () => {

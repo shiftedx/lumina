@@ -39,7 +39,8 @@ import Observation
     }
 
     public func configure(session: LuminaSession?) {
-        guard self.session?.accessToken != session?.accessToken || self.session?.serverURL != session?.serverURL || self.session?.userID != session?.userID else { return }
+        guard self.session?.accessToken != session?.accessToken || self.session?.deviceID != session?.deviceID
+                || self.session?.serverURL != session?.serverURL || self.session?.userID != session?.userID else { return }
         generation += 1
         checkpointGeneration += 1
         cacheLoad?.cancel()
@@ -123,9 +124,9 @@ import Observation
     }
 
     public func refreshHome() async {
-        if homeCapability == .unknown { await refreshHomeCapability() }
-        guard homeCapability == .available, !Task.isCancelled else { return }
         let owner = generation
+        if homeCapability == .unknown { await refreshHomeCapability() }
+        guard owner == generation, homeCapability == .available, !Task.isCancelled else { return }
         homeGeneration += 1
         let operation = homeGeneration
         // Loaded shelves stay up: removing them loses the focused control on Apple TV.
@@ -250,12 +251,13 @@ import Observation
         let owner = generation
         do {
             let value: MusicLyrics = try await request("tracks/\(try safeID(item.id))/lyrics", query: [URLQueryItem(name: "retry", value: retry ? "true" : "false")])
+            try Task.checkCancellation()
             lyricCache[item.id] = value
             if lyricCache.count > 100, let key = lyricCache.keys.first(where: { $0 != item.id }) { lyricCache.removeValue(forKey: key) }
             if let directory = ownerDirectory { checkpointWriter.enqueueLyrics(lyricCache, directory: directory) }
             return value
         } catch {
-            guard owner == generation else { throw CancellationError() }
+            guard owner == generation, !Task.isCancelled else { throw CancellationError() }
             if let cached = lyricCache[item.id], !retry { return cached }
             throw error
         }
@@ -269,7 +271,7 @@ import Observation
         return value
     }
 
-    public func saveSession(itemIDs: [String], currentIndex: Int?, positionSeconds: Double, repeatMode: String, shuffle: Bool, baseRevision: Int, acknowledgedOutputTicket: String? = nil, entries: [MusicQueueEntry]? = nil, entryIndex: Int? = nil, unavailablePolicy: String = "skip") async throws -> MusicListeningSnapshot {
+    public func saveSession(itemIDs: [String], currentIndex: Int?, positionSeconds: Double, repeatMode: String, shuffle: Bool, baseRevision: Int, acknowledgedOutputTicket: String? = nil, entries: [MusicQueueEntry]? = nil, entryIndex: Int? = nil, unavailablePolicy: String = "skip", occurrenceIDs: [String?]? = nil) async throws -> MusicListeningSnapshot {
         var body: [String: Any] = [
             "base_revision": baseRevision, "item_ids": itemIDs,
             "current_index": currentIndex.map { $0 as Any } ?? NSNull(),
@@ -277,6 +279,9 @@ import Observation
             "repeat": repeatMode, "shuffle": shuffle, "active_output": ["kind": "browser"],
             "unavailable_policy": unavailablePolicy,
         ]
+        if let occurrenceIDs {
+            body["occurrence_ids"] = occurrenceIDs.map { $0.map { $0 as Any } ?? NSNull() }
+        }
         if let acknowledgedOutputTicket { body["acknowledged_output_ticket"] = acknowledgedOutputTicket }
         if let entries {
             body["entries"] = entries.map { entry -> [String: Any] in
@@ -290,6 +295,13 @@ import Observation
             body["entry_index"] = entryIndex.map { $0 as Any } ?? NSNull()
         }
         let value: MusicListeningSnapshot = try await request("session", method: "PUT", body: body)
+        remember(value.queue)
+        return value
+    }
+
+    public func undoQueueEdit(baseRevision: Int, queueGeneration: Int) async throws -> MusicListeningSnapshot {
+        let value: MusicListeningSnapshot = try await request("session/undo", method: "POST",
+            body: ["base_revision": baseRevision, "queue_generation": queueGeneration])
         remember(value.queue)
         return value
     }

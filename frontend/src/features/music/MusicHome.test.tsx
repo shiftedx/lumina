@@ -73,7 +73,7 @@ describe('MusicHome', () => {
     mocks.home.mockResolvedValue({ ...home(), resume: null, recent: [], playlists: [], mixes: [] });
     render(<MusicHome onBrowse={vi.fn()} onOpenPlaylists={vi.fn()} onOpenTitle={vi.fn()} owner="member" />);
     await screen.findByRole('heading', { name: 'Music Home' });
-    expect(screen.queryByRole('region', { name: 'Resume' })).toBeNull();
+    expect((await screen.findByRole('region', { name: 'Resume' })).textContent).toContain('Play music');
     expect(screen.queryByRole('region', { name: 'Recently played' })).toBeNull();
     await waitFor(() => expect(screen.getByRole('region', { name: 'Downloads' }).textContent).toContain('Save a track or queue'));
   });

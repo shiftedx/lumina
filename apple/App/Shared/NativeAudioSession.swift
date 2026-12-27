@@ -82,6 +82,9 @@ final class NativeAudioSession {
     private var syncAgain = false
     private var syncAgainRestoreTaskID: Int?
     private var generation = 0
+    private(set) var pauseRevision = 0
+    @ObservationIgnored private var backgroundOutputs: Set<String>?
+    private var statusRevision = 0
     private var lastCheckpoint = Date.distantPast
     private var preparedTracks: [LuminaCore.MusicTrack]?
     private var transferring = false
@@ -139,11 +142,15 @@ final class NativeAudioSession {
         #endif
         interruptionObserver = NotificationCenter.default.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { [weak self] notification in
             let began = (notification.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt) == AVAudioSession.InterruptionType.began.rawValue
-            if began { Task { @MainActor in self?.transport?.pause() } }
+            if began { MainActor.assumeIsolated { self?.pauseForOutputLoss() } }
         }
         routeObserver = NotificationCenter.default.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main) { [weak self] notification in
             let unplugged = (notification.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt) == AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue
-            if unplugged { Task { @MainActor in self?.transport?.pause() } }
+            let previous = notification.userInfo?[AVAudioSessionRouteChangePreviousRouteKey] as? AVAudioSessionRouteDescription
+            let outputs = Set(previous?.outputs.map(\.uid) ?? [])
+            MainActor.assumeIsolated {
+                if unplugged || !outputs.isSubset(of: Self.currentOutputs) { self?.pauseForOutputLoss() }
+            }
         }
     }
 
@@ -285,6 +292,7 @@ final class NativeAudioSession {
         guard playback === model, let store else { return }
         let owner = identity, token = generation
         cancelContinuation()
+        let startIntent = pauseRevision
         deliberatePlayback = !model.initiallyPaused
         do {
             try AVAudioSession.sharedInstance().setCategory(.playback, mode: .default)
@@ -359,11 +367,13 @@ final class NativeAudioSession {
                 guard let self, let model, let transport, self.playback === model,
                       !self.compatibleAudioIDs.contains(model.request.item.id) else { return }
                 let itemID = model.request.item.id, index = model.queueIndex, position = model.elapsedSeconds
+                let intent = self.pauseRevision
                 self.compatibleAudioIDs.insert(itemID)
                 Task { [weak self, weak model, weak transport] in
                     guard let self, let model, let transport, self.playback === model,
                           self.transport === transport, model.request.item.id == itemID,
-                          model.queueIndex == index else { return }
+                          model.queueIndex == index, self.pauseRevision == intent,
+                          !self.isRemoteOutput, !self.isSonos, !self.transferring else { return }
                     await transport.select(index, position: position)
                 }
             }
@@ -371,8 +381,9 @@ final class NativeAudioSession {
             if isSonos {
                 await transport.start(playing: false)
                 startStatusPolling()
-            } else { await transport.start(playing: !model.initiallyPaused) }
+            } else { await transport.start(playing: !model.initiallyPaused && startIntent == pauseRevision) }
             guard token == generation, owner == store.music.sessionIdentity, playback === model else { return }
+            if startIntent != pauseRevision { transport.pause() }
             transportReady = true
             #if LUMINA_UI_TESTING
             recordTVRestoreDiagnostic("transport-ready")
@@ -554,16 +565,17 @@ final class NativeAudioSession {
     }
 
     func refreshSharedQueue() async {
-        guard !refreshingShared, !transferring, !restoringPausedQueue, let store, !store.isOffline,
+        guard !writingMixQueue, !syncing, !refreshingShared, !transferring, !restoringPausedQueue, let store, !store.isOffline,
               let owner = identity, owner == store.music.sessionIdentity, !isRemoteOutput else { return }
         refreshingShared = true
         defer { refreshingShared = false }
         // Never interrupt an active output to publish or adopt a foreground refresh.
         if dirty, playback?.isPlaying != true, !isSonos, conflict == nil { await syncNow() }
         guard owner == store.music.sessionIdentity, !restoringPausedQueue, !isRemoteOutput else { return }
-        let token = generation
+        let token = generation, revision = snapshot.revision, entries = snapshot.entries
         do {
             let server = try await store.music.loadSession()
+            guard !syncing, !writingMixQueue, revision == snapshot.revision, entries == snapshot.entries else { return }
             guard token == generation, owner == store.music.sessionIdentity, !restoringPausedQueue, !isRemoteOutput else { return }
             let changedRemotely = server.revision != snapshot.revision || server.queue.map(\.id) != snapshot.queue.map(\.id)
                 || server.entries != snapshot.entries || server.activeOutput.kind != snapshot.activeOutput.kind
@@ -680,6 +692,26 @@ final class NativeAudioSession {
 
     func appendMix(_ items: [MusicMixPreview.Item], store: LuminaStore,
                    isCurrent: () -> Bool = { true }) async throws -> MusicListeningSnapshot? {
+        try await insertUpcoming(.mix(items), store: store, isCurrent: isCurrent)
+    }
+
+    func playAlbumNext(_ items: [MediaItem], store: LuminaStore, owner: String) async throws {
+        guard identity == owner, owner == store.music.sessionIdentity else { throw CancellationError() }
+        let intent = generation
+        guard !items.isEmpty, items.allSatisfy(\.isAudio) else { throw URLError(.resourceUnavailable) }
+        cancelContinuation()
+        _ = try await insertUpcoming(.album(items), store: store, isCurrent: {
+            identity == owner && store.music.sessionIdentity == owner && generation == intent && !Task.isCancelled
+        })
+    }
+
+    private enum Upcoming {
+        case mix([MusicMixPreview.Item])
+        case album([MediaItem])
+    }
+
+    private func insertUpcoming(_ batch: Upcoming, store: LuminaStore,
+                                isCurrent: () -> Bool) async throws -> MusicListeningSnapshot? {
         guard canEditMixQueue, !store.isOffline, identity == store.music.sessionIdentity,
               !writingMixQueue, !syncing else { throw URLError(.resourceUnavailable) }
         if dirty { await syncNow() }
@@ -688,14 +720,27 @@ final class NativeAudioSession {
 
         let queue = snapshot
         let entries = queue.entries.isEmpty ? queue.queue.map { MusicQueueEntry(kind: "track", itemID: $0.id) } : queue.entries
-        var included = Set(entries.compactMap(\.itemID))
-        for entry in entries { included.formUnion(entry.tracks?.map(\.id) ?? []) }
+        var occurrenceIDs = queue.occurrenceIDs?.map(Optional.some)
+        var appended = entries
         let capacity = max(0, 5_000 - entries.count)
-        let additions = items.filter { included.insert($0.id).inserted }.prefix(capacity)
-        guard !additions.isEmpty else { return nil }
-
-        let appended = entries + additions.map {
-            MusicQueueEntry(kind: "track", itemID: $0.id, provenance: .init(reason: $0.reason.code))
+        let cursor = queue.entryIndex ?? queue.currentIndex
+        switch batch {
+        case .album(let items):
+            guard items.count <= capacity, entries.isEmpty || cursor.map({ entries.indices.contains($0) }) == true else {
+                throw URLError(.resourceUnavailable)
+            }
+            let insertion = entries.isEmpty ? 0 : (cursor ?? -1) + 1
+            occurrenceIDs?.insert(contentsOf: Array(repeating: nil, count: items.count), at: insertion)
+            appended.insert(contentsOf: items.map { MusicQueueEntry(kind: "track", itemID: $0.id) }, at: insertion)
+        case .mix(let items):
+            var included = Set(entries.compactMap(\.itemID))
+            for entry in entries { included.formUnion(entry.tracks?.map(\.id) ?? []) }
+            let additions = items.filter { included.insert($0.id).inserted }.prefix(capacity)
+            guard !additions.isEmpty else { return nil }
+            occurrenceIDs?.append(contentsOf: Array(repeating: nil, count: additions.count))
+            appended += additions.map {
+                MusicQueueEntry(kind: "track", itemID: $0.id, provenance: .init(reason: $0.reason.code))
+            }
         }
         let token = generation
         writingMixQueue = true
@@ -707,7 +752,7 @@ final class NativeAudioSession {
             let saved = try await store.music.saveSession(itemIDs: queue.queue.map(\.id),
                 currentIndex: queue.currentIndex, positionSeconds: queue.positionSeconds, repeatMode: queue.repeatMode,
                 shuffle: queue.shuffle, baseRevision: queue.revision, entries: appended,
-                entryIndex: queue.entryIndex, unavailablePolicy: queue.unavailablePolicy)
+                entryIndex: cursor ?? 0, unavailablePolicy: queue.unavailablePolicy, occurrenceIDs: occurrenceIDs)
             guard owner == identity, owner == store.music.sessionIdentity else { throw CancellationError() }
             if token != generation || !canEditMixQueue {
                 // A local Stop or a handoff can supersede the issued request. An
@@ -719,7 +764,18 @@ final class NativeAudioSession {
 
             // Do not replace the playing transport. The server can reproject an
             // acquisition or prune tracks while resolving the append.
-            if playback != nil && !saved.queue.map(\.id).starts(with: tracks.map(\.id)) {
+            let preservesPlayback: Bool
+            switch batch {
+            case .mix:
+                preservesPlayback = playback == nil || saved.queue.map(\.id).starts(with: tracks.map(\.id))
+            case .album:
+                let count = (queue.currentIndex ?? -1) + 1
+                preservesPlayback = saved.removedCount == 0 && snapshot.entries == queue.entries
+                    && snapshot.entryIndex == queue.entryIndex && snapshot.currentIndex == queue.currentIndex
+                    && (playback == nil || (count > 0 && saved.currentIndex == queue.currentIndex))
+                    && saved.queue.prefix(count).map(\.id) == tracks.prefix(count).map(\.id)
+            }
+            if !preservesPlayback {
                 conflict = saved
                 message = "The shared queue changed while playing. Choose which queue to keep."
                 throw MusicAPIError.conflict(saved)
@@ -729,6 +785,7 @@ final class NativeAudioSession {
                 tracks = saved.queue
             } else {
                 snapshot.queue = saved.queue
+                adoptHistory(saved)
                 snapshot.entries = saved.entries
                 snapshot.revision = saved.revision
                 if waitingForEntry == nil, let index = snapshot.currentIndex { snapshot.entryIndex = logicalIndex(for: index) }
@@ -792,9 +849,16 @@ final class NativeAudioSession {
         }
     }
 
-    func isRecommended(at flatIndex: Int) -> Bool {
-        guard let index = logicalIndex(for: flatIndex), snapshot.entries.indices.contains(index) else { return false }
-        return snapshot.entries[index].provenance != nil
+    func queueOrigin(at flatIndex: Int) -> String {
+        guard let index = snapshot.logicalEntry(at: flatIndex) else { return "Manual pick" }
+        let entry = snapshot.entries[index]
+        if entry.kind == "acquisition" { return "Requested album" }
+        switch entry.provenance?.reason {
+        case .seedTrack: return "Recommended · Seed track"
+        case .sameArtist: return "Recommended · Same artist"
+        case .sharedGenre: return "Recommended · Shared genre"
+        case nil: return "Manual pick"
+        }
     }
 
     var hasUpcomingRecommendations: Bool {
@@ -803,7 +867,7 @@ final class NativeAudioSession {
     }
 
     func removeUpcomingRecommendations() {
-        guard canEditMixQueue, !writingMixQueue else { return }
+        guard canMoveUpcoming else { return }
         cancelContinuation()
         let cursor = snapshot.entryIndex ?? -1
         let kept = snapshot.entries.enumerated().filter { $0.offset <= cursor || $0.element.provenance == nil }
@@ -814,6 +878,8 @@ final class NativeAudioSession {
         }
         tracks = playable.map { tracks[$0] }
         snapshot.queue = tracks
+        snapshot.occurrenceIDs = snapshot.occurrenceIDs.map { ids in kept.map { ids[$0.offset] } }
+        snapshot.undoSummary = nil
         snapshot.entries = kept.map(\.element)
         playback?.configureAudioQueue(tracks.map(\.mediaItem), index: snapshot.currentIndex ?? 0,
                                       repeatMode: snapshot.repeatMode, retainingOccurrences: playable)
@@ -844,22 +910,36 @@ final class NativeAudioSession {
         do {
             let saved = try await store.music.saveSession(itemIDs: sent.queue.map(\.id), currentIndex: sent.currentIndex,
                 positionSeconds: sent.positionSeconds, repeatMode: sent.repeatMode, shuffle: sent.shuffle,
-                baseRevision: sent.revision, entries: sent.entries, entryIndex: sent.entryIndex, unavailablePolicy: sent.unavailablePolicy)
+                baseRevision: sent.revision, entries: sent.entries.isEmpty ? nil : sent.entries,
+                entryIndex: sent.entryIndex, unavailablePolicy: sent.unavailablePolicy, occurrenceIDs: sent.occurrenceIDs)
             guard owner == store.music.sessionIdentity, isCurrentRestoreTask(restoreTaskID), !Task.isCancelled else { return }
             if token != generation { snapshot.revision = max(snapshot.revision, saved.revision); persist(); return }
             // Preserve a newer local position/order while advancing its optimistic base.
-            let unchanged = snapshot.queue.map(\.id) == sent.queue.map(\.id) && snapshot.currentIndex == sent.currentIndex
-                && snapshot.positionSeconds == sent.positionSeconds && snapshot.repeatMode == sent.repeatMode
+            let sameOrder = snapshot.queue.map(\.id) == sent.queue.map(\.id)
+                && snapshot.occurrenceIDs == sent.occurrenceIDs && snapshot.entries == sent.entries
                 && snapshot.unavailablePolicy == sent.unavailablePolicy
+            let unchanged = sameOrder && snapshot.currentIndex == sent.currentIndex
+                && snapshot.positionSeconds == sent.positionSeconds && snapshot.repeatMode == sent.repeatMode
+                && snapshot.entryIndex == sent.entryIndex && snapshot.shuffle == sent.shuffle
             snapshot.revision = saved.revision
-            if unchanged {
-                dirty = false
-                if saved.queue.map(\.id) != sent.queue.map(\.id) {
-                    if playback?.isPlaying == true || isRemoteOutput {
-                        conflict = saved
-                        message = "The shared queue changed while playing. Choose which queue to keep."
-                    } else { await install(saved, store: store, restoreTaskID: restoreTaskID) }
-                } else { adoptSavedEntries(saved) }
+            if saved.removedCount > 0 && !unchanged {
+                conflict = saved
+                message = "Some queue entries are unavailable. Choose which queue to keep."
+                persist()
+                return
+            }
+            if unchanged { dirty = false }
+            if saved.queue.map(\.id) != sent.queue.map(\.id) {
+                if !unchanged || playback?.isPlaying == true || isRemoteOutput {
+                    conflict = saved
+                    message = "The shared queue changed while playing. Choose which queue to keep."
+                } else { await install(saved, store: store, restoreTaskID: restoreTaskID) }
+            } else if unchanged {
+                adoptSavedEntries(saved)
+            } else if sameOrder {
+                // Playback may have advanced during the write. Retain the live cursor.
+                adoptSavedEntries(saved)
+                snapshot.entryIndex = waitingForEntry ?? snapshot.currentIndex.flatMap { logicalIndex(for: $0) }
             }
             persist()
         } catch MusicAPIError.conflict(let server) {
@@ -868,8 +948,86 @@ final class NativeAudioSession {
             message = "Your saved queue differs from the server. Choose which queue to keep."
         } catch {
             guard owner == store.music.sessionIdentity, isCurrentRestoreTask(restoreTaskID), !Task.isCancelled else { return }
-            if case MusicAPIError.http(let status) = error, status == 401 || status == 403 { transport?.stop() }
+            if case MusicAPIError.http(let status) = error, status == 401 || status == 403 { snapshot.undoSummary = nil; transport?.stop() }
             message = "Queue sync is unavailable. Changes remain on this device."
+        }
+    }
+
+    private func adoptHistory(_ saved: MusicListeningSnapshot) {
+        snapshot.occurrenceIDs = saved.occurrenceIDs
+        snapshot.queueGeneration = saved.queueGeneration
+        snapshot.undoSummary = saved.undoSummary
+    }
+
+    private func liveOccurrence(_ value: MusicListeningSnapshot) -> String? {
+        guard let ids = value.occurrenceIDs,
+              let index = value.entryIndex ?? (value.entries.isEmpty ? value.currentIndex : nil),
+              ids.indices.contains(index) else { return nil }
+        if value.unavailablePolicy == "wait", value.entries.indices.contains(index),
+           let state = value.entries[index].state, state != "playable" { return nil }
+        return ids[index]
+    }
+
+    var canUndoQueueEdit: Bool {
+        canMoveUpcoming && !syncing && !refreshingShared && transportReady && waitingForEntry == nil
+            && store?.isOffline == false && snapshot.activeOutput.kind == "browser"
+            && snapshot.queueGeneration != nil && snapshot.undoSummary != nil && liveOccurrence(snapshot) != nil
+    }
+
+    func undoQueueEdit() async {
+        guard canUndoQueueEdit, let store, let owner = identity, owner == store.music.sessionIdentity,
+              let expected = snapshot.queueGeneration, let live = liveOccurrence(snapshot),
+              let transport, transport.state.index == snapshot.currentIndex else { return }
+        cancelContinuation()
+        let token = generation
+        let revision = snapshot.revision
+        // Fence the edit with a fresh cursor, even between periodic checkpoints.
+        snapshot.positionSeconds = transport.state.position
+        dirty = true
+        persist()
+        await syncNow()
+        guard token == generation, owner == identity, owner == store.music.sessionIdentity,
+              canUndoQueueEdit, snapshot.revision > revision, expected == snapshot.queueGeneration,
+              liveOccurrence(snapshot) == live, transport.state.index == snapshot.currentIndex,
+              !Task.isCancelled else { return }
+
+        busy = true
+        transferring = true
+        defer {
+            if token == generation, owner == identity {
+                busy = false
+                transferring = false
+                if dirty && conflict == nil { changed() }
+            }
+        }
+        do {
+            let saved = try await store.music.undoQueueEdit(baseRevision: snapshot.revision, queueGeneration: expected)
+            guard token == generation, owner == identity, owner == store.music.sessionIdentity else { return }
+            guard !isRemoteOutput, !isAirPlaying, waitingForEntry == nil,
+                  liveOccurrence(snapshot) == live, liveOccurrence(saved) == live,
+                  let index = saved.currentIndex, saved.queue.indices.contains(index),
+                  tracks.indices.contains(transport.state.index), transport.state.index == snapshot.currentIndex,
+                  tracks[transport.state.index].id == saved.queue[index].id else {
+                conflict = saved
+                message = "Playback changed. Choose which queue to keep."
+                return
+            }
+            let previous = snapshot
+            snapshot = saved
+            snapshot.positionSeconds = transport.state.position
+            tracks = saved.queue
+            playback?.applyQueueUndo(previous: previous, restored: snapshot)
+            transport.replaceUpcoming(tracks, currentIndex: index)
+            message = "Queue edit undone."
+            persist()
+        } catch MusicAPIError.conflict(let server) {
+            guard token == generation, owner == identity, owner == store.music.sessionIdentity else { return }
+            conflict = server
+            message = "The shared queue changed. Choose which queue to keep."
+        } catch {
+            guard token == generation, owner == identity, owner == store.music.sessionIdentity else { return }
+            if case MusicAPIError.http(let status) = error, status == 401 || status == 403 { transport.stop() }
+            message = "Could not undo the queue edit. Refresh the shared queue."
         }
     }
 
@@ -891,6 +1049,11 @@ final class NativeAudioSession {
             return
         }
         guard let server = conflict else { return }
+        if let ids = snapshot.occurrenceIDs, let known = server.occurrenceIDs {
+            let valid = Set(known)
+            if !ids.allSatisfy(valid.contains) { snapshot.occurrenceIDs = nil }
+        } else { snapshot.occurrenceIDs = nil }
+        snapshot.undoSummary = nil
         snapshot.revision = server.revision; conflict = nil; dirty = true
         await syncNow()
     }
@@ -968,9 +1131,41 @@ final class NativeAudioSession {
         recordTVRestoreDiagnostic(outcome)
     }
     #endif
-    func pause() {
+    private static var currentOutputs: Set<String> {
+        Set(AVAudioSession.sharedInstance().currentRoute.outputs.map(\.uid))
+    }
+
+    func rememberBackgroundOutputs() {
+        backgroundOutputs = Self.currentOutputs
+    }
+
+    func checkBackgroundOutputs() {
+        defer { backgroundOutputs = nil }
+        if let backgroundOutputs, !backgroundOutputs.isSubset(of: Self.currentOutputs) {
+            pauseForOutputLoss()
+        }
+    }
+
+    private func pauseForOutputLoss() {
+        pauseRevision &+= 1
+        pendingTVRestoreToggle = false
+        guard !isRemoteOutput, !isSonos || transferring else { return }
         cancelContinuation()
-        guard !transferring else { return }
+        #if os(iOS)
+        casting.cancelPendingHandoff()
+        #endif
+        transport?.pause()
+        if playback != nil { message = "Playback paused. Check the output before choosing Play." }
+    }
+
+    func pause() {
+        pauseRevision &+= 1
+        pendingTVRestoreToggle = false
+        cancelContinuation()
+        #if os(iOS)
+        casting.cancelPendingHandoff()
+        #endif
+        guard !transferring else { transport?.pause(); return }
         #if os(iOS)
         if isRemoteOutput { casting.pause(); return }
         #endif
@@ -1013,25 +1208,31 @@ final class NativeAudioSession {
         playback?.configureAudioQueue(tracks.map(\.mediaItem), index: playback?.queueIndex ?? 0, repeatMode: snapshot.repeatMode)
         configureTransport(); changed()
     }
-    func move(from: Int, to: Int) {
-        guard !transferring else { return }
-        guard !isSonos, !isRemoteOutput, tracks.indices.contains(from), tracks.indices.contains(to),
-              from > (playback?.queueIndex ?? -1), to > (playback?.queueIndex ?? -1) else { return }
-        guard !snapshot.entries.contains(where: { $0.kind != "track" }) else {
-            message = "Reorder after requested albums finish importing."; return
-        }
-        let item = tracks.remove(at: from); tracks.insert(item, at: to)
-        if snapshot.entries.indices.contains(from), snapshot.entries.indices.contains(to) {
-            let entry = snapshot.entries.remove(at: from)
-            snapshot.entries.insert(entry, at: to)
-        }
-        playback?.reflectQueueMove(from: from, to: to)
-        queueEdited()
+    var canMoveUpcoming: Bool {
+        canEditMixQueue && !writingMixQueue && waitingForEntry == nil && !(syncing && snapshot.occurrenceIDs == nil)
     }
+
+    func move(from: Int, to: Int) {
+        guard canMoveUpcoming, from != to, let playback, min(from, to) > playback.queueIndex else { return }
+        let source = snapshot.logicalEntry(at: from) ?? from
+        let target = snapshot.logicalEntry(at: to) ?? to
+        guard snapshot.moveUpcoming(from: from, to: to) else {
+            message = "Move tracks within the same section. Requested albums stay together."
+            return
+        }
+        tracks = snapshot.queue
+        playback.reflectQueueMove(from: from, to: to)
+        if let id = snapshot.occurrenceIDs?.remove(at: source) {
+            snapshot.occurrenceIDs?.insert(id, at: target)
+        }
+        updateUpcoming()
+    }
+
     func remove(at index: Int) {
-        guard !transferring else { return }
+        guard canMoveUpcoming else { return }
         guard !isSonos, !isRemoteOutput, tracks.indices.contains(index), index > (playback?.queueIndex ?? -1) else { return }
         guard !snapshot.entries.contains(where: { $0.kind != "track" }) else { message = "Refresh requested albums before removing entries."; return }
+        snapshot.occurrenceIDs?.remove(at: index)
         tracks.remove(at: index)
         if snapshot.entries.indices.contains(index) { snapshot.entries.remove(at: index) }
         playback?.reflectQueueRemoval(at: index)
@@ -1043,6 +1244,11 @@ final class NativeAudioSession {
             snapshot.entries = tracks.map { MusicQueueEntry(kind: "track", itemID: $0.id) }
         }
         snapshot.entryIndex = playback?.queueIndex
+        updateUpcoming()
+    }
+    private func updateUpcoming() {
+        message = nil
+        snapshot.undoSummary = nil
         playback?.configureAudioQueue(tracks.map(\.mediaItem), index: playback?.queueIndex ?? 0, repeatMode: snapshot.repeatMode)
         transport?.replaceUpcoming(tracks)
         changed()
@@ -1055,18 +1261,13 @@ final class NativeAudioSession {
             return pendingBoundary(from: from, to: to) != nil
         }
         let wasBlocked = blocksNext()
+        adoptHistory(saved)
         snapshot.entries = saved.entries
         snapshot.entryIndex = saved.entryIndex
         if wasBlocked != blocksNext() { transport?.replaceUpcoming(tracks) }
     }
     private func logicalIndex(for flat: Int) -> Int? {
-        var cursor = 0
-        for (index, entry) in snapshot.entries.enumerated() {
-            let count = entry.tracks?.count ?? (entry.kind == "track" ? 1 : 0)
-            if flat >= cursor && flat < cursor + count { return index }
-            cursor += count
-        }
-        return snapshot.entries.isEmpty ? nil : snapshot.entryIndex
+        snapshot.logicalEntry(at: flat) ?? (snapshot.entries.isEmpty ? nil : snapshot.entryIndex)
     }
     private func pendingBoundary(from: Int, to: Int?) -> Int? {
         guard snapshot.unavailablePolicy == "wait", let first = logicalIndex(for: from) else { return nil }
@@ -1092,6 +1293,7 @@ final class NativeAudioSession {
             message = "Return playback here before changing the queued albums."
             return
         }
+        snapshot.undoSummary = nil
         snapshot.unavailablePolicy = policy == "wait" ? "wait" : "skip"
         transport?.replaceUpcoming(tracks)
         changed()
@@ -1198,23 +1400,37 @@ final class NativeAudioSession {
         busy = true; transferring = true
         defer { if owner == identity, token == generation { busy = false; transferring = false } }
         do {
-            // Acknowledge the server's actual transfer before stopping local audio.
+            let intent = pauseRevision
+            let requested = Array(tracks.dropFirst(index).prefix(100)).map(\.id)
+            let position = playback?.elapsedSeconds ?? snapshot.positionSeconds
+            // Keep the prepared local source paused until the response matches this queue.
+            if !isSonos { transport?.pause() }
             let result = try await store.music.cast(speakerID: speaker.id,
-                itemIDs: Array(tracks.dropFirst(index).prefix(100)).map(\.id), baseRevision: snapshot.revision,
-                currentIndex: index, positionSeconds: playback?.elapsedSeconds ?? snapshot.positionSeconds, compatibility: compatibility)
+                itemIDs: requested, baseRevision: snapshot.revision,
+                currentIndex: index, positionSeconds: position, compatibility: compatibility)
             guard owner == store.music.sessionIdentity, token == generation else {
                 if owner == store.music.sessionIdentity {
                     message = "The speaker accepted a transfer after playback changed. Refresh the shared queue to check its output."
                 }
                 return
             }
-            transport?.pause()
+            guard intent == pauseRevision, result.currentIndex == index,
+                  result.session.activeOutput.ticketID == result.ticketID,
+                  result.session.activeOutput.queueIndices == result.queueIndices,
+                  result.queueIndices.first == index, result.queueIndices.count == result.queuedCount,
+                  result.queueIndices.allSatisfy({ $0 >= index && $0 < index + requested.count }),
+                  result.queueIndices == Array(Set(result.queueIndices)).sorted(),
+                  result.session.queue.map(\.id) == tracks.map(\.id),
+                  abs(result.positionSeconds - position) <= 0.25 else {
+                _ = try? await store.music.control(ticketID: result.ticketID, action: "stop")
+                if owner == identity, token == generation { message = "Transfer interrupted. Refresh the shared queue before resuming." }
+                return
+            }
             snapshot = result.session; tracks = result.session.queue
             dirty = false; persist()
             playback?.configureAudioQueue(tracks.map(\.mediaItem), index: result.currentIndex, repeatMode: snapshot.repeatMode)
             if result.excludedCount > 0 { message = "\(result.excludedCount) unsupported or unavailable tracks were excluded from the speaker." }
             startStatusPolling()
-            await pollStatus()
         } catch MusicAPIError.conflict(let server) {
             guard owner == store.music.sessionIdentity, token == generation else { return }
             conflict = server; message = "The shared queue changed. Choose which queue to keep before transferring."
@@ -1224,25 +1440,43 @@ final class NativeAudioSession {
         guard !busy, let store, let ticket = snapshot.activeOutput.ticketID else { return }
         let owner = identity, token = generation
         let targetTransport = transport
+        let intent = pauseRevision
         busy = true; transferring = true
         defer { if owner == identity, token == generation { busy = false; transferring = false } }
         do {
-            // Read the actual remote track/position immediately before the handoff.
-            guard await pollStatus() else { throw URLError(.cannotConnectToHost) }
+            // Keep the grant until the local transport confirms the paused occurrence.
+            _ = try await store.music.control(ticketID: ticket, action: "pause")
+            guard owner == store.music.sessionIdentity, token == generation, intent == pauseRevision,
+                  ticket == snapshot.activeOutput.ticketID, await pollStatus(),
+                  (outputStatus?.transportState ?? outputStatus?.state) == "PAUSED_PLAYBACK",
+                  outputStatus?.playing != true else { throw URLError(.cannotConnectToHost) }
             guard owner == store.music.sessionIdentity, token == generation else { return }
             let index = snapshot.currentIndex ?? 0
             guard tracks.indices.contains(index) else { return }
+            let position = snapshot.positionSeconds
+            guard intent == pauseRevision else { return }
             targetTransport?.replaceUpcoming(tracks)
-            await targetTransport?.select(index, position: snapshot.positionSeconds)
-            guard owner == store.music.sessionIdentity, token == generation else { return }
+            await targetTransport?.select(index, position: position, playing: false)
+            guard owner == store.music.sessionIdentity, token == generation, intent == pauseRevision else { return }
+            guard let staged = targetTransport?.state, staged.error == nil, !staged.playing,
+                  staged.index == index, abs(staged.position - position) <= 0.25 else {
+                targetTransport?.pause()
+                throw URLError(.cannotDecodeContentData)
+            }
+            await targetTransport?.resume()
             let confirmed = await targetTransport?.confirmPlaying() == true
             guard owner == store.music.sessionIdentity, token == generation else { return }
-            guard confirmed else { targetTransport?.pause(); throw URLError(.cannotDecodeContentData) }
+            guard confirmed, intent == pauseRevision, let target = targetTransport?.state,
+                  target.index == index, abs(target.position - position) <= 0.25 else {
+                targetTransport?.pause()
+                throw URLError(.cannotDecodeContentData)
+            }
             do {
                 let saved = try await store.music.saveSession(itemIDs: tracks.map(\.id), currentIndex: index,
                     positionSeconds: snapshot.positionSeconds, repeatMode: snapshot.repeatMode, shuffle: snapshot.shuffle,
                     baseRevision: snapshot.revision, acknowledgedOutputTicket: ticket, entries: snapshot.entries,
-                    entryIndex: snapshot.entryIndex, unavailablePolicy: snapshot.unavailablePolicy)
+                    entryIndex: snapshot.entryIndex, unavailablePolicy: snapshot.unavailablePolicy,
+                    occurrenceIDs: snapshot.occurrenceIDs)
                 guard owner == store.music.sessionIdentity, token == generation else {
                     if owner == store.music.sessionIdentity {
                         message = "Output ownership changed during the return. Refresh the shared queue before continuing."
@@ -1274,37 +1508,48 @@ final class NativeAudioSession {
         statusTask = Task { [weak self] in
             while !Task.isCancelled {
                 guard let self, self.isSonos, self.store?.isOffline != true else { return }
-                await pollStatus()
+                if !self.transferring { await pollStatus() }
                 try? await Task.sleep(for: .seconds(5))
             }
         }
     }
     @discardableResult private func pollStatus() async -> Bool {
         guard let ticket = snapshot.activeOutput.ticketID, let store else { return false }
-        let owner = identity
+        let owner = identity, token = generation
+        statusRevision &+= 1
+        let revision = statusRevision
+        func isCurrent() -> Bool {
+            !Task.isCancelled && revision == statusRevision && token == generation
+                && owner == store.music.sessionIdentity && ticket == snapshot.activeOutput.ticketID
+        }
         do {
             let value = try await store.music.status(ticketID: ticket)
-            guard owner == store.music.sessionIdentity, ticket == snapshot.activeOutput.ticketID else { return false }
-            outputStatus = value
-            if let number = value.track?.trackNumber, let indices = snapshot.activeOutput.queueIndices,
-               indices.indices.contains(number - 1), tracks.indices.contains(indices[number - 1]) {
-                let index = indices[number - 1]
-                if index != snapshot.currentIndex {
-                    snapshot.currentIndex = index
-                    playback?.configureAudioQueue(tracks.map(\.mediaItem), index: index, repeatMode: snapshot.repeatMode)
-                    if let request = try? await store.preparePlayback(for: tracks[index].mediaItem) {
-                        guard owner == store.music.sessionIdentity, ticket == snapshot.activeOutput.ticketID else { return false }
-                        playback?.receiveAudioTrack(request, index: index)
-                    }
-                }
+            guard isCurrent() else { return false }
+            guard let number = value.track?.trackNumber, number > 0,
+                  let indices = snapshot.activeOutput.queueIndices, indices.indices.contains(number - 1),
+                  tracks.indices.contains(indices[number - 1]),
+                  let position = value.track?.positionSeconds ?? value.positionSeconds,
+                  position.isFinite, position >= 0 else { throw URLError(.badServerResponse) }
+            let index = indices[number - 1]
+            if index != snapshot.currentIndex {
+                let request = try await store.preparePlayback(for: tracks[index].mediaItem)
+                guard isCurrent() else { return false }
+                snapshot.currentIndex = index
+                snapshot.entryIndex = logicalIndex(for: index)
+                playback?.configureAudioQueue(tracks.map(\.mediaItem), index: index, repeatMode: snapshot.repeatMode)
+                playback?.receiveAudioTrack(request, index: index)
             }
-            snapshot.positionSeconds = max(0, value.track?.positionSeconds ?? value.positionSeconds ?? snapshot.positionSeconds)
+            outputStatus = value
+            snapshot.positionSeconds = position
             let playing = value.playing ?? ((value.transportState ?? value.state ?? "").uppercased() == "PLAYING")
-            playback?.receiveAudioState(.init(index: snapshot.currentIndex ?? 0, position: snapshot.positionSeconds, playing: playing))
+            playback?.receiveAudioState(.init(index: index, position: position, playing: playing))
             persist()
             return true
         } catch {
-            guard owner == store.music.sessionIdentity else { return false }
+            guard isCurrent() else { return false }
+            outputStatus = nil
+            playback?.receiveAudioState(.init(index: snapshot.currentIndex ?? 0,
+                                              position: snapshot.positionSeconds, playing: false))
             message = "The remote output is not responding. Retry before returning playback here."
             return false
         }
@@ -1368,6 +1613,8 @@ final class NativeAudioSession {
     func returnFromMusicCast(index: Int, position: Double, playing: Bool) async -> Bool {
         guard tracks.indices.contains(index), let transport else { return false }
         await transport.select(index, position: max(0, position), playing: false)
+        guard self.transport === transport, transport.state.error == nil,
+              transport.state.index == index, abs(transport.state.position - position) <= 0.25 else { return false }
         if playing { await transport.resume() }
         let resumed: Bool
         if playing { resumed = await transport.confirmPlaying() }
@@ -1473,6 +1720,7 @@ final class NativeAudioSession {
         preparedTracks = nil
         tracks = []; snapshot.queue = []; snapshot.currentIndex = nil; snapshot.positionSeconds = 0
         compatibleAudioIDs.removeAll()
+        snapshot.occurrenceIDs = nil; snapshot.queueGeneration = nil; snapshot.undoSummary = nil
         snapshot.entries = []; snapshot.entryIndex = nil; snapshot.activeOutput = .init()
         lyrics = nil; lyricsError = nil; lyricsLoading = false
         setSleep(minutes: nil)

@@ -7,7 +7,7 @@ from datetime import timedelta
 import pytest
 
 from app.config import settings
-from app.models import MusicCastTicket, User, utcnow
+from app.models import MusicCastTicket, MusicReceiverTicket, User, utcnow
 from app.security import CSRF_HEADER, hash_password
 from support import make_user, seed_app_settings
 from title_support import ALBUM, ALICE, BOB, TRACKS, seed_gallery, seed_tree, uid
@@ -72,6 +72,13 @@ def test_logout_revokes_unrestored_audio_and_artwork_capabilities_but_not_anothe
     factory, api_client = cast_lifecycle_world
     _alice_ticket, alice_urls = _capability(factory, ALICE, "alice-logout")
     _bob_ticket, bob_urls = _capability(factory, BOB, "bob-logout")
+    with factory() as db:
+        for owner in (ALICE, BOB):
+            db.add(MusicReceiverTicket(
+                id=owner, user_id=owner, issuer_device_id=owner, item_ids=[TRACKS[0]],
+                token_hash=hashlib.sha256(owner.encode()).hexdigest(), expires_at=utcnow() + timedelta(hours=1),
+            ))
+        db.commit()
     anonymous = api_client(base_url="http://localhost")
     _assert_status(anonymous, alice_urls, 200)
     _assert_status(anonymous, bob_urls, 200)
@@ -80,6 +87,9 @@ def test_logout_revokes_unrestored_audio_and_artwork_capabilities_but_not_anothe
     _login(alice, "alice")
     assert alice.post("/api/session/logout", headers={"Origin": ORIGIN}).status_code == 204
 
+    with factory() as db:
+        assert db.get(MusicReceiverTicket, ALICE) is None
+        assert db.get(MusicReceiverTicket, BOB) is not None
     _assert_status(anonymous, alice_urls, 401)
     _assert_status(anonymous, bob_urls, 200)
 
@@ -90,10 +100,22 @@ def test_member_switch_revokes_only_the_leaving_members_capabilities(cast_lifecy
     _bob_ticket, bob_urls = _capability(factory, BOB, "bob-switch")
     client = api_client(base_url="http://localhost")
     _login(client, "bob", remember=True)
-    _login(client, "alice", remember=True)
+    csrf = _login(client, "alice", remember=True)
+    queue = {"base_revision": 0, "item_ids": [TRACKS[0]], "current_index": 0, "position_seconds": 7,
+             "repeat": "off", "shuffle": False, "active_output": {"kind": "browser"}}
+    headers = {"Origin": ORIGIN, CSRF_HEADER: csrf}
+    saved = client.put("/api/me/music-session", json=queue, headers=headers)
+    assert saved.status_code == 200, saved.text
+    assert saved.json()["queue"]
 
     switched = client.post("/api/session/switch", json={"user_id": BOB}, headers={"Origin": ORIGIN})
     assert switched.status_code == 200, switched.text
+    # A delayed checkpoint carrying the departed member's CSRF token must fail.
+    late = client.put("/api/me/music-session", json=queue, headers=headers)
+    assert late.status_code == 403, late.text
+    cast = client.post("/api/music/cast", json={"speaker_id": "speaker", "item_ids": [TRACKS[0]]}, headers=headers)
+    assert cast.status_code == 403, cast.text
+    assert client.get("/api/me/music-session").json()["queue"] == []
 
     anonymous = api_client(base_url="http://localhost")
     _assert_status(anonymous, alice_urls, 401)
@@ -129,3 +151,29 @@ def test_active_and_role_changes_cannot_revive_old_capabilities_and_preserve_oth
     assert changed.status_code == 200, changed.text
     _assert_status(anonymous, role_urls, 401)
     _assert_status(anonymous, bob_urls, 200)
+
+
+def test_revoked_grant_cannot_be_acknowledged_after_speaker_io(cast_lifecycle_world, monkeypatch) -> None:  # noqa: ANN001
+    from app.routers.music import public_address
+    from app.services import music_sonos
+    from app.services.music_cast_capabilities import revoke_for_user
+
+    factory, api_client = cast_lifecycle_world
+    client = api_client(base_url="http://localhost")
+    csrf = _login(client, "alice")
+    actions = []
+
+    def acknowledge(_speaker: str) -> dict:
+        with factory.begin() as db:
+            assert revoke_for_user(db, ALICE) == 1
+        return {"playing": True, "track": {"track_number": 1}}
+
+    monkeypatch.setattr(public_address, "local_origin", lambda: ORIGIN)
+    monkeypatch.setattr(music_sonos.service, "play_queue", lambda *_: {"ok": True})
+    monkeypatch.setattr(music_sonos.service, "status", acknowledge)
+    monkeypatch.setattr(music_sonos.service, "control", lambda _, action, value: actions.append(action))
+    result = client.post("/api/music/cast", json={"speaker_id": "speaker", "item_ids": [TRACKS[0]]},
+                         headers={"Origin": ORIGIN, CSRF_HEADER: csrf})
+    assert result.status_code == 409, result.text
+    assert actions == ["stop"]
+    assert client.get("/api/me/music-session").json()["active_output"] == {"kind": "browser"}

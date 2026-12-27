@@ -3,7 +3,8 @@ from __future__ import annotations
 from datetime import date, datetime
 from typing import Any
 
-from sqlalchemy import BigInteger, Boolean, Date, DateTime, Float, Index, Integer, JSON, LargeBinary, String, Text, UniqueConstraint, text
+from sqlalchemy import DDL, event
+from sqlalchemy import BigInteger, Boolean, Date, DateTime, Float, ForeignKey, Index, Integer, JSON, LargeBinary, String, Text, UniqueConstraint, text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db import Base
@@ -1303,6 +1304,27 @@ class ArrOperation(Base):
     error: Mapped[str | None] = mapped_column(String(256), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, onupdate=utcnow)
+
+
+class MusicQueueHistory(Base):
+    __tablename__ = "music_queue_history"
+
+    user_id: Mapped[str] = mapped_column(String(36), ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    revision: Mapped[int] = mapped_column(Integer)
+    generation: Mapped[int] = mapped_column(Integer)
+    occurrence_ids: Mapped[str] = mapped_column(Text)
+    inverse: Mapped[str | None] = mapped_column(Text, deferred=True)
+    change_kind: Mapped[str | None] = mapped_column(String(16))
+
+
+# SQLite connections can run without foreign key enforcement.
+QUEUE_HISTORY_DELETE = (
+    "CREATE TRIGGER music_queue_history_member_delete AFTER DELETE ON users "
+    "BEGIN DELETE FROM music_queue_history WHERE user_id = OLD.id; END"
+)
+event.listen(MusicQueueHistory.__table__, "after_create", DDL(
+    QUEUE_HISTORY_DELETE.replace("CREATE TRIGGER ", "CREATE TRIGGER IF NOT EXISTS ")
+))
 
 
 class MusicListeningSession(Base):

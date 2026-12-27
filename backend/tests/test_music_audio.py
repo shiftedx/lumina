@@ -147,6 +147,7 @@ def test_response_lease_pins_cache_before_open_and_releases_after_serving(
     first_path = playback.path
     response = music_router._music_audio_response(playback, headers={"Cache-Control": "no-store"})
     assert response.headers["content-type"] == "audio/flac"
+    assert response.headers["X-Lumina-Audio-Delivery"] == "converted"
     assert json.loads(response.headers["X-Lumina-Music-Delivery"]) == {"state": "unknown", "origin": "asset"}
     started = threading.Event()
     proceed = threading.Event()
@@ -274,6 +275,7 @@ def test_sonos_delivery_reports_converted_format_on_cache_hit(audio_cache: Path,
         playback = music_audio.playback_file(source, "sonos_s1")
         try:
             response = music_audio.audio_response(playback, headers={})
+            assert response.headers["X-Lumina-Audio-Delivery"] == "converted"
             assert json.loads(response.headers["X-Lumina-Music-Delivery"]) == {
                 "state": "observed", "origin": "asset",
                 "value": {"codec": "FLAC", "sampleRate": 48000, "channels": 2, "bitDepth": 16},
@@ -289,6 +291,8 @@ def test_native_mp4_audio_has_mp4_content_type(tmp_path: Path, suffix: str) -> N
     playback = music_audio.playback_file(source)
     assert playback.path == source
     assert playback.content_type == "audio/mp4"
+    response = music_audio.audio_response(playback, headers={})
+    assert response.headers["X-Lumina-Audio-Delivery"] == "original"
 
 
 def test_chromecast_audio_is_cached_as_stereo_aac_m4a(audio_cache: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

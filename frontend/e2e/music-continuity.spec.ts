@@ -46,3 +46,67 @@ test('a requested album remains paused until the member explicitly plays it afte
   await room.getByRole('button', { name: /Song 1/ }).click();
   await expect.poll(() => musicCalls.includes('GET /api/music/tracks/track-1/audio')).toBe(true);
 });
+
+test('a member change in another tab closes the authenticated queue without logging out the new member', async ({ page, context }) => {
+  await mockApi(page, { sidebar_collapsed: false });
+  await mockGalleryWall(page);
+  await mockMusic(page);
+  await mockRequestQueue(page);
+  const logouts: string[] = [];
+  page.on('request', (request) => {
+    if (request.url().endsWith('/api/session/logout')) logouts.push(request.method());
+  });
+  await page.goto('/audio/title/album-1');
+  await signIn(page);
+  const player = page.getByRole('region', { name: 'Music player', exact: true });
+  await player.getByRole('button', { name: 'Open queue' }).click();
+  const room = page.getByRole('dialog', { name: 'Your queue' });
+  await expect(room).toContainText('Requested album');
+  const other = await context.newPage();
+  await other.route('**/member-transition', (route) => route.fulfill({ contentType: 'text/html', body: '<title>Member</title>' }));
+  await other.goto('/member-transition');
+  await other.evaluate(() => {
+    localStorage.setItem('lumina:music:active-owner', 'member-b');
+    localStorage.setItem('lumina:music:offline-owner', 'member-b');
+  });
+  await expect(room).toHaveCount(0);
+  await expect(player).toHaveCount(0);
+  await expect(page.getByText(/Requested album/)).toHaveCount(0);
+  expect(await page.evaluate(() => localStorage.getItem('lumina:music:active-owner'))).toBe('member-b');
+  expect(logouts).toEqual([]);
+});
+
+test('moving and undoing the second duplicate keeps the paused cursor and uses successive revisions', async ({ page }) => {
+  await mockApi(page, { sidebar_collapsed: false });
+  await mockGalleryWall(page);
+  const calls = await mockMusic(page);
+  const other = { ...track, id: 'track-2', title: 'Song 2', audio_url: '/api/music/tracks/track-2/audio' };
+  let queue = [track, other, track];
+  let revision = 5;
+  const writes: unknown[] = [];
+  await page.route('**/api/me/music-session', async (route) => {
+    if (route.request().method() === 'PUT') {
+      const body = route.request().postDataJSON();
+      writes.push(body);
+      queue = body.item_ids.map((id: string) => id === track.id ? track : other);
+      revision += 1;
+    }
+    await route.fulfill({ json: { revision, queue, current_index: 0, position_seconds: 3, repeat: 'off', shuffle: false,
+      active_output: { kind: 'browser' }, updated_at: null, removed_count: 0, entry_index: 0,
+      entries: queue.map((item) => ({ kind: 'track', item_id: item.id, state: 'playable', tracks: [item] })) } });
+  });
+  await page.goto('/audio/title/album-1');
+  await signIn(page);
+  await page.getByRole('button', { name: 'Expand music player for Song 1' }).click();
+  await page.getByRole('button', { name: 'Open queue' }).click();
+  const room = page.getByRole('dialog', { name: 'Your queue' });
+  await room.getByRole('button', { name: 'Move Song 1 earlier' }).click();
+  await expect(room.getByRole('status').filter({ hasText: 'Moved Song 1 from position 3 to 2.' })).toBeVisible();
+  await room.getByRole('button', { name: 'Undo move' }).click();
+  await expect.poll(() => writes).toEqual([
+    expect.objectContaining({ base_revision: 5, item_ids: [track.id, track.id, other.id], current_index: 0, position_seconds: 3 }),
+    expect.objectContaining({ base_revision: 6, item_ids: [track.id, other.id, track.id], current_index: 0, position_seconds: 3 }),
+  ]);
+  await expect(room.getByRole('button', { name: 'Undo move' })).toHaveCount(0);
+  expect(calls).not.toContain('GET /api/music/tracks/track-1/audio');
+});

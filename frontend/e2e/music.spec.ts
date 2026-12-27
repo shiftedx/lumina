@@ -148,7 +148,7 @@ test('keyboard only: the tracklist is one column and Left reaches Play', async (
   await page.keyboard.press('ArrowDown');
   await expect(page.getByRole('button', { name: 'Play 2. Song 2, 1:30' })).toBeFocused();
   await page.keyboard.press('ArrowLeft');
-  await expect(page.getByRole('button', { name: 'Play', exact: true })).toBeFocused();
+  await expect(page.getByRole('button', { name: 'Play album', exact: true })).toBeFocused();
   await page.keyboard.press('Enter');
   await expect(page).toHaveURL(/\/audio\/title\/album-1$/);
   await expect(page.getByRole('region', { name: 'Music player', exact: true }).getByRole('button', { name: 'Open listening room for Song 1' })).toBeVisible();

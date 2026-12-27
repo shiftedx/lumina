@@ -32,6 +32,15 @@ struct NativeOfflineLibraryView: View {
                     Text(ByteCountFormatter.string(fromByteCount: store.offline.usedBytes, countStyle: .file))
                         .font(.caption.monospacedDigit()).foregroundStyle(LuminaTheme.muted)
                 }
+                let details = store.offline.savedAudioDetails
+                Text("\(details.count) playable tracks").font(.subheadline)
+                if store.isOffline {
+                    ForEach(store.offline.pendingItems) { item in
+                        if case .failed(let message) = store.offline.downloadStates[item.id] {
+                            Text("\(item.name) · \(message)").font(.caption)
+                        }
+                    }
+                }
                 if store.isOffline, store.music.homeCapability == .available {
                     NavigationLink("Music Home") {
                         NativePhoneMusicHome(store: store) { }
@@ -48,10 +57,10 @@ struct NativeOfflineLibraryView: View {
                 }
                 if savedItems.isEmpty {
                     ContentUnavailableView {
-                        Label(store.offline.downloadedItems.isEmpty ? "No downloads yet" : "No matching downloads", glyph: .download, size: 36)
+                        Label(store.offline.downloadedItems.isEmpty ? "No playable downloads" : "No matching downloads", glyph: .download, size: 36)
                     } description: {
                         Text(store.offline.downloadedItems.isEmpty
-                             ? "Download movies, episodes, or music while connected to watch and listen here offline."
+                             ? (store.offline.pendingItems.isEmpty ? "Download history unknown. Save media while connected." : "Reconnect to retry unavailable downloads.")
                              : "Try a different search.")
                     }
                     .accessibilityIdentifier("offlineEmptyState")
@@ -68,6 +77,7 @@ struct NativeOfflineLibraryView: View {
                                     if !item.displaySubtitle.isEmpty {
                                         Text(item.displaySubtitle).font(.subheadline).foregroundStyle(LuminaTheme.muted).lineLimit(2)
                                     }
+                                    if let detail = details[item.id] { Text(detail).font(.caption) }
                                     Label("On this device", glyph: .downloadDone, size: 16)
                                         .font(.caption).foregroundStyle(LuminaTheme.muted)
                                 }

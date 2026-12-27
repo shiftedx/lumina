@@ -13,6 +13,9 @@ export type MusicQueueEntry = (MusicTrackRef & { state?: 'playable'; tracks?: Mu
   | { kind: 'acquisition'; request_id: string; state?: 'playable' | 'pending_approval' | 'requested' | 'downloading' | 'awaiting_import' | 'failed'; name?: string; message?: string; tracks?: MusicTrack[] };
 
 export type MusicSharedSnapshot = {
+  occurrence_ids?: string[] | null;
+  queue_generation?: number | null;
+  undo_summary?: string | null;
   revision: number;
   queue: MusicTrack[];
   current_index: number | null;
@@ -28,6 +31,7 @@ export type MusicSharedSnapshot = {
 };
 
 export type MusicSharedWrite = {
+  occurrence_ids?: (string | null)[];
   base_revision: number;
   item_ids: string[];
   current_index: number | null;
@@ -56,3 +60,8 @@ function validateOutput(snapshot: MusicSharedSnapshot): MusicSharedSnapshot {
 
 export const getMusicSharedSession = () => requestJson<MusicSharedSnapshot>('/api/me/music-session').then(validateOutput);
 export const putMusicSharedSession = (body: MusicSharedWrite) => requestJson<MusicSharedSnapshot>('/api/me/music-session', { method: 'PUT', body: JSON.stringify(body) }).then(validateOutput);
+
+export const undoMusicSharedSession = (base_revision: number, queue_generation: number) =>
+  requestJson<MusicSharedSnapshot>('/api/me/music-session/undo', {
+    method: 'POST', body: JSON.stringify({ base_revision, queue_generation }),
+  }).then(validateOutput);

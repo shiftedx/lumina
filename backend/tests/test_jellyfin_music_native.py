@@ -2,14 +2,16 @@
 from pathlib import Path
 
 import pytest
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 
 from app import db as db_module
 from app.config import settings
 from app.main import app
-from app.models import AppSettings, DeviceToken, LibraryItem, MediaTitle, MemberAccess, MusicTrackOverride, PlaybackProgress, StorageRoot, utcnow
-from app.security import session_digest
+from app.models import AppSettings, DeviceToken, LibraryItem, MediaTitle, MemberAccess, MusicTrackOverride, PlaybackProgress, StorageRoot, User, utcnow
+from app.routers import music_listening_session
+from app.security import get_current_user, session_digest
 from app.services.media_titles import jellyfin_id
 from title_support import ALICE, ALICE_TOKEN, BOB, BOB_TOKEN, ROOT, add_file, jellyfin_household, mediabrowser, uid
 
@@ -99,6 +101,40 @@ def test_member_queue_duplicates_rewind_conflict_and_visibility_pruning(native):
     assert [t["id"] for t in pruned["queue"]] == [ONE, ONE]
     assert (pruned["removed_count"], pruned["current_index"], pruned["position_seconds"]) == (1, 1, 7)
     assert pruned["revision"] == 3
+
+
+def test_browser_move_and_native_rewind_reject_stale_reversal(native):  # noqa: ANN001
+    browser_app = FastAPI()
+    music_listening_session.register(browser_app)
+
+    def alice() -> User:
+        with db_module.SessionLocal() as db:
+            return db.get(User, ALICE)
+
+    browser_app.dependency_overrides[get_current_user] = alice
+    url = music_listening_session.URL
+    original = [ONE, TWO, ONE]
+    moved = [ONE, ONE, TWO]
+    with TestClient(browser_app, base_url="http://localhost") as browser:
+        initial = call(native, "PUT", "/session", json={**session_body(0, original, 48), "current_index": 0})
+        assert initial.status_code == 200
+        edit = browser.put(url, json={**session_body(1, moved, 48), "current_index": 0})
+        assert edit.status_code == 200
+        observed = call(native, "GET", "/session").json()
+        assert [track["id"] for track in observed["queue"]] == moved
+        rewind = call(native, "PUT", "/session", json={**session_body(observed["revision"], moved, 3), "current_index": 0})
+        assert rewind.status_code == 200
+        stale = browser.put(url, json={**session_body(2, original, 48), "current_index": 0})
+        assert stale.status_code == 409
+        current = stale.json()["detail"]["session"]
+        assert (current["revision"], current["current_index"], current["position_seconds"]) == (3, 0, 3)
+        assert [track["id"] for track in current["queue"]] == moved
+        # A deliberate replacement must use the new revision and live cursor.
+        restored = browser.put(url, json={**session_body(3, original, 3), "current_index": 0})
+        assert restored.status_code == 200
+        final = call(native, "GET", "/session").json()
+        assert [track["id"] for track in final["queue"]] == original
+        assert (final["revision"], final["current_index"], final["position_seconds"]) == (4, 0, 3)
 
 
 def test_native_session_round_trips_bounded_generated_provenance(native):  # noqa: ANN001
@@ -412,3 +448,17 @@ def test_native_collection_quality_reuses_visible_weighted_source_facts(native):
             db.get(LibraryItem, item_id).visibility = "private"
             db.get(LibraryItem, item_id).user_id = BOB
     assert call(native, "GET", f"/titles/{ALBUM}/quality").status_code == 404
+
+
+def test_native_undo_rebuilds_native_tracks_and_conflict(native):  # noqa: ANN001
+    first = call(native, "PUT", "/session", json=session_body(0, [ONE, TWO])).json()
+    edited = call(native, "PUT", "/session", json={
+        **session_body(1, [jellyfin_id(TWO), ONE], 7), "occurrence_ids": first["occurrence_ids"][::-1],
+    }).json()
+    undo = {"base_revision": 2, "queue_generation": edited["queue_generation"]}
+    restored = call(native, "POST", "/session/undo", json=undo).json()
+    assert restored["current_index"] == 0 and restored["position_seconds"] == 7
+    assert_native_track(restored["queue"][0])
+    stale = call(native, "POST", "/session/undo", json=undo)
+    assert stale.status_code == 409
+    assert stale.json()["detail"]["session"] == restored

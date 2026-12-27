@@ -10,6 +10,17 @@ import UIKit
 #endif
 
 extension PlaybackScreen {
+    private var audioSleevePlaceholder: some View {
+        let item = playback.request.item
+        let album = item.album?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return LuminaTheme.theater.overlay {
+            Text(String((album.isEmpty ? item.name : album).prefix(2)))
+                .font(.largeTitle.weight(.semibold))
+                .foregroundStyle(.white.opacity(0.85))
+                .accessibilityHidden(true)
+        }
+    }
+
     #if os(tvOS)
     var audioStage: some View {
         GeometryReader { geometry in
@@ -20,9 +31,7 @@ extension PlaybackScreen {
                             CachedArtworkImage(url: store.imageURL(for: playback.request.item, maxWidth: 2000)) { image in
                                 image.resizable().scaledToFill()
                             } placeholder: {
-                                Color.black.overlay {
-                                    LuminaIcon(glyph: .music, variant: .solid, size: 40)
-                                }
+                                audioSleevePlaceholder
                             }
                             .frame(width: geometry.size.width, height: geometry.size.height)
                             .clipped()
@@ -166,11 +175,22 @@ extension PlaybackScreen {
                     }
                     CachedArtworkImage(url: store.imageURL(for: playback.request.item, maxWidth: 1_600)) { image in
                         image.resizable().scaledToFit()
+                            .clipShape(.rect(cornerRadius: 12))
+                            .background {
+                                // Reuse the decoded sleeve for a faint wash behind the identity.
+                                image.resizable().scaledToFill()
+                                    .frame(width: side, height: 120)
+                                    .clipped()
+                                    .blur(radius: 40)
+                                    .opacity(0.12)
+                                    .offset(y: side / 2)
+                                    .allowsHitTesting(false)
+                                    .accessibilityHidden(true)
+                            }
                     } placeholder: {
-                        LuminaTheme.theater.overlay { LuminaIcon(glyph: .music, size: 64) }
+                        audioSleevePlaceholder.clipShape(.rect(cornerRadius: 12))
                     }
                     .frame(width: side, height: side)
-                    .clipShape(.rect(cornerRadius: 12))
                     .accessibilityElement(children: .ignore)
                     .accessibilityLabel("Album artwork for \(playback.request.item.album ?? playback.request.item.name)")
                     .accessibilityValue(playback.request.item.name)
@@ -188,7 +208,7 @@ extension PlaybackScreen {
                             Text(album).font(.subheadline).foregroundStyle(.white.opacity(0.6))
                         }
                     }
-                    .lineLimit(2)
+                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 2)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     audioQualityReadout
                     audioTimeline
@@ -258,6 +278,7 @@ extension PlaybackScreen {
                 LuminaIcon(glyph: .queue).frame(width: 44, height: 44).contentShape(.rect)
             }
             .accessibilityLabel("Queue")
+            .accessibilityValue("\(playback.queueIndex + 1) of \(playback.queue.count)")
             .accessibilityIdentifier("audioQueueButton")
             Spacer(minLength: 0)
             NativeMusicAirPlayButton(session: audioSession)
@@ -279,13 +300,20 @@ extension PlaybackScreen {
                 .contentShape(.rect)
         }
         .accessibilityLabel("Playback quality")
-        .accessibilityValue(activeAudioQualityLabel)
+        .accessibilityValue(localQualityAvailable && audioSession.playbackQuality?.conversionSummary != nil
+            ? activeAudioQualityLabel + " · " + (audioSession.playbackQuality?.playback.summary ?? "") : activeAudioQualityLabel)
         .accessibilityIdentifier("audioQualityButton")
     }
 
+    private var localQualityAvailable: Bool {
+        !audioSession.isSonos && !audioSession.isRemoteOutput && audioSession.pendingSpeakerStop == nil && !audioSession.busy
+    }
+
     private var activeAudioQualityLabel: String {
+        if audioSession.busy || audioSession.pendingSpeakerStop != nil { return "Output changing · Format unknown" }
         if audioSession.isSonos || audioSession.isRemoteOutput { return "Remote output · Quality details" }
         guard let quality = audioSession.playbackQuality else { return "Reading playback format…" }
+        if let conversion = quality.conversionSummary { return conversion }
         if quality.processed != nil, quality.input.codec != quality.playback.codec {
             return "\(quality.input.codec) → \(quality.playback.summary)"
         }
@@ -295,38 +323,7 @@ extension PlaybackScreen {
     private var audioQualitySheet: some View {
         NavigationStack {
             List {
-                Section("Source file") {
-                    if audioSession.tracks.indices.contains(playback.queueIndex) {
-                        let track = audioSession.tracks[playback.queueIndex]
-                        Text([track.codec?.uppercased(), track.bitDepth.map { "\($0)-bit" },
-                              track.sampleRate.map { "\((Double($0) / 1_000).formatted(.number.precision(.fractionLength(0...1)))) kHz" }]
-                            .compactMap { $0 }.joined(separator: " · "))
-                            .accessibilityIdentifier("audioSourceQuality")
-                    } else { Text("Source format unavailable") }
-                }
-                Section("Active playback") {
-                    if audioSession.isSonos || audioSession.isRemoteOutput {
-                        Text("The receiver owns playback. Its actual output format is not reported to this device.")
-                    } else if let quality = audioSession.playbackQuality {
-                        Text(quality.playback.summary).accessibilityIdentifier("audioPlaybackFormat")
-                        if quality.processed != nil {
-                            Text("Local processing · input \(quality.input.summary)")
-                            Text("The audio engine uses the PCM format shown above. Source resolution does not describe the processed output.")
-                                .font(.callout).foregroundStyle(.secondary)
-                        } else {
-                            Text(playback.request.methodLabel == "Compatible audio" ? "Compatible stream" : "Original stream")
-                        }
-                        Text("Bitrate is an average for compressed audio, or the PCM data rate. It is not download speed.")
-                            .font(.callout).foregroundStyle(.secondary)
-                    } else { Text("Format details are available after native playback starts.") }
-                }
-                if !audioSession.isSonos && !audioSession.isRemoteOutput {
-                    Section("Device output") {
-                        Text("\((AVAudioSession.sharedInstance().sampleRate / 1_000).formatted(.number.precision(.fractionLength(0...1)))) kHz · \(AVAudioSession.sharedInstance().outputNumberOfChannels) channels")
-                        Text("The system or receiver may convert audio for the selected route. This readout does not certify a bit-perfect connection or the final DAC format.")
-                            .font(.callout).foregroundStyle(.secondary)
-                    }
-                }
+                NativeSignalPath(audioSession: audioSession, playback: playback)
             }
             .navigationTitle("Audio quality")
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { audioQualityPresented = false } } }
@@ -437,6 +434,7 @@ extension PlaybackScreen {
                         Label("Queue", glyph: .queue).frame(minHeight: 44).contentShape(.rect)
                     }
                     .font(.callout.weight(audioCompanion == .queue ? .bold : .regular))
+                    .accessibilityValue("\(playback.queueIndex + 1) of \(playback.queue.count)")
                     .accessibilityIdentifier("audioQueueButton")
                     .accessibilityAddTraits(audioCompanion == .queue ? .isSelected : [])
                     .foregroundStyle(audioCompanion == .queue ? .white : .white.opacity(0.65))
@@ -485,7 +483,7 @@ extension PlaybackScreen {
             CachedArtworkImage(url: store.imageURL(for: playback.request.item, maxWidth: 1_600)) { image in
                 image.resizable().scaledToFit()
             } placeholder: {
-                LuminaTheme.theater.overlay { LuminaIcon(glyph: .music, size: 64) }
+                audioSleevePlaceholder
             }
             .frame(width: side, height: side)
             .accessibilityLabel("Album artwork for \(playback.request.item.album ?? playback.request.item.name)")
@@ -502,13 +500,16 @@ extension PlaybackScreen {
                         .accessibilityIdentifier("nowPlayingTitle")
                     Text(playback.request.item.artists?.joined(separator: ", ") ?? playback.request.item.albumArtist ?? "")
                         .font(.body).foregroundStyle(.white.opacity(0.8)).lineLimit(1)
+                    if let album = playback.request.item.album {
+                        Text(album).font(.subheadline).foregroundStyle(.white.opacity(0.8)).lineLimit(1)
+                    }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
             .padding(16)
             .padding(.top, 32)
             .background {
-                LinearGradient(colors: [.clear, .black.opacity(0.85)], startPoint: .top, endPoint: .bottom)
+                LinearGradient(stops: [.init(color: .clear, location: 0), .init(color: .black.opacity(0.78), location: 0.22)], startPoint: .top, endPoint: .bottom)
             }
         }
         .frame(width: side, height: side)
@@ -592,9 +593,7 @@ extension PlaybackScreen {
                             CachedArtworkImage(url: store.imageURL(for: playback.request.item, maxWidth: 2000)) { image in
                                 image.resizable().scaledToFill()
                             } placeholder: {
-                                Color.black.overlay {
-                                    LuminaIcon(glyph: .music, variant: .solid, size: 40)
-                                }
+                                audioSleevePlaceholder
                             }
                             .frame(width: artwork.size.width, height: artwork.size.height)
                             .clipped()

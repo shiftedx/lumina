@@ -8,6 +8,7 @@ from urllib.parse import parse_qs, urlparse
 import pytest
 
 from app.models import MusicReceiverTicket, User
+from app.routers import music_receiver
 from app.services import music_audio, public_address
 from app.services.connected_apps import revoke_connected_app
 from app.services.media_titles import jellyfin_id
@@ -122,3 +123,17 @@ def test_native_music_receiver_rejects_more_than_its_explicit_queue_limit(receiv
         "item_ids": [jellyfin_id(TRACKS[0])] * 101, "position_seconds": 0,
     })
     assert response.status_code == 400
+
+
+def test_delayed_renewal_cannot_revive_expired_receiver(receiver_world, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: ANN001
+    client, factory, formats = receiver_world
+    ticket = _mint(client)
+    with factory() as db:
+        expires = db.get(MusicReceiverTicket, ticket["ticket_id"]).expires_at
+    times = iter([expires - timedelta(seconds=1)])
+    monkeypatch.setattr(music_receiver, "utcnow", lambda: next(times, expires))
+    response = client.post(f"/Lumina/Music/Receiver/tickets/{ticket['ticket_id']}/renew", headers=_header(ALICE_TOKEN))
+    assert response.status_code == 404
+    parsed = urlparse(ticket["media_url"])
+    assert client.get(f"{parsed.path}?{parsed.query}").status_code == 401
+    assert formats == []

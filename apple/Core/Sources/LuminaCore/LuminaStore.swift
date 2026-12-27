@@ -13,7 +13,8 @@ public enum NavigationLoadState: Equatable, Sendable {
     public private(set) var playbackOwnerID = UUID()
     public private(set) var session: LuminaSession? {
         didSet {
-            if oldValue?.serverURL != session?.serverURL || oldValue?.accessToken != session?.accessToken || oldValue?.userID != session?.userID {
+            if oldValue?.serverURL != session?.serverURL || oldValue?.accessToken != session?.accessToken || oldValue?.userID != session?.userID
+                || oldValue?.deviceID != session?.deviceID {
                 playbackOwnerID = UUID()
                 stopServerChecks()
                 ArtworkImageCache.shared.removeAll(includingDisk: oldValue != nil)
@@ -412,6 +413,7 @@ public enum NavigationLoadState: Equatable, Sendable {
         do {
             let checked = try await client.me(origin: active.serverURL, token: active.accessToken, deviceID: active.deviceID)
             guard isCurrent(active) else { return }
+            guard checked.id == active.userID else { clearSession(); return }
             guard connectivity.status != .offline else { goOffline(); return }
             session = LuminaSession(serverURL: active.serverURL, accessToken: active.accessToken,
                                     userID: checked.id, username: checked.name, serverName: active.serverName,
@@ -468,21 +470,13 @@ public enum NavigationLoadState: Equatable, Sendable {
         do {
             let checked = try await client.me(origin: saved.serverURL, token: saved.accessToken, deviceID: saved.deviceID)
             guard isCurrent(saved) else { return }
+            guard checked.id == saved.userID else { clearSession(); return }
             guard connectivity.status != .offline else { goOffline(); return }
             session = LuminaSession(serverURL: saved.serverURL, accessToken: saved.accessToken, userID: checked.id, username: checked.name, serverName: saved.serverName, deviceID: saved.deviceID)
             await refresh()
         } catch {
-            if case LuminaError.http(401) = error {
-                offline.clear(session: saved)
-                credentials.deleteSession()
-                session = nil
-            } else if case LuminaError.http(403) = error {
-                offline.clear(session: saved)
-                credentials.deleteSession()
-                session = nil
-            } else {
-                goOffline()
-            }
+            guard !Task.isCancelled, isCurrent(saved) else { return }
+            handleServerCheckFailure(error)
             errorMessage = Self.message(for: error, signingIn: false)
         }
     }
@@ -1489,5 +1483,6 @@ public enum NavigationLoadState: Equatable, Sendable {
 
     func isCurrent(_ candidate: LuminaSession) -> Bool {
         session?.serverURL == candidate.serverURL && session?.accessToken == candidate.accessToken && session?.userID == candidate.userID
+            && session?.deviceID == candidate.deviceID
     }
 }

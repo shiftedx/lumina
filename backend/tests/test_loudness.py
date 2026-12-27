@@ -6,6 +6,7 @@ import subprocess
 import threading
 import time
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 from sqlalchemy import event
@@ -13,10 +14,11 @@ from sqlalchemy.exc import OperationalError
 
 from app import db as db_module
 from app.config import settings
-from app.models import LibraryItemArtifact, MediaArtifact, StorageRoot
+from app.models import LibraryItem, LibraryItemArtifact, MediaArtifact, MusicTrackOverride, StorageRoot, User
 from app.services import library_import
 from app.services import probe_warming as pw
 from app.services.media_probe import PROBE_CACHE_VERSION, loudness_gain_db
+from app.services.music_library import manifests
 from app.services.probe_warming import ProbeWarming, measure_loudness, parse_loudnorm
 from tests.test_v1_artifacts import _client, _download, household  # noqa: F401
 from tests.test_v1_probe import make_media
@@ -36,6 +38,24 @@ MEASURED = {"i": -20.0, "tp": -3.0, "lra": 4.0}
 ])
 def test_gain_is_bounded(loudness, gain) -> None:
     assert loudness_gain_db(loudness) == gain
+
+
+def test_music_manifest_preserves_gain_precedence_and_independent_peaks() -> None:
+    db = Mock()
+    db.scalars.return_value = []
+    db.execute.return_value = [(key, {"loudness": MEASURED}) for key in ("tagged", "manual", "measured")]
+    tags = {"replaygain_track_gain_db": -4, "replaygain_track_peak": 0.8,
+            "replaygain_album_gain_db": -2, "replaygain_album_peak": 1.1}
+    items = [
+        LibraryItem(id="tagged", title="Tagged", metadata_json=tags),
+        LibraryItem(id="manual", title="Manual", metadata_json={**tags, "replaygain_track_peak": None}),
+        LibraryItem(id="measured", title="Measured", metadata_json={"replaygain_album_peak": -1}),
+    ]
+    overrides = {"manual": MusicTrackOverride(item_id="manual", fields={"gain_db": 0})}
+    tagged, manual, measured = manifests(db, User(), items, overrides=overrides)
+    assert (tagged.gain_db, tagged.peak, tagged.album_gain_db, tagged.album_peak, tagged.gain_is_manual) == (-4, 0.8, -2, 1.1, False)
+    assert (manual.gain_db, manual.peak, manual.album_peak, manual.gain_is_manual) == (0, None, 1.1, True)
+    assert (measured.gain_db, measured.peak, measured.album_gain_db, measured.album_peak) == (2, None, None, None)
 
 
 def test_silence_and_garbage_never_store_infinities() -> None:

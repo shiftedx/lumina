@@ -44,3 +44,31 @@ For queues of admitted, qualified music files with crossfade off and unity effec
 This first progressive slice preserves the existing metadata/admission ceiling. A two-second AVFoundation forward-buffer preference is a target, not a hard memory bound. Unknown/large inputs retain the prior streaming route. Queues needing gain processing or an unqualified format retain engine preloading from the first occurrence; local successors can join a source-playback queue without another download. Crossfade retains the file-backed engine route; enabling them during progressive playback reuses the current occurrence/position without publishing another track-start event. Progressive seek and pause reuse the current asset. Pause suspends all owned progressive HTTP tasks, including lookahead, and new requests remain suspended. Resume reactivates those tasks without resolving another source. A paused seek temporarily permits reads on the current asset; overlapping seeks retain that permission until all complete, after which paused transfers suspend again. Stop and teardown cancel suspended tasks as well as running tasks. No output format or server encoding policy changes.
 
 Active progressive read-ahead uses contiguous native loaded time ranges: suspend at eight seconds ahead, resume below four. Lookahead uses position zero until it becomes current, and is released two seconds before the current native item ends for preroll. Waiting playback and seek leases permit reads; a two-second buffer preference remains a preference, not a hard allocation limit. Native periodic clock callbacks provide source position without synchronous current-time queries at queue handoffs. Keep a one-second fallback check for failure/completion and retain the decoded engine's existing fine clock. Remove the native observer on runtime teardown and isolated owner destruction.
+
+## L4 amendment · private candidate, pending adoption
+
+[API contract](../design/music-undo-api.md). Keep schema 44 and the session
+row authoritative. Add optional music_queue_history with one row per member,
+deleted with the member. Create it atomically on fresh installs or under
+writer admission after validating existing 44 databases. An interrupted
+installation can retry. Backups may lack the extension. Leave incompatible
+storage untouched and serve ordinary sessions. Roll back to the prior binary
+to disable inverse writes. A session revision outside the guard discards
+history and reseeds identities on next access.
+
+The structural generation is the revision of the most recent structural
+change. Checkpoints and acknowledged output changes advance the revision
+guard only. Store opaque IDs for up to 5,000 logical occurrences, a fixed
+change code and one inverse containing the preceding IDs, bounded canonical
+refs with allowlisted provenance, and Skip/Wait policy. Keep playback state,
+capabilities, request details and manifests out of history. A second edit
+replaces the inverse. Legacy flat writes remain authoritative. Preserve
+ordinal identity for unchanged order and reseed ambiguous duplicate edits.
+
+Under writer admission require both counters, rebuild both projections
+under current visibility and request ownership, and consume once. Preserve
+the latest cursor by occurrence and resolved child ID, including rewinds.
+Conflict on missing live selection, blocking Wait, remote output or stale
+state. Discard inaccessible history. Never restore remote authority or start
+playback on reload. Keep rollout gated on storage and prior-binary review,
+cross-device validation and existing performance gates.

@@ -2,14 +2,15 @@ import { readFileSync } from 'node:fs';
 import AxeBuilder from '@axe-core/playwright';
 import { expect, test, type Page } from '@playwright/test';
 
-import { mockGalleryWall, wallTitles } from './gallery-mock';
+import { mockGalleryWall, mockLibrarySections, wallTitles } from './gallery-mock';
 import { mockApi, navigateApp, signIn } from './lumina-mock';
 import { musicTracks, mockMusic } from './music-mock';
 import { albumSummary, titleDetail } from '../src/test/galleryFixtures';
 
 /** The media-first shell keeps audio playback independent of the page under it. */
 
-async function mockFirstClassMusic(page: Page) {
+async function mockFirstClassMusic(page: Page, count = 120) {
+  await mockLibrarySections(page, { albums: count, artists: count === 120 ? 108 : count });
   const artists = wallTitles('artist', 6);
   await page.route((url) => /^\/api\/titles\/artist-\d{4}$/.test(url.pathname), async (route) => {
     const id = new URL(route.request().url()).pathname.split('/').at(-1) as string;
@@ -62,7 +63,7 @@ test('Movies, Music, and Books are direct destinations while the music queue kee
 
   await expect(page.getByRole('heading', { level: 1, name: 'Album One' })).toBeVisible();
   if (process.env.MUSIC_VISUAL_DIR) await page.screenshot({ path: `${process.env.MUSIC_VISUAL_DIR}/album-page-desktop.png`, fullPage: true });
-  await page.getByRole('button', { name: 'Play', exact: true }).click();
+  await page.getByRole('button', { name: 'Play album', exact: true }).click();
   const player = page.getByRole('region', { name: 'Music player', exact: true });
   await expect(player).toBeVisible();
   await expect(player.getByRole('button', { name: /Open listening room for Song [123]/ })).toBeVisible();
@@ -89,6 +90,11 @@ test('Movies, Music, and Books are direct destinations while the music queue kee
   await page.getByRole('group', { name: 'Show' }).getByRole('button', { name: 'Albums', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Recently added', exact: true })).toBeVisible();
   if (process.env.MUSIC_VISUAL_DIR) await page.screenshot({ path: `${process.env.MUSIC_VISUAL_DIR}/audio-browse-desktop.png`, fullPage: true });
+
+  await navigateApp(page, 'Books');
+  await navigateApp(page, 'Audio');
+  await expect(page).toHaveURL(/audio\?view=albums$/);
+  await expect(page.getByRole('group', { name: 'Show' }).getByRole('button', { name: 'Albums' })).toHaveAttribute('aria-pressed', 'true');
 
   // Settings hides media tabs while playback continues; its dirty controls clear the actual dock.
   await page.setViewportSize({ width: 390, height: 844 });
@@ -143,7 +149,7 @@ for (const viewport of [{ name: 'desktop', width: 1440, height: 900 }, { name: '
     await mockApi(page, { sidebar_collapsed: false });
     await mockGalleryWall(page, { artists: 12, albums: 12, artwork: true });
     await mockMusic(page);
-    await mockFirstClassMusic(page);
+    await mockFirstClassMusic(page, 12);
     await page.goto('/audio');
     await signIn(page);
     await page.getByRole('group', { name: 'Show' }).getByRole('button', { name: 'Albums', exact: true }).click();
@@ -210,5 +216,42 @@ if (process.env.LUMINA_C3_STORYBOARD === '1') {
     await expect(back).toBeFocused();
     await page.keyboard.press('Enter');
     await expect(output).toBeFocused();
+  });
+}
+
+for (const albums of [0, 1, 5000]) {
+  test(`Search, Saved and Resume remain reachable with ${albums * 10} tracks`, async ({ page }) => {
+    await page.setViewportSize({ width: 1536, height: 960 });
+    await mockApi(page, {});
+    await mockGalleryWall(page, { albums, artists: albums ? 1 : 0 });
+    await mockLibrarySections(page, { albums, artists: albums ? 1 : 0, saved_audio: 0 });
+    const records = wallTitles('album', albums, { child_count: 10 });
+    await page.route(url => url.pathname === '/api/titles' && url.searchParams.get('type') === 'album', route => {
+      const params = new URL(route.request().url()).searchParams;
+      const start = Number(params.get('cursor') ?? 0);
+      const end = start + Number(params.get('limit') ?? 60);
+      return route.fulfill({ json: { items: records.slice(start, end), start_index: start,
+        total: start ? null : albums, next_cursor: end < albums ? String(end) : null, letters: null } });
+    });
+    await page.route('**/api/music/albums/recently-played*', route => route.fulfill({ json: { items: records.slice(0, 1) } }));
+    await page.route('**/api/me/music-home/capability', route => route.fulfill({ json: { enabled: true } }));
+    await page.route('**/api/me/music-home', route => route.fulfill({ json: {
+      layout: { order: ['resume', 'recent', 'playlists', 'downloads', 'mixes'], hidden: [] },
+      resume: null, recent: [], playlists: [], mixes: [],
+    } }));
+    await page.goto('/audio?view=albums');
+    await signIn(page);
+    await expect(page.getByRole('searchbox', { name: 'Search music' })).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'All albums' })).toBeVisible();
+    if (albums) await expect(page.getByRole('region', { name: 'All albums' }).getByText('A Title 0', { exact: true })).toBeVisible();
+    if (albums === 1) await expect(page.getByText('A Title 0', { exact: true })).toHaveCount(1);
+    const saved = page.getByRole('button', { name: 'Saved audio', exact: true });
+    await saved.click();
+    await expect(saved).toHaveAttribute('aria-pressed', 'true');
+    await page.goto('/audio?pane=home');
+    await expect(page.getByRole('region', { name: 'Resume', exact: true })).toContainText('Play music');
+    await navigateApp(page, 'Books');
+    await navigateApp(page, 'Audio');
+    await expect(saved).toHaveAttribute('aria-pressed', 'true');
   });
 }

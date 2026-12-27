@@ -9,6 +9,7 @@ import type { OfflineTrack } from './musicOffline';
 import { OfflineListening } from './OfflineListening';
 
 const mocks = vi.hoisted(() => ({
+  owner: 'member' as string | null,
   enginePlay: vi.fn(),
   nativePlay: vi.fn(),
   nativePause: vi.fn(),
@@ -19,9 +20,9 @@ const mocks = vi.hoisted(() => ({
 vi.mock('./musicOffline', () => ({
   clearOfflineMusic: vi.fn(),
   enableOfflineShell: vi.fn().mockResolvedValue(undefined),
-  lastOfflineOwner: () => 'member',
-  offlineTrack: vi.fn(),
-  offlineTracks: () => Promise.resolve(mocks.tracks),
+  lastOfflineOwner: () => mocks.owner,
+  offlineTrack: async (_owner: string, id: string) => mocks.tracks.find((entry) => entry.track.id === id),
+  offlineInventory: async () => mocks.tracks.map(({ audio, ...entry }) => ({ ...entry, bytes: audio.byteLength })),
   removeOfflineTrack: vi.fn(),
 }));
 
@@ -55,6 +56,7 @@ const saved = (id: string, duration: number): OfflineTrack => ({
 
 beforeEach(() => {
   vi.clearAllMocks();
+  mocks.owner = 'member';
   mocks.tracks = [saved('Long track', 60 * 60), saved('Short track', 180)];
   vi.stubGlobal('Audio', class {
     public currentTime = 0;
@@ -89,4 +91,31 @@ it.each([false, true])('stops and releases native offline playback before starti
   expect(mocks.nativeLoad).toHaveBeenCalled();
   expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:saved');
   expect(mocks.nativePause.mock.invocationCallOrder[0]).toBeLessThan(mocks.enginePlay.mock.invocationCallOrder[0]);
+});
+
+it('releases saved audio and metadata when another tab signs out', async () => {
+  render(<OfflineListening />);
+  await userEvent.click(await screen.findByRole('button', { name: 'Play Long track' }));
+  mocks.owner = null;
+  window.dispatchEvent(new StorageEvent('storage', { key: 'lumina:music:offline-owner' }));
+  await waitFor(() => expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:saved'));
+  expect(mocks.nativePause).toHaveBeenCalled();
+  expect(await screen.findByText(/Download history unknown/)).toBeTruthy();
+  expect(screen.queryAllByText('Long track')).toHaveLength(0);
+});
+
+it('excludes unavailable tracks from a partial album and reports saved quality', async () => {
+  mocks.tracks[0].audio = new ArrayBuffer(0);
+  mocks.tracks[1].compatible = true;
+  render(<OfflineListening />);
+  expect(await screen.findByText(/1 playable · 8 audio bytes · 1 unavailable/)).toBeTruthy();
+  expect(screen.getByRole('button', { name: 'Play Short track' }).textContent).toContain('partial album');
+  expect(screen.queryByRole('button', { name: 'Play Long track' })).toBeNull();
+  expect(screen.getByText(/Compatible · FLAC · 24-bit · 48000 Hz/)).toBeTruthy();
+});
+
+it('does not infer download history from an empty store', async () => {
+  mocks.tracks = [];
+  render(<OfflineListening />);
+  expect(await screen.findByText(/Download history unknown/)).toBeTruthy();
 });

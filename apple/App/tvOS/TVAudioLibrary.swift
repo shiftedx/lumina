@@ -94,6 +94,15 @@ struct TVAudioView: View {
     @State private var presentedMusicItem: MediaItem?
     @FocusState private var focusedItemID: String?
     @FocusState private var focusedSearch: Bool
+    @State private var restoredOwner: String?
+
+    private func choose(_ kind: MusicBrowseKind) {
+        browse.kind = kind
+        if let owner = store.music.sessionIdentity {
+            LuminaPreferences.defaults.set(kind.rawValue, forKey: "music.browse." + owner)
+        }
+    }
+
     @FocusState private var focusedCategory: MusicBrowseKind?
 
     var body: some View {
@@ -101,7 +110,7 @@ struct TVAudioView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 20) {
                     TVMusicHome(store: store, onOpen: onOpen) {
-                        browse.kind = .albums
+                        choose(.albums)
                         browse.query = ""
                         proxy.scrollTo("tvAudioBrowse", anchor: .top)
                         focusedCategory = .albums
@@ -112,7 +121,7 @@ struct TVAudioView: View {
                     HStack(spacing: 32) {
                         HStack(spacing: 28) {
                             ForEach(MusicBrowseKind.allCases, id: \.self) { category in
-                                Button(category.label) { browse.kind = category }
+                                Button(category.label) { choose(category) }
                                     .buttonStyle(LuminaUnderlineTabStyle(selected: browse.kind == category))
                                     .accessibilityAddTraits(browse.kind == category ? .isSelected : [])
                                     .accessibilityIdentifier("audioCategory-\(category.rawValue)")
@@ -177,6 +186,15 @@ struct TVAudioView: View {
             TVMusicDetailCover(item: item, store: store)
         }
         .task(id: "\(store.music.sessionIdentity ?? "")-\(store.isOffline)") {
+            let owner = store.music.sessionIdentity
+            if restoredOwner != owner {
+                if browse.query.isEmpty, browse.focusedItemID == nil, let owner,
+                   let raw = LuminaPreferences.defaults.string(forKey: "music.browse." + owner),
+                   let kind = MusicBrowseKind(rawValue: raw) {
+                    browse.kind = kind
+                }
+                restoredOwner = owner
+            }
             if store.isOffline {
                 await store.music.refreshOfflineHome(isDownloaded: { store.offline.localURL(for: $0) != nil })
             } else {
@@ -201,7 +219,8 @@ struct TVAudioView: View {
                 restoresFocus = false
             }
         }
-        .task(id: "\(browse.kind.rawValue)-\(browse.query)") {
+        .task(id: "\(restoredOwner ?? "")-\(browse.kind.rawValue)-\(browse.query)") {
+            guard restoredOwner == store.music.sessionIdentity else { return }
             let query = browse.query
             if let submittedSearch, query != submittedSearch, !query.isEmpty {
                 do { try await Task.sleep(for: .milliseconds(300)) } catch { return }
@@ -361,6 +380,11 @@ private struct TVMusicHome: View {
                         .accessibilityIdentifier("tvMusicHomeResume")
                     }
                 }.focusSection()
+            } else {
+                VStack(alignment: .leading, spacing: 12) {
+                    Text("Resume").font(TVTypography.sectionTitle)
+                    Text("Play music to start a queue here.")
+                }
             }
         case .recent:
             if !home.recent.isEmpty {
@@ -403,10 +427,11 @@ private struct TVMusicHome: View {
                 NavigationLink {
                     NativeMusicLibraryView(store: store, section: .downloads)
                 } label: {
-                    Text(store.offline.downloadedItems.contains(where: \.isAudio) ? "Downloaded music" : "No downloaded music yet")
+                    Text(store.offline.downloadedItems.contains(where: \.isAudio) ? "Downloaded music" : "Check downloaded music")
                 }
                 .focused($focusedAction, equals: "downloads")
                 .accessibilityIdentifier("tvMusicHomeDownloads")
+                .onAppear { store.offline.refresh() }
             }.focusSection()
         case .mixes:
             if !home.mixes.isEmpty {

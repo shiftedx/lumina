@@ -70,6 +70,15 @@ public struct MusicPlaybackQuality: Equatable, Sendable {
     public let processed: MusicAudioFormat?
 
     public var playback: MusicAudioFormat { processed ?? input }
+
+    public var conversionSummary: String? {
+        guard let processed, input.sampleRate.isFinite, processed.sampleRate.isFinite,
+              input.sampleRate > 0, processed.sampleRate > 0, input.sampleRate != processed.sampleRate else { return nil }
+        func rate(_ hz: Double) -> String {
+            (hz / 1_000).formatted(.number.precision(.fractionLength(0...3))) + " kHz"
+        }
+        return "\(rate(input.sampleRate)) input → \(rate(processed.sampleRate)) engine"
+    }
 }
 
 /// A snapshot of one occurrence. Each format describes only its own stage.

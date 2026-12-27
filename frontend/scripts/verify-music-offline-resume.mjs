@@ -37,6 +37,45 @@ try {
     .getByRole('button', { name: 'Pause music', exact: true }).waitFor();
   await roomButton.click();
   const room = page.getByRole('dialog', { name: 'Listening room', exact: true });
+  // Inject one failure at a time into the real tracks transaction, then retry normally.
+  const saveTrack = room.getByRole('button', { name: 'Save track', exact: true });
+  const owner = await page.evaluate(() => localStorage.getItem('lumina:music:offline-owner'));
+  assert(owner);
+  for (const fault of ['quota', 'switch']) {
+    await page.evaluate((fault) => {
+      const original = IDBObjectStore.prototype.put;
+      IDBObjectStore.prototype.put = function (...args) {
+        if (this.name !== 'tracks' || this.transaction.db.name !== 'lumina-music-offline') {
+          return original.apply(this, args);
+        }
+        IDBObjectStore.prototype.put = original;
+        if (fault === 'quota') throw new DOMException('Full', 'QuotaExceededError');
+        const request = original.apply(this, args);
+        localStorage.setItem('lumina:music:offline-owner', 'synthetic-other-member');
+        return request;
+      };
+    }, fault);
+    await saveTrack.click();
+    await expect(room.getByText(fault === 'quota' ? /Free browser storage/ : /Offline download cancelled/)).toBeVisible();
+    await expect(saveTrack).toBeEnabled();
+    const state = await page.evaluate(async () => {
+      const marker = localStorage.getItem('lumina:music:offline-owner');
+      const count = await new Promise((resolve, reject) => {
+        const open = indexedDB.open('lumina-music-offline');
+        open.onerror = () => reject(open.error);
+        open.onsuccess = () => {
+          const db = open.result;
+          const request = db.transaction('tracks').objectStore('tracks').count();
+          request.onsuccess = () => resolve(request.result);
+          request.onerror = () => reject(request.error);
+          db.close();
+        };
+      });
+      return { count, marker };
+    });
+    assert.deepEqual(state, { count: 0, marker: fault === 'quota' ? owner : 'synthetic-other-member' });
+    await page.evaluate((owner) => localStorage.setItem('lumina:music:offline-owner', owner), owner);
+  }
   await room.getByRole('button', { name: 'Save album', exact: true }).click();
   await expect(room.getByText('2 tracks are ready offline.', { exact: true })).toBeVisible();
   await expect(room.getByRole('button', { name: 'Track available offline', exact: true })).toBeVisible();

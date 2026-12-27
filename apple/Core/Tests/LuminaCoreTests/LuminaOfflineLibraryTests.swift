@@ -69,8 +69,15 @@ final class LuminaOfflineLibraryTests: XCTestCase {
         XCTAssertNil(restored.localURL(for: track.id))
         XCTAssertTrue(restored.downloadedItems.isEmpty)
         XCTAssertEqual(restored.usedBytes, 0)
+        let reopened = self.library()
+        reopened.configure(session: owner)
+        XCTAssertEqual(reopened.pendingItems.map(\.id), [track.id])
+        XCTAssertTrue(reopened.savedAudioDetails.isEmpty)
+        XCTAssertTrue(reopened.downloadedItems.isEmpty)
         await restored.download(item: track, request: request("one"))
         XCTAssertNotNil(restored.localURL(for: track.id), "A purged track can be explicitly retried")
+        XCTAssertEqual(restored.downloadedItems.map(\.id), [track.id])
+        XCTAssertTrue(restored.pendingItems.isEmpty)
         restored.configure(session: session(user: "another-member"))
         restored.clear(session: owner)
         restored.configure(session: owner)
@@ -105,6 +112,40 @@ final class LuminaOfflineLibraryTests: XCTestCase {
         }
         XCTAssertTrue(message.contains("supported media file"))
         XCTAssertEqual(restored.localURL(for: movie.id), local, "A rejected stream cannot disturb another durable download")
+    }
+
+    func testEvictedSiblingLeavesCompatibleTrackPlayableAfterRestart() async throws {
+        let first = self.library()
+        first.configure(session: session())
+        // Mono 48 kHz PCM with 32 frames.
+        let wave = Data([
+            82,73,70,70, 100,0,0,0, 87,65,86,69, 102,109,116,32, 16,0,0,0,
+            1,0, 1,0, 128,187,0,0, 0,119,1,0, 2,0, 16,0, 100,97,116,97, 64,0,0,0
+        ]) + Data(count: 64)
+        OfflineURLProtocol.stub.handler = { $0.respond(data: wave, mime: "audio/wav") }
+        var compatible = request("one")
+        compatible.url = compatible.url?.appending(queryItems: [URLQueryItem(name: "format", value: "wav")])
+        await first.download(item: try item("one"), request: compatible)
+        await first.download(item: try item("two"), request: request("two"))
+        try FileManager.default.removeItem(at: XCTUnwrap(first.localURL(for: "two")))
+        let restored = self.library()
+        restored.configure(session: session())
+        XCTAssertEqual(restored.downloadedItems.map(\.id), ["one"])
+        XCTAssertEqual(restored.pendingItems.map(\.id), ["two"])
+        XCTAssertNotNil(restored.localURL(for: "one"))
+        let detail = try XCTUnwrap(restored.savedAudioDetails["one"])
+        XCTAssertTrue(detail.contains("Compatible · PCM · 16-bit"))
+        XCTAssertTrue(detail.contains("48 kHz"))
+        XCTAssertTrue(detail.hasSuffix("1 ch · 108 bytes · Partial album"))
+        await restored.download(item: try item("two"), request: request("two"))
+        XCTAssertFalse(try XCTUnwrap(restored.savedAudioDetails["one"]).contains("Partial album"))
+        restored.remove(id: "two")
+        let reopened = self.library()
+        reopened.configure(session: session())
+        XCTAssertTrue(reopened.pendingItems.isEmpty)
+        XCTAssertEqual(reopened.savedAudioDetails["one"], detail)
+        await reopened.download(item: try item("two"), request: request("two"))
+        XCTAssertFalse(try XCTUnwrap(reopened.savedAudioDetails["one"]).contains("Partial album"))
     }
 
     func testChangedOfflineFilesAreRejectedBeforePlayback() async throws {
@@ -208,6 +249,9 @@ final class LuminaOfflineLibraryTests: XCTestCase {
         let before = OfflineURLProtocol.stub.requestCount
         let oldOwnerDownload = Task { await library.download(item: third, request: request("three")) }
         try await waitUntil { OfflineURLProtocol.stub.requestCount == before + 1 }
+        library.configure(session: session(token: "rotated"))
+        XCTAssertNil(library.downloadStates[third.id])
+        XCTAssertNotNil(library.localURL(for: second.id), "Rotating credentials retains completed files")
         library.configure(session: session(user: "another-member", token: "another-token"))
         var newOwnerRequest = request("three")
         newOwnerRequest.url = URL(string: "https://offline.example/Audio/three/stream?ApiKey=another-token")
@@ -273,7 +317,7 @@ final class LuminaOfflineLibraryTests: XCTestCase {
 
     private func item(_ id: String) throws -> MediaItem {
         try JSONDecoder().decode(MediaItem.self, from: JSONSerialization.data(withJSONObject: [
-            "Id": id, "Name": "Synthetic track \(id)", "Type": "Audio", "Container": "m4a",
+            "Id": id, "Name": "Synthetic track \(id)", "Type": "Audio", "Container": "m4a", "AlbumId": "album",
         ]))
     }
 
@@ -326,8 +370,11 @@ private final class OfflineURLProtocol: URLProtocol {
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
     }
     func respond(bytes: Int, expected: Int64? = nil, mime: String = "audio/mp4") {
-        begin(expected: expected ?? Int64(bytes), mime: mime)
-        client?.urlProtocol(self, didLoad: Data(repeating: 7, count: bytes))
+        respond(data: Data(repeating: 7, count: bytes), expected: expected, mime: mime)
+    }
+    func respond(data: Data, expected: Int64? = nil, mime: String) {
+        begin(expected: expected ?? Int64(data.count), mime: mime)
+        client?.urlProtocol(self, didLoad: data)
         client?.urlProtocolDidFinishLoading(self)
     }
 }

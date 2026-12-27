@@ -2,6 +2,8 @@ import type { MusicQueueEntry } from './musicSharedSession';
 import type { MusicTrack } from './musicTypes';
 
 type StoredQueue = {
+  owner?: string;
+  origin?: string;
   queue: MusicTrack[];
   index: number;
   position: number;
@@ -35,6 +37,7 @@ export function readMusicCheckpoint(owner: string): StoredQueue | null {
   try {
     const saved = JSON.parse(localStorage.getItem(key(owner)) || 'null') as StoredQueue | null;
     if (!saved) return null;
+    if (!owner || saved.owner !== owner || saved.origin !== location.origin) return null;
     const { queue, revision, index, position, entryIndex } = saved;
     if (!Array.isArray(queue) || !queue.length || queue.length > 5000 || !queue.every(validTrack)) return null;
     if (revision !== null && (!Number.isInteger(revision) || revision < 0)) return null;
@@ -50,7 +53,7 @@ export function readMusicCheckpoint(owner: string): StoredQueue | null {
 }
 
 export function storeMusicCheckpoint(owner: string, value: StoredQueue): void {
-  try { localStorage.setItem(key(owner), JSON.stringify(value)); } catch { /* storage may be full or unavailable */ }
+  try { localStorage.setItem(key(owner), JSON.stringify({ ...value, owner, origin: location.origin })); } catch { /* storage may be full or unavailable */ }
 }
 
 export function saveOfflineResumePosition(owner: string, snapshot: NonNullable<ReturnType<typeof readMusicCheckpoint>>, position: number): void {

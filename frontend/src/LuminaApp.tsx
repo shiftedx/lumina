@@ -48,7 +48,8 @@ import { forgetWallStores } from './features/gallery/wallPages';
 import { LibraryBrowser } from './features/library/LibraryBrowser';
 import { albumQueue } from './features/gallery/albumQueue';
 import { checkpointMusic, playMusic, pauseMusic, setMusicOwner } from './features/music/musicSession';
-import { forgetMusicCast, stopMusicCast } from './features/music/musicCastSession';
+import { stopMusicCast } from './features/music/musicCastSession';
+import { MUSIC_OWNER_LOST } from './features/music/musicOfflineStore';
 import { clearOfflineMusic } from './features/music/musicOffline';
 import { confirmLeaveSettings } from './features/settings/unsavedChanges';
 import { titleDestination } from './features/titles/titleModel';
@@ -147,6 +148,26 @@ export function preloadLikelySurfaces(pathname = window.location.pathname): void
 }
 const surfaceLoading = <div className="g-route-loading"><div aria-hidden="true" className="g-route-loading-masthead" /><Skeleton count={3} label="Loading…" shape="row" /></div>;
 const CommandPalette = preloadableSurface(() => import('./features/palette/CommandPalette').then((module) => module.default));
+
+const MUSIC_DESTINATION = /^(view=(albums|artists|saved)|pane=(home|playlists))$/;
+
+// Store only an explicit browse destination, never searches, filters or catalog IDs.
+export function rememberMusicDestination(owner: string, wall: string) {
+  const key = `lumina.music.destination.${owner}`;
+  const destination = wall.split('&', 1)[0];
+  try {
+    if (MUSIC_DESTINATION.test(destination)) localStorage.setItem(key, destination);
+    else localStorage.removeItem(key);
+  } catch { /* Browsing still works with storage denied. */ }
+}
+
+export function musicDestination(owner: string) {
+  try {
+    const wall = localStorage.getItem(`lumina.music.destination.${owner}`);
+    if (wall && MUSIC_DESTINATION.test(wall)) return wall;
+  } catch { /* Storage is optional. */ }
+  return undefined;
+}
 
 /** The active Library lens with its wall query, a title, or a Collections page. */
 type LibraryLocation = { view?: LibraryLens; wall?: string; titleId?: string; season?: number; edit?: boolean; tab?: EditorTab; collections?: 'list' | 'detail'; collectionId?: string; create?: 'collection' | 'smart' };
@@ -344,6 +365,18 @@ export default function LuminaApp() {
   // One owner spans route resolution through source startup.  A replacement invalidates the
   // whole intent before its predecessor has finished stopping, not merely the resume dialog.
   const watchStartIntentRef = useRef<WatchStartState>({ request: 0, token: 0, phase: 'idle' });
+  const closeObsoleteWorkspace = useStableCallback(() => {
+    setMusicOwner(null);
+    flushSync(() => resetMemberState());
+    resetDeviceRing();
+    void workspace.loadPublic();
+  });
+  useLayoutEffect(() => {
+    setMusicOwner(state.currentUser?.id ?? null);
+    window.addEventListener(MUSIC_OWNER_LOST, closeObsoleteWorkspace);
+    return () => window.removeEventListener(MUSIC_OWNER_LOST, closeObsoleteWorkspace);
+  }, [state.currentUser?.id, closeObsoleteWorkspace]);
+
   const currentMusicOwnerRef = useRef(state.currentUser?.id ?? null);
   currentMusicOwnerRef.current = state.currentUser?.id ?? null;
   const playbackMutationRef = useRef<Promise<void>>(Promise.resolve());
@@ -488,7 +521,19 @@ export default function LuminaApp() {
   const libraryItemChangedStable = useStableCallback((item: LibraryItem) => workspace.dispatch({ type: 'library/upsert', item }));
   const loadMoreJobsStable = useStableCallback(() => { void workspace.loadMoreJobs(); });
   // Page props keep one identity so the memoized pages skip header keystrokes, toasts and poll ticks.
-  const navigateStable = useStableCallback((next: Surface) => navigate(next));
+  const navigateStable = useStableCallback((next: Surface) => {
+    if (!navigate(next)) return false;
+    // Only a shell shortcut restores a destination. URL and history routes own their wall.
+    if (next === 'audio' && state.currentUser) {
+      const wall = musicDestination(state.currentUser.id);
+      if (wall) setLibraryLocation({ view: 'music', wall });
+    }
+    return true;
+  });
+  function changeMusicWall(wall: string) {
+    setLibraryLocation({ view: 'music', wall });
+    if (state.currentUser) rememberMusicDestination(state.currentUser.id, wall);
+  }
   const paletteNavigate = useStableCallback((path: string) => { const url = new URL(path, window.location.origin); openRoute(parseRoute(url.pathname, url.search)); });
   const paletteSignOut = useStableCallback(() => { void handleLogout(); });
   const paletteTitleId = surface === 'library' || surface === 'video' || surface === 'audio' ? libraryLocation.titleId : undefined;
@@ -860,13 +905,11 @@ export default function LuminaApp() {
     if (!confirmed && !leaveSettingsOk()) return;
     pauseMusic();
     await Promise.allSettled([checkpointMusic(), stopMusicCast(state.currentUser?.id)]);
-    if (state.currentUser) {
-      forgetMusicCast(state.currentUser.id);
-      await clearOfflineMusic(state.currentUser.id).catch(() => undefined);
-      localStorage.removeItem(`lumina:music:queue:${state.currentUser.id}`);
-      localStorage.removeItem('lumina:music:offline-owner');
-    }
     setMusicOwner(null);
+    if (state.currentUser) {
+      try { localStorage.removeItem(`lumina:music:queue:${state.currentUser.id}`); } catch { /* storage denied */ }
+      await clearOfflineMusic(state.currentUser.id).catch(() => undefined);
+    }
     if (state.currentUser) forgetStoredSections(state.currentUser.id); // a sign-out clears the member's stored tabs
     const warmupStopped = forgetPlaybackWarmup(); // an early session's stop needs the session this ends
     resetMemberState();
@@ -892,10 +935,14 @@ export default function LuminaApp() {
       await new Promise((resolve) => { globalThis.setTimeout(resolve, 0); }); // a stream release is deferred one task
       await Promise.all([earlierWrites.catch(() => undefined), playbackMutationRef.current.catch(() => undefined), keepaliveWritesSettled(), forgetPlaybackWarmup(), flushRecoEvents()]);
     } catch (error) {
+      setMusicOwner(currentMusicOwnerRef.current);
       workspace.holdEvents(false); // a failed prepare must not leave the leaving member without realtime updates
       throw error;
     }
-    return () => workspace.holdEvents(false);
+    return () => {
+      setMusicOwner(currentMusicOwnerRef.current);
+      workspace.holdEvents(false);
+    };
   }
 
   /** A remembered member was chosen (picker) or someone signed in over the current member. */
@@ -1786,7 +1833,7 @@ export default function LuminaApp() {
           ? <TitleEditorPage id={libraryLocation.titleId} key={libraryLocation.titleId} onBack={() => openRoute({ surface: surface === 'audio' ? 'audio' : 'video', titleId: libraryLocation.titleId! })} onTab={(tab) => { replaceHistoryRef.current = true; openRoute({ surface: surface === 'audio' ? 'audio' : 'video', titleId: libraryLocation.titleId!, edit: true, tab }); }} tab={libraryLocation.tab ?? null} user={state.currentUser} />
           : libraryLocation.titleId
           ? <TitleDetailPage onPlayArtist={(id, shuffle) => { resetWatch(); startForegroundMusic(state.currentUser!.id, playMusic(state.currentUser!.id, { title_id: id }, undefined, 0, shuffle)); }} onWatchVideo={(url, itemId) => { pauseMusic(); if (itemId) openLibraryIdStable(itemId); else void openRemote({ title: 'Music performance', webpage_url: url }); }} onResolvedTitle={correctTitleSurfaceStable} backLabel={titleBackLabel()} id={libraryLocation.titleId} key={libraryLocation.titleId} onBack={titleBackStable} onEdit={(titleId) => openRoute({ surface: surface === 'audio' ? 'audio' : 'video', titleId, edit: true })} onOpenTitle={openTitleStable} onPlay={openLibraryIdStable} onSearch={searchCastStable} onSeason={(season) => setLibraryLocation((current) => ({ ...current, season }))} season={libraryLocation.season ?? null} user={state.currentUser} />
-          : surface === 'audio' ? <AudioSurface key={state.currentUser.id} musicBrowseView={state.preferences.musicBrowseView} onMusicBrowseViewChange={(musicBrowseView) => workspace.dispatch({ type: 'preferences/patch', patch: { musicBrowseView } })} user={state.currentUser} wall={libraryLocation.wall} onWallChange={(wall) => setLibraryLocation({ view: 'music', ...(wall ? { wall } : {}) })} onOpenTitle={openTitleStable} onPlay={openLibraryStable} onResumeIntent={() => resetWatch()} onItemChanged={libraryItemChangedStable} /> : videoLibraryView ? <LibraryBrowser navigation={navigation} collectionsPage={collectionsPage} currentUser={state.currentUser} onItemChanged={libraryItemChangedStable} onOpenTitle={openTitleStable} onPlay={openLibraryStable} onPlayAt={(libraryId, startSeconds) => openRoute({ surface: 'watch', libraryId, startSeconds })} onViewChange={openPlaceStable} onWallChange={(wall) => setLibraryLocation((current) => (wall ? { view: current.view, wall } : { view: current.view }))} view={videoLibraryView} wall={libraryLocation.wall} /> : surfaceLoading)
+          : surface === 'audio' ? <AudioSurface key={state.currentUser.id} musicBrowseView={state.preferences.musicBrowseView} onMusicBrowseViewChange={(musicBrowseView) => workspace.dispatch({ type: 'preferences/patch', patch: { musicBrowseView } })} user={state.currentUser} wall={libraryLocation.wall} onWallChange={changeMusicWall} onOpenTitle={openTitleStable} onPlay={openLibraryStable} onResumeIntent={() => resetWatch()} onItemChanged={libraryItemChangedStable} /> : videoLibraryView ? <LibraryBrowser navigation={navigation} collectionsPage={collectionsPage} currentUser={state.currentUser} onItemChanged={libraryItemChangedStable} onOpenTitle={openTitleStable} onPlay={openLibraryStable} onPlayAt={(libraryId, startSeconds) => openRoute({ surface: 'watch', libraryId, startSeconds })} onViewChange={openPlaceStable} onWallChange={(wall) => setLibraryLocation((current) => (wall ? { view: current.view, wall } : { view: current.view }))} view={videoLibraryView} wall={libraryLocation.wall} /> : surfaceLoading)
             : surface === 'photos' ? <PhotosSurface key={state.currentUser.id} user={state.currentUser} route={photosRoute} onRoute={setPhotosRoute} /> : surface === 'books' ? <BooksSurface onRoute={booksRouteStable} route={booksRoute} user={state.currentUser} /> : surface === 'downloads' ? <DownloadsSurface hasMoreJobs={state.jobsNextCursor !== null} jobs={state.jobs} loadingMoreJobs={state.jobsLoadingMore} loadMoreJobsError={state.jobsLoadMoreError} loadState={state.jobsState} onCancel={handleCancelStable} onClear={handleClear} onLoadMoreJobs={loadMoreJobsStable} onOpenItem={openLibraryIdStable} onRetry={handleRetryStable} onRetryLoad={retryJobs} onSignIn={returnToSignIn} playlistActivity={playlistActivity} recordingActivity={<LiveRecordingActivity key={`recordings:${state.currentUser.id}`} onOpenItem={openLibraryIdStable} session={workspace} />} problem={state.jobsProblem} retryingLoad={state.jobsRetrying} />
               : surface === 'requests' ? <RequestsSurface key={state.currentUser.id} onOpenRoute={openRouteStable} onQueueChanged={requestsQueueChangedStable} onRoute={requestsRouteStable} route={requestsRoute} session={workspace} user={state.currentUser} />
               : surface === 'settings' ? <SettingsSurface acquisitionDefaults={acquisitionDefaultsSettings} advanced={state.preferences.settingsAdvanced} onAdvancedChange={(settingsAdvanced) => workspace.dispatch({ type: 'preferences/patch', patch: { settingsAdvanced } })} captions={state.preferences.captions} onCaptionsChange={(captions) => workspace.dispatch({ type: 'preferences/patch', patch: { captions } })} autoplayUpNext={state.preferences.autoplayUpNext} onAutoplayUpNextChange={(autoplayUpNext) => workspace.dispatch({ type: 'preferences/patch', patch: { autoplayUpNext } })} playbackMaxHeight={state.preferences.playbackMaxHeight} onPlaybackMaxHeightChange={(playbackMaxHeight) => workspace.dispatch({ type: 'preferences/patch', patch: { playbackMaxHeight } })} onClearSearchHistory={clearSearchHistoryStable} onUpdateDisplayName={updateDisplayNameStable} searchHistory={searchHistory} onThemeChange={(theme) => workspace.dispatch({ type: 'preferences/patch', patch: { theme } })} theme={state.preferences.theme} formatPreset={acquisition.state.format} interests={memberInterests} onFormatChange={acquisition.chooseFormat} onLogout={() => handleLogout()} playbackPrefs={playbackPrefs} onPlaybackPrefsChange={patchPlaybackPrefsStable} onRemotePlaybackCacheChange={handleRemotePlaybackCacheChange} onRestoreSuppression={restoreSuppressionStable} onSaveInterests={saveMemberInterests} remotePlaybackCache={state.userSettings?.remote_playback_cache || undefined} key={state.currentUser.id} onMessage={(next) => { reportMessage(next); refreshNavigation(); }} onLocation={(location) => { setSettingsSection(location.section); setSettingsPage(location.page); setSettingsSpace(location.space); }} space={settingsSpace} page={settingsPage} onSection={setSettingsSection} section={settingsSection} member={settingsMember} onMember={setSettingsMember} suppressions={suppressions} user={state.currentUser} />
@@ -1842,7 +1889,7 @@ export default function LuminaApp() {
     >
       <RecoFeedbackProvider onError={setError} onExpired={recoExpired} resetKey={`${state.currentUser.id}:${recoEpoch}`} restore={recoRestore} suppress={recoSuppress}>
         <ArtActionsProvider value={artActions}>
-          <Suspense fallback={null}><MusicPlayer navigationVisible={surface !== 'settings'} owner={state.currentUser.id} hidden={Boolean(watchSelection)} onWatchVideo={(url, itemId) => { pauseMusic(); if (itemId) openLibraryIdStable(itemId); else void openRemote({ title: 'Music performance', webpage_url: url }); }} onOpenAlbum={(id) => openRoute({ surface: 'audio', titleId: id })} onOpenPlaylists={() => openRoute({ surface: 'audio', view: 'music', wall: 'pane=playlists' })} /></Suspense>
+          <Suspense fallback={null}><MusicPlayer key={state.currentUser.id} navigationVisible={surface !== 'settings'} owner={state.currentUser.id} hidden={Boolean(watchSelection)} onWatchVideo={(url, itemId) => { pauseMusic(); if (itemId) openLibraryIdStable(itemId); else void openRemote({ title: 'Music performance', webpage_url: url }); }} onOpenAlbum={(id) => openRoute({ surface: 'audio', titleId: id })} onOpenPlaylists={() => openRoute({ surface: 'audio', view: 'music', wall: 'pane=playlists' })} /></Suspense>
           <SurfaceBoundary key={surface}><Suspense fallback={surfaceLoading}>{content}</Suspense></SurfaceBoundary>
           <WatchFullscreenHost active={!gate && (Boolean(watchSelection) || surface === 'watch')}>{watchPlayer}</WatchFullscreenHost>
           {watchSelection && !gate ? <TimeLeftNotice minutes={access?.remaining_minutes ?? null} /> : null}

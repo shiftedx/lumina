@@ -77,65 +77,32 @@ extension PlaybackScreen {
     #endif
 
     var audioTimeline: some View {
+        #if os(tvOS)
+        TVMusicTimeline(elapsed: playback.elapsedSeconds, duration: playback.request.item.durationSeconds,
+                        occurrence: "\(playback.queueIndex):\(playback.request.item.id)",
+                        focused: focusedAudioControl == .timeline,
+                        seek: { playback.seek(to: $0) },
+                        up: { focusedAudioControl = .artwork },
+                        down: { audioOptionsFocusRequest += 1 },
+                        exitPlayer: { handleExitCommand() })
+            .focused($focusedAudioControl, equals: .timeline)
+            .accessibilityIdentifier("audioTimeline")
+        #else
         VStack(spacing: 8) {
-            #if os(tvOS)
-            ProgressView(value: min(playback.elapsedSeconds, max(1, playback.request.item.durationSeconds)), total: max(1, playback.request.item.durationSeconds))
-                .tint(focusedAudioControl == .timeline ? .white : LuminaTheme.brand)
-            #else
-            MusicTimelineSlider(value: Binding(get: { playback.elapsedSeconds }, set: { playback.seek(to: $0) }), duration: playback.request.item.durationSeconds, onEditing: { editing in
+            MusicTimeline(elapsed: playback.elapsedSeconds, duration: playback.request.item.durationSeconds,
+                          onEditing: { editing in
                 if editing {
                     audioIsScrubbing = true
                     revealAudioTimeline()
                 } else {
                     finishAudioScrubbing()
                 }
-            })
-                .frame(height: 44)
-                .accessibilityLabel("Track position")
-            #endif
-            HStack {
-                Text(Duration.seconds(playback.elapsedSeconds).formatted(.time(pattern: .minuteSecond)))
-                Spacer()
-                Text(Duration.seconds(playback.request.item.durationSeconds).formatted(.time(pattern: .minuteSecond)))
-            }
-            .font(.caption.monospacedDigit()).foregroundStyle(.white.opacity(0.8))
+            }, seek: { playback.seek(to: $0) })
+            .id("\(playback.queueIndex):\(playback.request.item.id)")
         }
-        #if os(tvOS)
-        .padding(.horizontal, 12)
-        .padding(.vertical, 10)
-        .background(focusedAudioControl == .timeline ? .white.opacity(0.1) : .clear,
-                    in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .contentShape(.rect)
-        .focusable()
-        .focusEffectDisabled()
-        .focused($focusedAudioControl, equals: .timeline)
-        .onMoveCommand { direction in
-            switch direction {
-            case .left:
-                playback.seek(to: playback.elapsedSeconds - 15)
-            case .right:
-                playback.seek(to: playback.elapsedSeconds + 15)
-            case .up:
-                focusedAudioControl = .artwork
-            case .down:
-                audioOptionsFocusRequest += 1
-            default:
-                break
-            }
-        }
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Track position")
-        .accessibilityValue(
-            "\(Duration.seconds(playback.elapsedSeconds).formatted(.time(pattern: .minuteSecond))) of "
-                + Duration.seconds(playback.request.item.durationSeconds).formatted(.time(pattern: .minuteSecond))
-        )
-        .accessibilityAdjustableAction { direction in
-            playback.seek(to: playback.elapsedSeconds + (direction == .increment ? 15 : -15))
-        }
-        #else
         .accessibilityElement(children: .contain)
-        #endif
         .accessibilityIdentifier("audioTimeline")
+        #endif
     }
 
     @ViewBuilder var audioHeaderActions: some View {
@@ -193,6 +160,24 @@ extension PlaybackScreen {
             }
             .padding(.horizontal)
             #if os(tvOS)
+            // Keep the artwork rail compact and expose remote shortcuts as buttons in Queue.
+            HStack(spacing: 24) {
+                Button("Previous track", glyph: .previous) { skipAudioTrack(offset: -1) }
+                    .disabled(!playback.hasPrevious || playback.isReplaying)
+                    .accessibilityIdentifier("audioPreviousButton")
+                Button("Back 15 seconds") { playback.seek(to: max(0, playback.elapsedSeconds - 15)) }
+                    .accessibilityIdentifier("audioSeekBackwardButton")
+                Button("Forward 15 seconds") {
+                    playback.seek(to: min(playback.request.item.durationSeconds, playback.elapsedSeconds + 15))
+                }
+                .disabled(playback.request.item.durationSeconds <= 0)
+                .accessibilityIdentifier("audioSeekForwardButton")
+                Button("Next track", glyph: .next) { skipAudioTrack(offset: 1) }
+                    .disabled(!playback.hasNext || playback.isReplaying)
+                    .accessibilityIdentifier("audioNextButton")
+            }
+            .font(.caption)
+            .buttonStyle(LuminaQuietActionStyle(mediaOverlay: true))
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 16) {
                     audioQueueRows
@@ -222,10 +207,29 @@ extension PlaybackScreen {
     }
 
     @ViewBuilder var audioQueueRows: some View {
+        if audioSession.conflict != nil {
+            Text("The shared queue changed. Choose which queue to keep.")
+            Button("Use server") { Task { await audioSession.useServerSession() } }
+                .accessibilityIdentifier("audioQueueUseServer")
+            Button("Keep this device") { Task { await audioSession.keepDeviceSession() } }
+                .accessibilityIdentifier("audioQueueKeepDevice")
+        } else if let summary = audioSession.snapshot.undoSummary {
+            Button("Undo · \(summary)") { Task { await audioSession.undoQueueEdit() } }
+                .disabled(!audioSession.canUndoQueueEdit)
+                .accessibilityLabel("Undo queue edit, \(summary)")
+                .accessibilityIdentifier("audioQueueUndoMove")
+        }
+        if let message = audioSession.message {
+            Text(message).accessibilityIdentifier("audioQueueMessage")
+        }
+        ForEach(Array(audioSession.pendingEntries.enumerated()), id: \.offset) { _, entry in
+            Text("\(entry.name ?? "Requested album") · \(entry.message ?? "Waiting for import")")
+        }
         if audioSession.hasUpcomingRecommendations {
             Button("Remove upcoming recommendations") { audioSession.removeUpcomingRecommendations() }
-                .disabled(!audioSession.canEditMixQueue)
+                .disabled(!audioSession.canMoveUpcoming)
         }
+        let canMove = audioSession.canMoveUpcoming
         ForEach(playback.queueRows) { row in
             let index = row.index
             let item = row.item
@@ -238,9 +242,7 @@ extension PlaybackScreen {
                                    variant: .solid, size: 20)
                         VStack(alignment: .leading) {
                             Text(item.name)
-                            if audioSession.isRecommended(at: index) {
-                                Text("Recommended").font(.caption).foregroundStyle(.secondary)
-                            }
+                            Text(audioSession.queueOrigin(at: index)).font(.caption).foregroundStyle(.secondary)
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
                     }
@@ -259,7 +261,7 @@ extension PlaybackScreen {
                         Label("Track actions", glyph: .moreHorizontal)
                     }
                     .labelStyle(.iconOnly)
-                    .disabled(audioSession.isSonos || audioSession.isRemoteOutput)
+                    .disabled(!canMove)
                 }
             }
         }
@@ -295,3 +297,73 @@ extension PlaybackScreen {
 
 
 }
+
+#if os(tvOS)
+private struct TVMusicTimeline: View {
+    let elapsed: Double
+    let duration: Double
+    let occurrence: String
+    let focused: Bool
+    let seek: (Double) -> Void
+    let up: () -> Void
+    let down: () -> Void
+    let exitPlayer: () -> Void
+    @State private var preview: Double?
+
+    private func adjust(_ delta: Double) {
+        guard duration > 0 else { return }
+        preview = min(duration, max(0, (preview ?? elapsed) + delta))
+    }
+
+    var body: some View {
+        let seconds = preview ?? elapsed
+        let current = Duration.seconds(seconds).formatted(.time(pattern: .minuteSecond))
+        let total = Duration.seconds(duration).formatted(.time(pattern: .minuteSecond))
+        Button {
+            guard let target = preview else { return }
+            preview = nil
+            seek(target)
+        } label: {
+            VStack(spacing: 8) {
+                ProgressView(value: min(seconds, max(1, duration)), total: max(1, duration))
+                    .tint(focused ? .white : LuminaTheme.brand)
+                HStack {
+                    Text(current)
+                    Spacer()
+                    if focused {
+                        Text(preview == nil ? "Left or Right to preview" : "Select to seek · Back to cancel")
+                        Spacer()
+                    }
+                    Text(total)
+                }
+                .font(.caption.monospacedDigit()).foregroundStyle(.white.opacity(0.8))
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 10)
+            .background(focused ? .white.opacity(0.1) : .clear,
+                        in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .focusEffectDisabled()
+        .onChange(of: occurrence) { preview = nil }
+        .onChange(of: focused) { if !focused { preview = nil } }
+        .onExitCommand {
+            if preview != nil { preview = nil } else { exitPlayer() }
+        }
+        .onMoveCommand { direction in
+            switch direction {
+            case .left: adjust(-15)
+            case .right: adjust(15)
+            case .up: preview = nil; up()
+            case .down: preview = nil; down()
+            default: break
+            }
+        }
+        .accessibilityLabel("Track position")
+        .accessibilityValue(preview == nil ? "\(current) of \(total)" : "Preview \(current) of \(total)")
+        .accessibilityHint("Adjust to preview, select to seek, or press Back to cancel.")
+        .accessibilityAdjustableAction { adjust($0 == .increment ? 15 : -15) }
+    }
+}
+#endif

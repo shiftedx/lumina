@@ -116,9 +116,11 @@ def validate_database_schema(copy: sqlite3.Connection) -> None:
     if version != SCHEMA_VERSION:
         raise SchemaVersionError(f"Database schema version {version} is unsupported by this release (requires {SCHEMA_VERSION}); refusing to start.")
     tables = {row[0] for row in copy.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
-    missing = set(Base.metadata.tables) - tables
+    # Optional ADR 0026 extension. Original schema-44 backups remain valid.
+    required = set(Base.metadata.tables) - {"music_queue_history"}
+    missing = required - tables
     changed = {
-        table for table in set(Base.metadata.tables) - missing
+        table for table in required - missing
         if {row[1] for row in copy.execute(f"PRAGMA table_info({table})")} != {column.name for column in Base.metadata.tables[table].columns}
     }
     indexes = {row[0] for row in copy.execute("SELECT name FROM sqlite_master WHERE type = 'index'")}
@@ -161,6 +163,14 @@ def init_db() -> None:
             connection.exec_driver_sql("BEGIN IMMEDIATE")
             Base.metadata.create_all(bind=connection)
             connection.execute(text(f"PRAGMA user_version = {SCHEMA_VERSION}"))
+    else:
+        from app.models import MusicQueueHistory
+        from app.persistence import writer_admission_lock
+
+        with writer_admission_lock, engine.begin() as connection:
+            connection.exec_driver_sql("BEGIN IMMEDIATE")
+            if not connection.scalar(text("SELECT 1 FROM sqlite_master WHERE name='music_queue_history' COLLATE NOCASE")):
+                MusicQueueHistory.__table__.create(connection)
     ensure_search_index(engine)
 
 

@@ -772,6 +772,14 @@
    "updated_at",
    "user_id"
   ],
+  "music_queue_history": [
+   "change_kind",
+   "generation",
+   "inverse",
+   "occurrence_ids",
+   "revision",
+   "user_id"
+  ],
   "music_receiver_tickets": [
    "created_at",
    "expires_at",

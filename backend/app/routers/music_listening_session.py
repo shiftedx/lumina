@@ -6,6 +6,7 @@ from typing import Annotated, Any, Literal, Union
 from uuid import UUID
 
 from fastapi import Depends, FastAPI, HTTPException
+from fastapi.responses import JSONResponse
 from pydantic import Field, field_validator, model_validator
 from sqlalchemy.orm import Session
 
@@ -52,6 +53,7 @@ class BrowserOutput(MusicBody):
 
 
 class MusicListeningSessionWrite(MusicBody):
+    occurrence_ids: list[Annotated[str, Field(max_length=64)] | None] | None = Field(default=None, max_length=MAX_ENTRIES)
     base_revision: int = Field(ge=0)
     item_ids: list[MusicItemId] = Field(max_length=MAX_ENTRIES)
     current_index: int | None = Field(default=None, ge=0)
@@ -78,7 +80,15 @@ class MusicListeningSessionWrite(MusicBody):
         return self
 
 
+class UndoWrite(MusicBody):
+    base_revision: int = Field(ge=0, strict=True)
+    queue_generation: int = Field(ge=1, strict=True)
+
+
 class MusicListeningSessionResponse(MusicBody):
+    occurrence_ids: list[str] | None = None
+    queue_generation: int | None = None
+    undo_summary: str | None = None
     revision: int
     queue: list[MusicTrack]
     current_index: int | None
@@ -99,6 +109,7 @@ def _time(value) -> str | None:  # noqa: ANN001, ANN202
 
 def _response(value: ListeningSession) -> MusicListeningSessionResponse:
     return MusicListeningSessionResponse(
+        occurrence_ids=value.occurrence_ids, queue_generation=value.queue_generation, undo_summary=value.undo_summary,
         revision=value.revision, queue=value.queue, current_index=value.current_index,
         position_seconds=value.position_seconds, repeat=value.repeat, shuffle=value.shuffle,
         active_output=value.active_output, updated_at=_time(value.updated_at), removed_count=value.removed_count,
@@ -110,6 +121,14 @@ def get_session(user: User = Depends(get_current_user), db: Session = Depends(ge
     return _response(MusicListeningSessionService(db).read(user))
 
 
+def _web_session(user: User = Depends(get_current_user), db: Session = Depends(get_db, scope="function")) -> MusicListeningSessionResponse | JSONResponse:
+    response = get_session(user, db)
+    if response.occurrence_ids is None:
+        # Preserve the original empty snapshot, including explicit null cursor fields.
+        return JSONResponse(response.model_dump(mode="json", exclude={"occurrence_ids", "queue_generation", "undo_summary"}))
+    return response
+
+
 def replace_session(
     body: MusicListeningSessionWrite,
     user: User = Depends(get_current_user),
@@ -118,7 +137,7 @@ def replace_session(
     service = MusicListeningSessionService(db)
     try:
         session = service.replace(
-            user, base_revision=body.base_revision, item_ids=body.item_ids, current_index=body.current_index,
+            user, occurrence_ids=body.occurrence_ids, base_revision=body.base_revision, item_ids=body.item_ids, current_index=body.current_index,
             position_seconds=body.position_seconds, repeat=body.repeat, shuffle=body.shuffle, acknowledged_output_ticket=body.acknowledged_output_ticket,
             entries=[entry.model_dump(mode="json") for entry in body.entries] if body.entries is not None else None, entry_index=body.entry_index, unavailable_policy=body.unavailable_policy,
         )
@@ -129,6 +148,19 @@ def replace_session(
     return _response(session)
 
 
+def undo_session(
+    body: UndoWrite,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db, scope="function"),
+) -> MusicListeningSessionResponse:
+    service = MusicListeningSessionService(db)
+    try:
+        return _response(service.undo(user, base_revision=body.base_revision, queue_generation=body.queue_generation))
+    except MusicListeningSessionConflict:
+        raise HTTPException(status_code=409, detail={"code": "music_session_conflict", "session": _response(service.read(user)).model_dump(mode="json")}) from None
+
+
 def register(app: FastAPI) -> None:
-    app.get(URL, response_model=MusicListeningSessionResponse)(get_session)
+    app.post(URL + "/undo", response_model=MusicListeningSessionResponse)(undo_session)
+    app.get(URL, response_model=MusicListeningSessionResponse)(_web_session)
     app.put(URL, response_model=MusicListeningSessionResponse)(replace_session)

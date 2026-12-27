@@ -62,9 +62,38 @@ export type MusicEngineState = {
   playing: boolean;
   loading: boolean;
   error: string | null;
+  boundary?: 'preparing' | 'ready' | 'ineligible';
+  boundaryReason?: 'crossfade' | 'preload failed' | 'queue end' | 'waiting for import' | 'streaming';
   /** The decoder source used by the active buffer, when playback has started. */
   playbackMode?: MusicPlaybackMode;
+  /** Decoded PCM only. The browser may resample again after this buffer. */
+  bufferRate?: number;
+  inputRate?: number;
 };
+
+// STREAMINFO precedes the frames. Read before decodeAudioData detaches the bytes.
+function flacInputRate(bytes: ArrayBuffer) {
+  if (bytes.byteLength < 42) return;
+  const view = new DataView(bytes);
+  if (view.getUint32(0) !== 0x664c6143 || (view.getUint32(4) & 0x7fffffff) !== 34) return;
+  return view.getUint32(18) >>> 12;
+}
+
+export function musicOutput(playback: MusicEngineState, remote: boolean, streaming: boolean, clock: number | null) {
+  const mode = !remote && !playback.loading && !playback.error && playback.playbackMode;
+  const delivery = remote ? 'Sonos · format unknown'
+    : playback.loading ? 'Pending' : !mode ? 'Unknown'
+    : mode === 'fallback' ? 'Automatic PCM fallback · WAV' : 'Original audio';
+  const rate = playback.bufferRate;
+  const input = playback.inputRate;
+  const processing = !mode ? 'Unknown' : streaming ? 'Browser streaming · no crossfade'
+    : !rate || !Number.isFinite(rate) || rate <= 0 ? 'Gapless buffer'
+    : mode === 'native' && input && input !== rate ? `${input / 1000} kHz FLAC → ${rate / 1000} kHz PCM buffer`
+    : `Gapless buffer · ${rate / 1000} kHz PCM`;
+  const system = mode && !streaming && clock && Number.isFinite(clock) && clock > 0
+    ? `${clock / 1000} kHz browser clock · system rate unknown` : 'Unknown';
+  return { delivery, processing, system, receiver: 'Unknown' };
+}
 
 export type MusicRepeatMode = 'off' | 'all' | 'one';
 
@@ -72,6 +101,7 @@ export type MusicEngineOptions = {
   onChange: (state: MusicEngineState) => void;
   onNaturalEnd?: () => void;
   getAudio?: AudioLoader;
+  gainFor?: (index: number) => number;
   createContext?: () => AudioContext;
 };
 
@@ -87,8 +117,10 @@ const POSITION_UPDATE_MS = 250;
 type Playback = {
   node: AudioBufferSourceNode;
   fade: GainNode;
+  level?: GainNode;
   buffer: AudioBuffer;
   mode: MusicPlaybackMode;
+  inputRate?: number;
   index: number;
   startTime: number;
   offset: number;
@@ -98,6 +130,7 @@ type Playback = {
 type DecodedAudio = {
   buffer: AudioBuffer;
   mode: MusicPlaybackMode;
+  inputRate?: number;
   decodedBytes: number | null;
 };
 
@@ -355,7 +388,10 @@ export class MusicEngine {
   private readonly pendingLoads = new Map<number, PendingLoad>();
   private positionTimer: ReturnType<typeof globalThis.setInterval> | null = null;
 
+  private readonly gainFor: MusicEngineOptions['gainFor'];
+
   public constructor(options: MusicEngineOptions) {
+    this.gainFor = options.gainFor;
     this.onChange = options.onChange;
     this.onNaturalEnd = options.onNaturalEnd;
     this.getAudio = options.getAudio ?? defaultGetAudio;
@@ -417,7 +453,7 @@ export class MusicEngine {
       await this.resumeContext(context);
       if (!this.isActive(generation)) return;
       const audio = this.currentBuffer
-        ? { buffer: this.currentBuffer, mode: this.state.playbackMode ?? 'native', decodedBytes: measuredDecodedBytes(this.currentBuffer) }
+        ? { buffer: this.currentBuffer, inputRate: this.state.inputRate, mode: this.state.playbackMode ?? 'native', decodedBytes: measuredDecodedBytes(this.currentBuffer) }
         : await this.loadBuffer(this.state.index, generation);
       if (!this.isActive(generation)) return;
       this.startCurrent(this.state.index, audio, position, generation);
@@ -446,7 +482,7 @@ export class MusicEngine {
       await this.resumeContext(context);
       if (!this.isActive(generation)) return;
       const audio = this.currentBuffer
-        ? { buffer: this.currentBuffer, mode: this.state.playbackMode ?? 'native', decodedBytes: measuredDecodedBytes(this.currentBuffer) }
+        ? { buffer: this.currentBuffer, inputRate: this.state.inputRate, mode: this.state.playbackMode ?? 'native', decodedBytes: measuredDecodedBytes(this.currentBuffer) }
         : await this.loadBuffer(this.state.index, generation);
       if (!this.isActive(generation)) return;
       this.startCurrent(this.state.index, audio, wanted, generation);
@@ -489,6 +525,13 @@ export class MusicEngine {
 
   public setGain(gain: number): void {
     if (!Number.isFinite(gain) || gain < 0) return;
+    if (this.gainFor) {
+      if (!this.context) return;
+      for (const slot of [this.currentPlayback, this.scheduledNext]) {
+        if (slot?.level) setParamValue(slot.level.gain, slot === this.currentPlayback ? gain : this.gainFor(slot.index), this.context.currentTime);
+      }
+      return;
+    }
     this.gain = gain;
     if (this.context && this.gainNode) setParamValue(this.gainNode.gain, this.gain, this.context.currentTime);
   }
@@ -500,10 +543,6 @@ export class MusicEngine {
     this.crossfadeSeconds = next;
     this.successorRevision += 1;
     this.cancelScheduledSuccessor();
-    if (this.currentPlayback && this.context) {
-      try { this.currentPlayback.fade.gain.cancelScheduledValues(this.context.currentTime); } catch { /* minimal contexts */ }
-      setParamValue(this.currentPlayback.fade.gain, 1, this.context.currentTime);
-    }
     if (this.currentPlayback) this.prefetchNext(this.currentPlayback.generation, this.successorRevision);
   }
 
@@ -524,7 +563,7 @@ export class MusicEngine {
    * remain at the same index so its already-playing AudioBufferSourceNode can
    * continue uninterrupted.
    */
-  public replaceUpcoming(queue: readonly MusicSource[]): void {
+  public replaceUpcoming(queue: readonly MusicSource[], repeat: MusicRepeatMode = this.repeat): void {
     this.assertUsable();
     const index = this.state.index;
     const current = this.queue[index];
@@ -537,6 +576,8 @@ export class MusicEngine {
     this.cancelScheduledSuccessor();
     this.prefetched = null;
     this.abortFutureLoads();
+    // Apply the Wait barrier before choosing any successor, including a wrap.
+    this.repeat = repeat;
     this.queue = [...this.queue.slice(0, index), ...sources.slice(index)];
     this.setState({ error: null });
     if (this.currentPlayback) this.prefetchNext(this.currentPlayback.generation, this.successorRevision);
@@ -547,7 +588,7 @@ export class MusicEngine {
     const active = this.currentPlayback;
     if (!active) return null;
     const buffer = active.buffer;
-    const gain = this.gainNode?.gain.value;
+    const gain = active.level?.gain.value ?? this.gainNode?.gain.value;
     const pcm: MusicFormat = { codec: 'PCM Float', bitDepth: 32 };
     if (buffer.sampleRate > 0 && Number.isFinite(buffer.sampleRate)) pcm.sampleRate = buffer.sampleRate;
     if (buffer.numberOfChannels > 0) pcm.channels = buffer.numberOfChannels;
@@ -628,6 +669,7 @@ export class MusicEngine {
       loading: false,
       error: null,
       playbackMode: undefined,
+      inputRate: undefined, bufferRate: undefined,
     };
     return generation;
   }
@@ -710,11 +752,12 @@ export class MusicEngine {
     let buffer: AudioBuffer;
     let nativeError: unknown;
     try {
+      const inputRate = flacInputRate(bytes);
       buffer = await context.decodeAudioData(bytes);
       if (signal.aborted || !this.isActive(generation)) throw abortError();
       validDuration(buffer, source);
       if (saved) this.savedBuffers.add(buffer);
-      return { buffer, mode: 'native', decodedBytes: checkDecodedBudget(buffer, source, sourceBudget) };
+      return { buffer, inputRate, mode: 'native', decodedBytes: checkDecodedBudget(buffer, source, sourceBudget) };
     } catch (error) {
       if (isAbortError(error, signal)) throw error;
       if (error instanceof DecodedMemoryError) throw error;
@@ -765,9 +808,9 @@ export class MusicEngine {
     this.scheduledNext = null;
     this.currentBuffer = buffer;
     try {
-      const created = this.createSource(buffer, generation);
+      const created = this.createSource(buffer, generation, index);
       node = created.node;
-      playback = { ...created, buffer, mode: audio.mode, index, startTime, offset, generation };
+      playback = { ...created, buffer, inputRate: audio.inputRate, mode: audio.mode, index, startTime, offset, generation };
       this.currentPlayback = playback;
       node.start(startTime, offset);
     } catch (error) {
@@ -776,27 +819,33 @@ export class MusicEngine {
       throw new Error(`Unable to start audio source "${this.queue[index].id}": ${errorMessage(error)}`);
     }
     if (this.prefetched?.index === index) this.prefetched = null;
-    this.setState({ index, position: offset, duration, playing: true, loading: false, error: null, playbackMode: audio.mode });
+    this.setState({ index, position: offset, duration, playing: true, loading: false, error: null, playbackMode: audio.mode, inputRate: audio.inputRate, bufferRate: buffer.sampleRate });
     if (!playback || !this.isActive(generation) || this.currentPlayback !== playback) return;
     this.startPositionTimer();
     this.prefetchNext(generation);
   }
 
-  private createSource(buffer: AudioBuffer, generation: number): Pick<Playback, 'node' | 'fade'> {
+  private createSource(buffer: AudioBuffer, generation: number, index: number): Pick<Playback, 'node' | 'fade' | 'level'> {
     const context = this.context;
     const gainNode = this.gainNode;
     if (!context || !gainNode) throw new Error('Web Audio is unavailable.');
     const node = context.createBufferSource();
     const fade = context.createGain();
+    const level = this.gainFor ? context.createGain() : undefined;
     try {
       node.buffer = buffer;
       node.connect(fade);
-      fade.connect(gainNode);
+      // The next source can sound before the outgoing onended callback runs.
+      if (level && this.gainFor) {
+        setParamValue(level.gain, this.gainFor(index), context.currentTime);
+        fade.connect(level);
+        level.connect(gainNode);
+      } else fade.connect(gainNode);
       setParamValue(fade.gain, 1, context.currentTime);
       node.onended = () => this.handleSourceEnded(node, generation);
-      return { node, fade };
+      return { node, fade, level };
     } catch (error) {
-      this.releaseNode({ node, fade } as Playback, false);
+      this.releaseNode({ node, fade, level } as Playback, false);
       throw error;
     }
   }
@@ -805,12 +854,13 @@ export class MusicEngine {
     if (!this.isActive(generation) || !this.currentPlayback) return;
     const current = this.currentPlayback;
     const nextIndex = this.successorIndex(current.index);
-    if (nextIndex === null) return;
+    this.setState({ error: null });
+    if (nextIndex === null || this.currentPlayback !== current || successorRevision !== this.successorRevision) return;
     const source = this.queue[nextIndex];
     if (!source) return;
 
     if (nextIndex === current.index) {
-      this.prefetched = { index: nextIndex, source: this.copySource(source), audio: { buffer: current.buffer, mode: current.mode, decodedBytes: measuredDecodedBytes(current.buffer) } };
+      this.prefetched = { index: nextIndex, source: this.copySource(source), audio: { buffer: current.buffer, inputRate: current.inputRate, mode: current.mode, decodedBytes: measuredDecodedBytes(current.buffer) } };
       this.scheduleNextIfReady(generation, successorRevision);
       return;
     }
@@ -864,15 +914,16 @@ export class MusicEngine {
     try {
       const overlap = Math.min(this.crossfadeSeconds, Math.max(0, current.buffer.duration - current.offset) / 2, next.audio.buffer.duration / 2);
       const startTime = boundary - overlap;
-      const created = this.createSource(next.audio.buffer, generation);
+      const created = this.createSource(next.audio.buffer, generation, next.index);
       node = created.node;
-      const playback: Playback = { ...created, buffer: next.audio.buffer, mode: next.audio.mode, index: next.index, startTime, offset: 0, generation };
+      const playback: Playback = { ...created, buffer: next.audio.buffer, inputRate: next.audio.inputRate, mode: next.audio.mode, index: next.index, startTime, offset: 0, generation };
       if (overlap > 0) {
         this.ramp(current.fade.gain, 1, 0, startTime, boundary);
         this.ramp(playback.fade.gain, 0, 1, startTime, boundary);
       }
       this.scheduledNext = playback;
       node.start(startTime, 0);
+      this.setState({});
     } catch (error) {
       this.scheduledNext = null;
       if (node) this.releaseNode(node, false);
@@ -947,7 +998,7 @@ export class MusicEngine {
     this.currentBuffer = next.buffer;
     this.prefetched = null;
     this.currentPlayback = next;
-    this.setState({ index: next.index, position: Math.max(0, this.now() - next.startTime), duration: next.buffer.duration, playing: true, loading: false, error: null, playbackMode: next.mode });
+    this.setState({ index: next.index, position: Math.max(0, this.now() - next.startTime), duration: next.buffer.duration, playing: true, loading: false, error: null, playbackMode: next.mode, inputRate: next.inputRate, bufferRate: next.buffer.sampleRate });
     if (!this.isActive(generation) || this.currentPlayback !== next) return;
     this.startPositionTimer();
     this.prefetchNext(generation);
@@ -956,7 +1007,7 @@ export class MusicEngine {
   private async startManualTrack(index: number, position: number): Promise<void> {
     const reusable = this.prefetched?.index === index && this.sameSource(this.prefetched.source, this.queue[index]) ? this.prefetched.audio : null;
     const generation = this.invalidatePlayback(true);
-    this.setState({ index, position, duration: 0, playing: false, loading: true, error: null, playbackMode: undefined });
+    this.setState({ index, position, duration: 0, playing: false, loading: true, error: null, playbackMode: undefined, inputRate: undefined, bufferRate: undefined });
     if (!this.isActive(generation)) return;
     try {
       const context = this.ensureContext();
@@ -1008,6 +1059,10 @@ export class MusicEngine {
     const scheduled = this.scheduledNext;
     this.scheduledNext = null;
     if (scheduled) this.releaseNode(scheduled, true);
+    if (scheduled && this.currentPlayback && this.context) {
+      try { this.currentPlayback.fade.gain.cancelScheduledValues(this.context.currentTime); } catch { /* minimal contexts */ }
+      setParamValue(this.currentPlayback.fade.gain, 1, this.context.currentTime);
+    }
   }
 
   private abortFutureLoads(): void {
@@ -1047,7 +1102,7 @@ export class MusicEngine {
     if (next && next.node !== current?.node) this.releaseNode(next, true);
   }
 
-  private releaseNode(playback: Pick<Playback, 'node' | 'fade'> | AudioBufferSourceNode, stop: boolean): void {
+  private releaseNode(playback: Pick<Playback, 'node' | 'fade' | 'level'> | AudioBufferSourceNode, stop: boolean): void {
     const node = 'node' in playback ? playback.node : playback;
     const fade = 'node' in playback ? playback.fade : null;
     node.onended = null;
@@ -1063,6 +1118,7 @@ export class MusicEngine {
     } catch {
       // Browser-native disconnect is idempotent; minimal test nodes may omit it.
     }
+    if ('node' in playback) playback.level?.disconnect();
     try { fade?.disconnect(); } catch { /* best effort */ }
   }
 
@@ -1081,6 +1137,12 @@ export class MusicEngine {
 
   private setState(patch: Partial<MusicEngineState>): void {
     const next = { ...this.state, ...patch };
+    next.boundaryReason = !next.playing ? undefined
+      : this.successorIndex(next.index) === null ? 'queue end'
+      : next.error ? 'preload failed'
+      : this.crossfadeSeconds > 0 ? 'crossfade' : undefined;
+    next.boundary = !next.playing ? undefined : next.boundaryReason ? 'ineligible'
+      : this.scheduledNext ? 'ready' : 'preparing';
     if (
       next.index === this.state.index &&
       next.position === this.state.position &&
@@ -1088,7 +1150,10 @@ export class MusicEngine {
       next.playing === this.state.playing &&
       next.loading === this.state.loading &&
       next.error === this.state.error &&
-      next.playbackMode === this.state.playbackMode
+      next.boundary === this.state.boundary && next.boundaryReason === this.state.boundaryReason &&
+      next.playbackMode === this.state.playbackMode &&
+      next.inputRate === this.state.inputRate &&
+      next.bufferRate === this.state.bufferRate
     ) return;
     this.state = next;
     this.onChange({ ...next });

@@ -29,9 +29,10 @@ MAX_CACHE_BYTES = 2 * 1024 * 1024 * 1024
 class PlaybackFile:
     """A tuple-compatible playback result that pins cached files while retained."""
 
-    def __init__(self, path: Path, content_type: str, *, leased: bool = False) -> None:
+    def __init__(self, path: Path, content_type: str, *, leased: bool = False, converted: bool = False) -> None:
         self.path = path
         self.content_type = content_type
+        self.converted = converted
         self._leased = leased
         self._release_lock = threading.Lock()
 
@@ -64,7 +65,7 @@ def _cached_playback_locked(target: Path, content_type: str) -> PlaybackFile | N
         return None
     os.utime(target, None)
     _lease_locked(target)
-    return PlaybackFile(target, content_type, leased=True)
+    return PlaybackFile(target, content_type, leased=True, converted=True)
 
 
 def _probe_audio(source: Path) -> dict[str, Any]:
@@ -193,7 +194,7 @@ def playback_file(source: Path, format_: str = "native") -> PlaybackFile:
                 os.replace(temporary, target)
                 _lease_locked(target)
                 temporary = None
-            return PlaybackFile(target, content_type, leased=True)
+            return PlaybackFile(target, content_type, leased=True, converted=True)
         finally:
             if temporary is not None:
                 temporary.unlink(missing_ok=True)
@@ -247,8 +248,11 @@ def audio_response(playback, *, headers: dict[str, str]) -> MediaFileResponse:  
     path, content_type = playback
     release = getattr(playback, "release", lambda: None)
     try:
-        if isinstance(playback, PlaybackFile) and playback._leased and content_type in ("audio/wav", "audio/flac"):
-            headers = {**headers, "X-Lumina-Music-Delivery": _delivery_header(path)}
+        if isinstance(playback, PlaybackFile):
+            delivery = "converted" if playback.converted else "original"
+            headers = {**headers, "X-Lumina-Audio-Delivery": delivery}
+            if playback._leased and content_type in ("audio/wav", "audio/flac"):
+                headers["X-Lumina-Music-Delivery"] = _delivery_header(path)
         return _MusicAudioResponse(path, media_type=content_type, headers=headers, release=release)
     except BaseException:
         release()

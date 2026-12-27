@@ -54,7 +54,7 @@ describe('MusicTab', () => {
     expect(onWallChange).toHaveBeenLastCalledWith('view=saved');
   });
 
-  it('drops an unknown view and keeps Saved audio only when there is saved audio', () => {
+  it('drops an unknown view and keeps Saved audio reachable without fetching empty shelves', () => {
     expect(parseMusicState('view=bogus&sort=year')).toEqual({ view: 'artists', wall: 'sort=year', hasExplicitView: false });
     expect(parseMusicState(undefined)).toEqual({ view: 'artists', wall: '', hasExplicitView: false });
     expect(serializeMusicState('artists', 'sort=created')).toBe('view=artists&sort=created');
@@ -62,7 +62,8 @@ describe('MusicTab', () => {
     vi.spyOn(api, 'listTitles').mockResolvedValue(titlePage([], { total: 0 }));
     const library = vi.spyOn(api, 'listLibrary').mockResolvedValue({ items: [], next_cursor: null });
     tab('', librarySections({ saved_audio: 0 }));
-    expect(screen.queryByRole('button', { name: 'Saved audio' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Saved audio' })).toBeTruthy();
+    expect(screen.getByRole('searchbox', { name: 'Search music' })).toBeTruthy();
     expect(library).not.toHaveBeenCalled();
   });
 
@@ -88,15 +89,25 @@ describe('MusicTab', () => {
     expect(screen.queryByRole('heading', { level: 2, name: 'Saved audio' })).toBeNull();
   });
 
+  it('shows a played single album only once in the catalog', async () => {
+    const album = albumSummary('solo', { name: 'Solo record' });
+    vi.mocked(api.listRecentlyPlayedAlbums).mockResolvedValue({ items: [album] });
+    vi.spyOn(api, 'listTitles').mockResolvedValue(titlePage([album], { total: 1 }));
+    tab('view=albums', librarySections({ albums: 1, saved_audio: 0 }));
+    expect(await screen.findAllByRole('button', { name: /^Solo record/ })).toHaveLength(1);
+    expect(screen.getByRole('button', { name: 'Saved audio' })).toBeTruthy();
+  });
+
   it('leads albums with real recently played and recently added shelves before the complete catalog', async () => {
     const played = Array.from({ length: 6 }, (_, index) => albumSummary(`played-${index}`, { name: `Played ${index}` }));
     const added = albumSummary('added-album', { name: 'Added album' });
     vi.spyOn(api, 'listRecentlyPlayedAlbums').mockResolvedValue({ items: played });
-    vi.spyOn(api, 'listTitles').mockResolvedValue(titlePage([added], { total: 1 }));
+    vi.spyOn(api, 'listTitles').mockResolvedValue(titlePage([played[0], added], { total: 110 }));
     vi.spyOn(api, 'listLibrary').mockResolvedValue({ items: [], next_cursor: null });
     tab('view=albums');
     expect(await screen.findByRole('heading', { level: 2, name: 'Recently played' })).toBeTruthy();
     expect(within(screen.getByRole('region', { name: 'Recently played' })).getAllByRole('button', { name: /^Played/ })).toHaveLength(6);
+    expect(within(screen.getByRole('region', { name: 'Recently added' })).queryByText('Played 0')).toBeNull();
     expect(screen.getByRole('heading', { level: 2, name: 'Recently added' })).toBeTruthy();
     expect(screen.getByRole('heading', { level: 2, name: 'All albums' })).toBeTruthy();
     expect(screen.getByRole('region', { name: 'All albums' }).querySelector('.g-wall')).toBeTruthy();

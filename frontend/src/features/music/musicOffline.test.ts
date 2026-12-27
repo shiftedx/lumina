@@ -4,7 +4,7 @@ import { write } from './musicOfflineStore';
 import type { MusicTrack } from './musicTypes';
 import {
   MAX_OFFLINE_AUDIO_BYTES, OFFLINE_DATABASE_NAME, OFFLINE_STORE_NAME, clearOfflineMusic, enableOfflineShell,
-  lastOfflineOwner, offlineOwners, offlineTrack, offlineTrackCount, offlineTracks, removeOfflineTrack, saveOfflineTrack,
+  lastOfflineOwner, offlineInventory, offlineOwners, offlineTrack, offlineTrackCount, offlineTracks, removeOfflineTrack, saveOfflineTrack,
 } from './musicOffline';
 
 type Stored = Record<string, unknown> & { key: string; owner: string };
@@ -36,6 +36,13 @@ class FakeTransaction {
 
 class FakeIndex {
   public constructor(private readonly values: Map<string, Stored>) {}
+  public openCursor(owner: string) {
+    const request = new FakeRequest<unknown>();
+    const rows = [...this.values.values()].filter((entry) => entry.owner === owner);
+    const next = () => request.succeed(rows.length ? { value: rows.shift(), continue: next } : null);
+    next();
+    return request;
+  }
   public openKeyCursor(_query: null, direction: IDBCursorDirection): IDBRequest<IDBCursor | null> {
     const request = new FakeRequest<IDBCursor | null>();
     const keys = [...this.values.values()].map((entry) => entry.owner).sort();
@@ -145,13 +152,13 @@ function track(id: string): MusicTrack {
 }
 
 function webmBytes(): Uint8Array {
-  return new Uint8Array([0x1a, 0x45, 0xdf, 0xa3, 0x01, 0x02]);
+  return new Uint8Array([0x1a, 0x45, 0xdf, 0xa3, 0x01, 0x02, ...new Uint8Array(64)]);
 }
 
 function wavBytes(sampleRate = 96_000, channels = 2, bitDepth = 24, formatTag = 1, subtype?: number): Uint8Array {
   const fmtSize = formatTag === 0xfffe ? 40 : 16;
   const dataOffset = 20 + fmtSize;
-  const bytes = new Uint8Array(dataOffset + 8);
+  const bytes = new Uint8Array(dataOffset + 8 + channels * bitDepth / 8);
   const view = new DataView(bytes.buffer);
   bytes.set(new TextEncoder().encode('RIFF'), 0);
   view.setUint32(4, bytes.byteLength - 8, true);
@@ -169,6 +176,7 @@ function wavBytes(sampleRate = 96_000, channels = 2, bitDepth = 24, formatTag = 
     view.setUint16(44, subtype ?? 1, true);
   }
   bytes.set(new TextEncoder().encode('data'), dataOffset);
+  view.setUint32(dataOffset + 4, channels * bitDepth / 8, true);
   return bytes;
 }
 
@@ -204,6 +212,9 @@ describe('music offline storage', () => {
     expect((await offlineTrack('member-a', 'b'))).toBeUndefined();
     expect(await offlineOwners()).toEqual(['member-a', 'member-b']);
     expect((await offlineTrack('member-a', 'a'))?.lyrics).toEqual(lyrics);
+    const inventory = await offlineInventory('member-a');
+    expect(inventory).toMatchObject([{ owner: 'member-a', bytes: webmBytes().byteLength }]);
+    expect(inventory[0]).not.toHaveProperty('audio');
     expect(lastOfflineOwner()).toBe('member-b');
   });
 
@@ -222,7 +233,7 @@ describe('music offline storage', () => {
     expect(fetch).not.toHaveBeenCalled();
   });
 
-  it('counts and removes saved tracks without loading audio from either owner', async () => {
+  it('counts and removes saved tracks without bulk reads', async () => {
     const reads = vi.spyOn(FakeIndex.prototype, 'getAll');
     const allReads = vi.spyOn(FakeStore.prototype, 'getAll');
     const { signal } = new AbortController();
@@ -261,13 +272,74 @@ describe('music offline storage', () => {
     expect(lastOfflineOwner()).toBeNull();
   });
 
+  it('excludes a truncated row from playback while keeping its sibling available', async () => {
+    const { signal } = new AbortController();
+    await saveOfflineTrack('member-a', track('a'), signal);
+    await saveOfflineTrack('member-a', track('b'), signal);
+    // The in-memory IDB fixture returns the underlying records.
+    const rows = await offlineTracks('member-a');
+    rows.find((row) => row.track.id === 'a')!.audio = webmBytes().slice(0, -1).buffer;
+    expect(await offlineTrackCount('member-a')).toBe(1);
+    const damaged = rows.find((row) => row.track.id === 'a')!;
+    delete damaged.expectedBytes;
+    damaged.audio = new Uint8Array([102, 76, 97, 67]).buffer;
+    expect(await offlineTrackCount('member-a')).toBe(1);
+    const inventory = await offlineInventory('member-a');
+    expect(inventory.find((row) => row.track.id === 'a')?.bytes).toBe(0);
+    expect(await offlineTrack('member-a', 'a')).toBeUndefined();
+    expect((await offlineTrack('member-a', 'b'))?.audio.byteLength).toBe(webmBytes().byteLength);
+  });
+
+  it('retains album gaps through removal and replacement until the missing track is saved again', async () => {
+    const save = (id: string) => saveOfflineTrack('member-a', { ...track(id), album_id: 'album' }, new AbortController().signal);
+    await save('one');
+    await save('two');
+    await removeOfflineTrack('member-a', 'two');
+    await save('one');
+    expect(await offlineInventory('member-a')).toMatchObject([{ track: { id: 'one' }, removedIds: ['two'] }]);
+    expect(await offlineTrack('member-a', 'two')).toBeUndefined();
+    await save('two');
+    expect(await offlineTrackCount('member-a')).toBe(2);
+  });
+
+  it('keeps existing audio after quota denial and offers a recovery action', async () => {
+    const { signal } = new AbortController();
+    await saveOfflineTrack('member-a', track('a'), signal);
+    vi.mocked(navigator.storage.estimate).mockResolvedValueOnce({ quota: 1, usage: 1 });
+    await expect(saveOfflineTrack('member-a', track('b'), signal)).rejects.toThrow('Free browser storage');
+    expect(await offlineInventory('member-a')).toMatchObject([{ key: 'member-a:a' }]);
+  });
+
+  it('does not reclaim the offline page when the member changes during a save', async () => {
+    localStorage.setItem('lumina:music:offline-owner', 'member-a');
+    const pending = saveOfflineTrack('member-a', track('a'), new AbortController().signal);
+    localStorage.setItem('lumina:music:offline-owner', 'member-b');
+    await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+    expect(lastOfflineOwner()).toBe('member-b');
+    expect(await offlineInventory('member-a')).toEqual([]);
+  });
+
+  it('rejects interrupted transfers without replacing saved audio', async () => {
+    const { signal } = new AbortController();
+    await saveOfflineTrack('member-a', track('a'), signal);
+    const short = audioResponse();
+    short.headers.set('content-length', '256');
+    vi.mocked(fetch).mockResolvedValueOnce(short);
+    await expect(saveOfflineTrack('member-a', track('a'), signal)).rejects.toThrow('incomplete');
+    expect(await offlineInventory('member-a')).toMatchObject([{ bytes: webmBytes().byteLength }]);
+  });
+
   it('rejects bad audio responses clearly and keeps the existing saver signature compatible', async () => {
     vi.mocked(fetch).mockResolvedValueOnce(new Response('', { status: 404 }));
     await expect(saveOfflineTrack('member-a', track('missing'), new AbortController().signal)).rejects.toThrow('HTTP 404');
   });
 
   it('keeps a browser-playable source and adds only the explicit download permission query', async () => {
+    const source = audioResponse();
+    source.headers.set('content-length', String(webmBytes().length));
+    vi.mocked(fetch).mockResolvedValueOnce(source);
     await saveOfflineTrack('member-a', track('native'), new AbortController().signal);
+    expect(new Uint8Array((await offlineTrack('member-a', 'native'))!.audio)).toEqual(webmBytes());
 
     expect(fetch).toHaveBeenCalledWith('/api/music/tracks/native/audio?download=true', expect.objectContaining({ credentials: 'same-origin' }));
     expect(fetch).toHaveBeenCalledTimes(1);
@@ -283,6 +355,7 @@ describe('music offline storage', () => {
     expect(fetch).toHaveBeenCalledWith('/api/music/tracks/alac/audio?format=wav&download=true', expect.objectContaining({ credentials: 'same-origin' }));
     expect(fetch).toHaveBeenCalledTimes(1);
     const saved = await offlineTrack('member-a', 'alac');
+    expect(saved?.compatible).toBe(true);
     expect(saved?.track).toMatchObject({ codec: 'pcm_s24le', sample_rate: 96_000, bit_depth: 24, channels: 2 });
     expect([...new Uint8Array(saved!.audio).slice(0, 4)]).toEqual([...new TextEncoder().encode('RIFF')]);
   });
@@ -380,4 +453,37 @@ describe('music offline storage', () => {
     expect(vi.mocked(serviceWorkers.register)).toHaveBeenCalledWith('/music-sw.js', { scope: '/' });
     expect(worker.postMessage).toHaveBeenCalled();
   });
+});
+
+it('cancels an old download and preserves the new offline launch owner', async () => {
+  vi.resetModules();
+  const { bindOfflineMusicOwner } = await import('./musicOfflineStore');
+  const offline = await import('./musicOffline');
+  bindOfflineMusicOwner('member-a');
+  const pending = offline.saveOfflineTrack('member-a', track('a'), new AbortController().signal);
+  bindOfflineMusicOwner('member-b');
+  await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+  expect(await offline.offlineOwners()).toEqual([]);
+  expect(offline.lastOfflineOwner()).toBe('member-b');
+  bindOfflineMusicOwner(null);
+  expect(offline.lastOfflineOwner()).toBeNull();
+});
+
+it('keeps saves enabled after another tab removes the last track but cancels them on member change', async () => {
+  vi.resetModules();
+  const { bindOfflineMusicOwner } = await import('./musicOfflineStore');
+  const offline = await import('./musicOffline');
+  bindOfflineMusicOwner('member-a');
+  const { signal } = new AbortController();
+  await offline.saveOfflineTrack('member-a', track('a'), signal);
+  await offline.removeOfflineTrack('member-a', 'a');
+  window.dispatchEvent(new StorageEvent('storage', { key: 'lumina:music:offline-owner', oldValue: 'member-a' }));
+  await offline.saveOfflineTrack('member-a', track('b'), signal);
+  expect(await offline.offlineTrackCount('member-a')).toBe(1);
+  const pending = offline.saveOfflineTrack('member-a', track('c'), signal);
+  const key = 'lumina:music:active-owner';
+  localStorage.setItem(key, 'member-b');
+  window.dispatchEvent(new StorageEvent('storage', { key, newValue: 'member-b' }));
+  await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+  bindOfflineMusicOwner(null);
 });

@@ -9,6 +9,32 @@ final class LuminaMusicLibraryTests: XCTestCase {
         MusicURLProtocol.handler = nil
     }
 
+    func testMoveAndReverseSecondDuplicatePreserveRequestAndRewind() throws {
+        let a = try JSONDecoder().decode(MusicTrack.self, from: musicJSON(trackJSON()))
+        let b = try JSONDecoder().decode(MusicTrack.self, from: musicJSON(trackJSON(id: musicTrackTwoID)))
+        let entries = [
+            MusicQueueEntry(kind: "track", itemID: a.id),
+            MusicQueueEntry(kind: "track", itemID: b.id),
+            MusicQueueEntry(kind: "acquisition", requestID: UUID().uuidString),
+            MusicQueueEntry(kind: "track", itemID: b.id),
+            MusicQueueEntry(kind: "track", itemID: a.id, provenance: .init(reason: .sameArtist))
+        ]
+        var saved = MusicListeningSnapshot(revision: 5, queue: [a, b, b, a], currentIndex: 0,
+                                           positionSeconds: 48, entries: entries, entryIndex: 0)
+        XCTAssertFalse(saved.moveUpcoming(from: 3, to: 1))
+        XCTAssertTrue(saved.moveUpcoming(from: 3, to: 2))
+        XCTAssertEqual(saved.queue, [a, b, a, b])
+        XCTAssertEqual(saved.entries[3].provenance?.reason, .sameArtist)
+        saved.positionSeconds = 3
+        XCTAssertTrue(saved.moveUpcoming(from: 2, to: 3))
+        XCTAssertEqual(saved.entries, entries)
+        XCTAssertEqual(saved.queue, [a, b, b, a])
+        XCTAssertEqual(saved.currentIndex, 0)
+        XCTAssertEqual(saved.positionSeconds, 3)
+        saved.currentIndex = 2
+        XCTAssertFalse(saved.moveUpcoming(from: 3, to: 2))
+    }
+
     func testHomeCapabilityFallsBackWithoutTouchingSavedQueue() async throws {
         let requests = MusicRequests()
         let library = library()
@@ -86,9 +112,13 @@ final class LuminaMusicLibraryTests: XCTestCase {
         let generated = MusicQueueEntry(kind: "track", itemID: musicTrackTwoID, provenance: .init(reason: .sharedGenre))
         let saved = try await library.saveSession(itemIDs: [musicTrackID, musicTrackTwoID], currentIndex: 0,
             positionSeconds: 23, repeatMode: "off", shuffle: false, baseRevision: 2,
-            entries: [.init(kind: "track", itemID: musicTrackID), generated], entryIndex: 0)
+            entries: [.init(kind: "track", itemID: musicTrackID), generated], entryIndex: 0, occurrenceIDs: ["manual", nil])
         XCTAssertEqual(saved.entries[1].provenance, generated.provenance)
-        let entries = try XCTUnwrap(try musicBody(requests.all[4])["entries"] as? [[String: Any]])
+        let body = try musicBody(requests.all[4])
+        let occurrences = try XCTUnwrap(body["occurrence_ids"] as? [Any])
+        XCTAssertEqual(occurrences.first as? String, "manual")
+        XCTAssertTrue(occurrences.last is NSNull)
+        let entries = try XCTUnwrap(body["entries"] as? [[String: Any]])
         XCTAssertNil(entries[0]["provenance"])
         XCTAssertEqual(entries[1]["provenance"] as? [String: String], ["source": "contextual_mix", "reason": "shared_genre"])
 
@@ -311,6 +341,8 @@ final class LuminaMusicLibraryTests: XCTestCase {
         XCTAssertEqual(rewound.positionSeconds, 7)
         XCTAssertEqual(rewound.revision, 2)
         let write = try musicBody(requests.all[1])
+        XCTAssertNil(write["occurrence_ids"])
+        XCTAssertNil(rewound.undoSummary)
         XCTAssertEqual(write["item_ids"] as? [String], ids)
         XCTAssertEqual(write["current_index"] as? Int, 2)
         XCTAssertEqual(write["position_seconds"] as? Double, 7)
@@ -324,6 +356,61 @@ final class LuminaMusicLibraryTests: XCTestCase {
             XCTAssertEqual(current.positionSeconds, 7)
             XCTAssertEqual(current.revision, 2)
         }
+    }
+
+    func testQueueUndoUsesCheckpointRevisionAndLogicalOccurrencesAndSurfacesRace() async throws {
+        let requests = MusicRequests()
+        let library = library()
+        library.configure(session: session())
+        MusicURLProtocol.handler = { transport in
+            let request = transport.request
+            requests.append(request)
+            var saved = snapshotJSON(revision: 8, position: 3)
+            saved["occurrence_ids"] = ["second", "middle", "first"]
+            saved["queue_generation"] = 7
+            saved["undo_summary"] = "Reordered queue"
+            if request.httpMethod == "PUT" {
+                transport.respond(saved)
+            } else if requests.all.count == 2 {
+                saved["revision"] = 9
+                saved["queue_generation"] = 9
+                saved["occurrence_ids"] = ["first", "middle", "second"]
+                saved["current_index"] = 0
+                saved["undo_summary"] = NSNull()
+                transport.respond(saved)
+            } else {
+                saved["revision"] = 10
+                transport.respond(["detail": ["session": saved]], status: 409)
+            }
+        }
+        let ids = [musicTrackID, musicTrackTwoID, musicTrackID]
+        let saved = try await library.saveSession(itemIDs: ids, currentIndex: 2, positionSeconds: 3,
+            repeatMode: "all", shuffle: true, baseRevision: 7, occurrenceIDs: ["second", "middle", "first"])
+        let checkpoint = try JSONDecoder().decode(MusicListeningSnapshot.self, from: JSONEncoder().encode(saved))
+        XCTAssertEqual(checkpoint.undoSummary, "Reordered queue")
+        XCTAssertEqual(checkpoint.occurrenceIDs, ["second", "middle", "first"])
+        let generation = try XCTUnwrap(checkpoint.queueGeneration)
+        let restored = try await library.undoQueueEdit(baseRevision: checkpoint.revision, queueGeneration: generation)
+        XCTAssertEqual(restored.revision, 9)
+        XCTAssertEqual(restored.positionSeconds, 3)
+        XCTAssertEqual(restored.currentIndex, 0)
+        XCTAssertEqual(restored.occurrenceIDs?.first, "first")
+        XCTAssertNil(restored.undoSummary)
+        let put = try musicBody(requests.all[0])
+        XCTAssertEqual(put["occurrence_ids"] as? [String], checkpoint.occurrenceIDs)
+        let undo = requests.all[1]
+        XCTAssertEqual(undo.httpMethod, "POST")
+        XCTAssertEqual(undo.url?.path, "/Lumina/Music/session/undo")
+        XCTAssertEqual(try musicBody(undo) as? [String: Int], ["base_revision": 8, "queue_generation": 7])
+        do {
+            _ = try await library.undoQueueEdit(baseRevision: 8, queueGeneration: 7)
+            XCTFail("A stale Undo must surface the competing edit")
+        } catch MusicAPIError.conflict(let latest) {
+            XCTAssertEqual(latest.revision, 10)
+            XCTAssertEqual(latest.occurrenceIDs, checkpoint.occurrenceIDs)
+            XCTAssertEqual(latest.undoSummary, "Reordered queue")
+        }
+        XCTAssertEqual(requests.all.count, 3)
     }
 
     func testAccountSwitchRejectsLateResponseAndCheckpointsStayOwnerScopedWithoutURLs() async throws {
@@ -453,6 +540,29 @@ final class LuminaMusicLibraryTests: XCTestCase {
         XCTAssertEqual(restored.cachedSession?.revision, 5, "A late disk read must not replace an accepted in-memory checkpoint")
         XCTAssertEqual(restored.cachedLyrics(for: track.nativeID)?.plain, "Cached lyrics")
         XCTAssertEqual(restored.cachedLyrics(for: secondTrack.nativeID)?.plain, "Later lyrics")
+
+        let pending = PendingMusicResponse()
+        let started = expectation(description: "Lyrics refresh started")
+        MusicURLProtocol.handler = { transport in
+            pending.set(transport)
+            started.fulfill()
+        }
+        let refresh = Task { try await restored.lyrics(for: track.mediaItem, retry: true) }
+        await fulfillment(of: [started], timeout: 10)
+        restored.configure(session: LuminaSession(serverURL: alice.serverURL, accessToken: alice.accessToken,
+                                                 userID: alice.userID, username: alice.username,
+                                                 serverName: alice.serverName, deviceID: "replacement-device"))
+        pending.respond(["plain": "Obsolete lyrics", "cues": [], "source": "fixture"])
+        do {
+            _ = try await refresh.value
+            XCTFail("A response from the old device binding must be discarded")
+        } catch is CancellationError {}
+        await restored.waitForPersistentCache()
+        XCTAssertEqual(restored.cachedLyrics(for: track.nativeID)?.plain, "Cached lyrics")
+        restored.configure(session: session(user: "bob"))
+        await restored.waitForPersistentCache()
+        XCTAssertNil(restored.cachedLyrics(for: track.nativeID))
+        XCTAssertNil(restored.cachedSession)
     }
 
     func testLatePersistedQueueDoesNotReplaceForegroundTrackMetadata() async throws {

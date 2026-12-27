@@ -229,7 +229,7 @@ export class MusicStream {
     if (!url) throw new Error('This track has no compatible streaming source.');
     this.fallbackAttempted = mode === 'fallback';
     this.pendingPosition = finitePosition(position);
-    this.setState({ index, position: this.pendingPosition, duration: 0, playing: false, loading: true, error: null, playbackMode: mode });
+    this.setState({ index, position: this.pendingPosition, duration: 0, playing: false, loading: true, error: null, playbackMode: undefined });
     const request = new AbortController();
     this.request?.abort();
     this.request = request;
@@ -312,7 +312,7 @@ export class MusicStream {
       ? error as Error & { status?: number }
       : new Error('This track is unavailable.');
     this.audio.pause();
-    this.setState({ playing: false, loading: false, error: failure.message });
+    this.setState({ playing: false, loading: false, playbackMode: undefined, error: failure.message });
     if (failure.status === 401 || failure.status === 403) this.onAccessDenied?.(failure);
   }
 

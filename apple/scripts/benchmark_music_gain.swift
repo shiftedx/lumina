@@ -2,7 +2,7 @@ import Foundation
 
 // Compile alongside Core sources so this measures the actual cached gain policy:
 // swiftc -swift-version 6 -O -parse-as-library Core/Sources/LuminaCore/*.swift scripts/benchmark_music_gain.swift -o /tmp/lumina-gain-benchmark
-// /tmp/lumina-gain-benchmark
+// /tmp/lumina-gain-benchmark [--json]  (raw batches in milliseconds)
 @main
 struct MusicGainBenchmark {
     @inline(never)
@@ -23,6 +23,8 @@ struct MusicGainBenchmark {
             """.utf8)
         let track = try JSONDecoder().decode(MusicTrack.self, from: data)
         let clock = ContinuousClock()
+        let raw = CommandLine.arguments.dropFirst().contains("--json")
+        var batches: [[String: Any]] = []
         var checksum: Float = 0
         for count in [100, 1_000, 10_000] {
             let tracks = (0..<count).map { index in
@@ -41,8 +43,22 @@ struct MusicGainBenchmark {
                 }
                 previous.append(seconds(before)); cached.append(seconds(after))
             }
+            if raw {
+                batches.append([
+                    "tracks": count,
+                    "applications_per_batch": 1_000,
+                    "previous_ms": previous.map { $0 * 1_000 },
+                    "cached_including_rebuild_ms": cached.map { $0 * 1_000 },
+                ])
+                continue
+            }
             let old = previous.sorted()[2] * 1_000, new = cached.sorted()[2] * 1_000
             print("\(count) tracks; 1000 gain applications; median of 5; previous=\(old) ms; cached incl. rebuild=\(new) ms")
+        }
+        if raw {
+            let result: [String: Any] = ["batches": batches, "checksum": checksum]
+            print(String(decoding: try JSONSerialization.data(withJSONObject: result, options: .sortedKeys), as: UTF8.self))
+            return
         }
         print("checksum=\(checksum)")
     }

@@ -25,6 +25,11 @@ final class MusicPlaybackPolicyTests: XCTestCase {
         XCTAssertEqual(MusicPlaybackPolicy.queueGains([first, second], enabled: true, shuffle: false), [album, album])
         XCTAssertEqual(MusicPlaybackPolicy.queueGains([second, first], enabled: true, shuffle: false), [track, track])
         XCTAssertEqual(MusicPlaybackPolicy.queueGains([first, second], enabled: true, shuffle: true), [track, track])
+        second.peak = 2
+        XCTAssertEqual(MusicPlaybackPolicy.queueGains([first, second], enabled: true, shuffle: false), [0.5, 0.5])
+        second.peak = nil
+        XCTAssertEqual(MusicPlaybackPolicy.gain(enabled: true, manual: true, trackGain: 6,
+            albumGain: nil, peak: nil, albumPeak: nil, sequentialAlbum: true), 1)
         second.gainIsManual = true
         XCTAssertEqual(MusicPlaybackPolicy.queueGains([first, second], enabled: true, shuffle: false), [album, track])
         XCTAssertEqual(MusicPlaybackPolicy.queueGains([first, second], enabled: false, shuffle: false), [1, 1])

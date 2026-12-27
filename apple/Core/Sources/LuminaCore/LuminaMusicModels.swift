@@ -174,10 +174,42 @@ public struct MusicListeningSnapshot: Codable, Sendable {
     public var shuffle: Bool
     public var activeOutput: MusicOutput
     public var updatedAt: String?
+    public var occurrenceIDs: [String]?
+    public var queueGeneration: Int?
+    public var undoSummary: String?
     public var removedCount: Int
     public var entries: [MusicQueueEntry]
     public var entryIndex: Int?
     public var unavailablePolicy: String
+
+    /// Flat playback positions can skip waiting requests or span a resolved album.
+    public func logicalEntry(at position: Int) -> Int? {
+        var offset = 0
+        for (index, entry) in entries.enumerated() {
+            let count = entry.tracks?.count ?? (entry.kind == "track" ? 1 : 0)
+            if position >= offset && position < offset + count { return index }
+            offset += count
+        }
+        return nil
+    }
+
+    public mutating func moveUpcoming(from: Int, to: Int) -> Bool {
+        guard from != to, queue.indices.contains(from), queue.indices.contains(to),
+              min(from, to) > (currentIndex ?? -1) else { return false }
+        if !entries.isEmpty {
+            guard let source = logicalEntry(at: from), let target = logicalEntry(at: to),
+                  min(source, target) > (entryIndex ?? -1),
+                  entries[min(source, target)...max(source, target)].allSatisfy({
+                      $0.kind == "track" && ($0.tracks?.count ?? 1) == 1
+                  }) else { return false }
+            let entry = entries.remove(at: source)
+            entries.insert(entry, at: target)
+        }
+        let track = queue.remove(at: from)
+        queue.insert(track, at: to)
+        return true
+    }
+
     public init(revision: Int = 0, queue: [MusicTrack] = [], currentIndex: Int? = nil, positionSeconds: Double = 0, repeatMode: String = "off", shuffle: Bool = false, activeOutput: MusicOutput = .init(), entries: [MusicQueueEntry] = [], entryIndex: Int? = nil, unavailablePolicy: String = "skip") {
         self.revision = revision; self.queue = queue; self.currentIndex = currentIndex
         self.positionSeconds = positionSeconds; self.repeatMode = repeatMode; self.shuffle = shuffle
@@ -186,6 +218,7 @@ public struct MusicListeningSnapshot: Codable, Sendable {
     }
     enum CodingKeys: String, CodingKey {
         case revision, queue, shuffle, entries
+        case occurrenceIDs = "occurrence_ids", queueGeneration = "queue_generation", undoSummary = "undo_summary"
         case currentIndex = "current_index", positionSeconds = "position_seconds", repeatMode = "repeat"
         case activeOutput = "active_output", updatedAt = "updated_at", removedCount = "removed_count"
         case entryIndex = "entry_index", unavailablePolicy = "unavailable_policy"
@@ -212,6 +245,12 @@ public struct MusicListeningSnapshot: Codable, Sendable {
         removedCount = try values.decodeIfPresent(Int.self, forKey: .removedCount) ?? 0
         entries = try values.decodeIfPresent([MusicQueueEntry].self, forKey: .entries) ?? []
         entryIndex = try values.decodeIfPresent(Int.self, forKey: .entryIndex)
+        if let ids = try values.decodeIfPresent([String].self, forKey: .occurrenceIDs),
+           ids.count == (entries.isEmpty ? queue.count : entries.count), Set(ids).count == ids.count {
+            occurrenceIDs = ids
+            queueGeneration = try values.decodeIfPresent(Int.self, forKey: .queueGeneration)
+            undoSummary = try values.decodeIfPresent(String.self, forKey: .undoSummary)
+        }
         unavailablePolicy = try values.decodeIfPresent(String.self, forKey: .unavailablePolicy) ?? "skip"
     }
 }

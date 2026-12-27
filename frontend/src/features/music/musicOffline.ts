@@ -1,13 +1,13 @@
 import type { MusicLyrics, MusicTrack } from './musicTypes';
-import { requireOwner, setLastOfflineOwner, write, type OfflineTrack } from './musicOfflineStore';
+import { MAX_OFFLINE_AUDIO_BYTES, lastOfflineOwner, recognizableAudio, offlineDownloadSignal, requireOwner, setLastOfflineOwner, write, type OfflineTrack } from './musicOfflineStore';
 
 export {
   OFFLINE_DATABASE_NAME, OFFLINE_STORE_NAME, OFFLINE_SHELL_MESSAGE, OFFLINE_SHELL_READY, OFFLINE_SHELL_ERROR,
   clearOfflineMusic, enableOfflineShell, lastOfflineOwner, offlineOwners, offlineTrack, offlineTrackCount,
-  offlineTracks, removeOfflineTrack, type OfflineTrack,
+  offlineInventory, type OfflineInventoryItem, offlineTracks, removeOfflineTrack, type OfflineTrack,
 } from './musicOfflineStore';
 
-export const MAX_OFFLINE_AUDIO_BYTES = 128 * 1024 * 1024;
+export { MAX_OFFLINE_AUDIO_BYTES } from './musicOfflineStore';
 export const MAX_OFFLINE_ARTWORK_BYTES = 2 * 1024 * 1024;
 
 function abortError(): Error {
@@ -27,7 +27,7 @@ function isAbortError(error: unknown): boolean {
 }
 
 type DownloadedBody = { bytes: ArrayBuffer; contentType: string };
-type OfflineAudioDelivery = DownloadedBody & { codec: string | null; sampleRate: number | null; bitDepth: number | null; channels: number | null };
+type OfflineAudioDelivery = DownloadedBody & { compatible?: boolean; codec: string | null; sampleRate: number | null; bitDepth: number | null; channels: number | null };
 
 const PRIVATE_QUERY_KEY = /^(?:token|auth|credential|cookie|session|ticket|sig|signature|secret|password|api[_-]?key|jwt)$/i;
 const SERVER_FALLBACK_CODECS = new Set(['aiff', 'aif', 'aifc', 'alac', 'dsd', 'dsf', 'dff']);
@@ -56,14 +56,24 @@ async function boundedResponse(url: string, signal: AbortSignal, maxBytes: numbe
     throw tooLarge(label, maxBytes);
   }
 
+  function verifyLength(size: number) {
+    if (response.status === 206 || (contentLength > 0 && !response.headers.has('content-encoding') && size !== contentLength)) {
+      throw new Error(`${label} download was incomplete. Try again.`);
+    }
+  }
+
   if (!response.body) {
     const bytes = await response.arrayBuffer();
     assertNotAborted(signal);
     if (bytes.byteLength > maxBytes) throw tooLarge(label, maxBytes);
+    verifyLength(bytes.byteLength);
     return { bytes, contentType: response.headers.get('content-type') || '' };
   }
 
   const reader = response.body.getReader();
+  // Fill the v1 record directly when the response has an exact decoded length.
+  const buffer = Number.isSafeInteger(contentLength) && contentLength > 0 && !response.headers.has('content-encoding')
+    ? new Uint8Array(contentLength) : null;
   const chunks: Uint8Array[] = [];
   let total = 0;
   let finished = false;
@@ -84,7 +94,10 @@ async function boundedResponse(url: string, signal: AbortSignal, maxBytes: numbe
         finished = true;
         throw tooLarge(label, maxBytes);
       }
-      chunks.push(result.value.slice());
+      if (buffer) {
+        if (total > buffer.length) verifyLength(total);
+        buffer.set(result.value, total - result.value.byteLength);
+      } else chunks.push(result.value.slice());
     }
   } catch (error) {
     if (signal.aborted && !isAbortError(error)) throw abortError();
@@ -95,7 +108,8 @@ async function boundedResponse(url: string, signal: AbortSignal, maxBytes: numbe
     try { reader.releaseLock(); } catch { /* already released by the stream */ }
   }
 
-  const bytes = new Uint8Array(total);
+  verifyLength(total);
+  const bytes = buffer ?? new Uint8Array(total);
   let offset = 0;
   for (const chunk of chunks) {
     bytes.set(chunk, offset);
@@ -135,17 +149,6 @@ function playableMime(track: MusicTrack, contentType: string): string {
   if (codec.includes('aac') || codec.includes('m4a')) return 'audio/mp4';
   if (codec.includes('pcm') || codec.includes('wav')) return 'audio/wav';
   return declared;
-}
-
-function recognizableAudio(bytes: ArrayBuffer): boolean {
-  const data = new Uint8Array(bytes, 0, Math.min(bytes.byteLength, 16));
-  const ascii = (start: number, length: number) => String.fromCharCode(...data.slice(start, start + length));
-  if (data.length >= 12 && ascii(0, 4) === 'RIFF' && ascii(8, 4) === 'WAVE') return true;
-  if (data.length >= 4 && ['fLaC', 'OggS'].includes(ascii(0, 4))) return true;
-  if (data.length >= 4 && data[0] === 0x1a && data[1] === 0x45 && data[2] === 0xdf && data[3] === 0xa3) return true;
-  if (data.length >= 12 && ascii(4, 4) === 'ftyp') return true;
-  if (data.length >= 3 && ascii(0, 3) === 'ID3') return true;
-  return data.length >= 2 && data[0] === 0xff && (data[1] & 0xe0) === 0xe0;
 }
 
 function assertBrowserPlayable(track: MusicTrack, downloaded: DownloadedBody): void {
@@ -221,7 +224,7 @@ async function offlineAudio(track: MusicTrack, signal: AbortSignal): Promise<Off
     const fallback = await boundedResponse(audioDownloadUrl(track, true), signal, MAX_OFFLINE_AUDIO_BYTES, 'Compatible audio');
     const delivery = parseWavDelivery(fallback);
     assertBrowserPlayable({ ...track, codec: delivery.codec }, fallback);
-    return delivery;
+    return { ...delivery, compatible: true };
   } catch (error) {
     if (signal.aborted || isAbortError(error)) throw abortError();
     if (nativeFailure) throw new Error(`${nativeFailure instanceof Error ? nativeFailure.message : 'The source audio is unsupported'} Compatible fallback failed: ${error instanceof Error ? error.message : 'unknown audio error'}`);
@@ -245,7 +248,9 @@ function offlineManifest(track: MusicTrack, delivery: OfflineAudioDelivery): Mus
 
 export async function saveOfflineTrack(owner: string, track: MusicTrack, signal: AbortSignal, lyrics?: MusicLyrics | null): Promise<void> {
   requireOwner(owner);
+  signal = offlineDownloadSignal(owner, signal);
   assertNotAborted(signal);
+  const initialOwner = lastOfflineOwner();
   const delivery = await offlineAudio(track, signal);
   const audio = delivery.bytes;
   let artwork: string | null = null;
@@ -258,23 +263,41 @@ export async function saveOfflineTrack(owner: string, track: MusicTrack, signal:
   const artworkBytes = artwork ? Math.ceil(artwork.length * 0.75) : 0;
   const required = audio.byteLength + artworkBytes;
   if (estimate?.quota !== undefined && Number.isFinite(estimate.quota) && estimate.quota - (estimate.usage ?? 0) < required) {
-    throw new Error('There is not enough offline storage for this track.');
+    throw new Error('There is not enough offline storage for this track. Free browser storage and retry.');
   }
 
   assertNotAborted(signal);
   const savedTrack = offlineManifest(track, delivery);
-  await write((store) => store.put({
+  const record = {
     key: `${owner}:${track.id}`,
     owner,
     track: savedTrack,
+    expectedBytes: audio.byteLength,
+    compatible: delivery.compatible,
     audio,
     artwork,
     lyrics: lyrics ?? null,
     savedAt: Date.now(),
-  } satisfies OfflineTrack));
-  if (signal.aborted) {
-    await write((store) => store.delete(`${owner}:${track.id}`));
-    throw abortError();
-  }
-  setLastOfflineOwner(owner);
+  } satisfies OfflineTrack;
+  const switched = () => {
+    const current = lastOfflineOwner();
+    return current !== initialOwner && current !== owner;
+  };
+  if (switched()) throw abortError();
+  await write((store, rejectWrite) => {
+    const previous = store.get(record.key);
+    previous.onsuccess = () => {
+      const row: OfflineTrack | undefined = previous.result;
+      if (signal.aborted || switched()) return rejectWrite(abortError());
+      const removedIds = row?.owner === owner && row.track?.album_id === track.album_id ? row.removedIds : undefined;
+      try {
+        const put = store.put({ ...record, removedIds });
+        put.onsuccess = () => {
+          if (switched()) rejectWrite(abortError());
+        };
+      } catch (error) { rejectWrite(error); }
+    };
+  }, signal);
+  if (switched()) throw abortError();
+  if (lastOfflineOwner() === initialOwner) setLastOfflineOwner(owner);
 }

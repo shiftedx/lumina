@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import evidenceFixtures from './musicEvidence.fixture.json';
 import type { MusicEvidence } from './musicTypes';
 import type { MusicEngineState, MusicSource } from './musicEngine';
-import { MAX_AUDIO_BYTES, MAX_DECODED_AUDIO_BYTES, MusicEngine, playbackEvidence, withMusicRoute } from './musicEngine';
+import { MAX_AUDIO_BYTES, MAX_DECODED_AUDIO_BYTES, MusicEngine, musicOutput, playbackEvidence, withMusicRoute } from './musicEngine';
 
 it('shares native playback facts and drops both route observations on loss or transfer', () => {
   const assets: Record<string, MusicEvidence['delivered']> = {
@@ -103,6 +103,36 @@ async function settle(): Promise<void> {
 }
 
 describe('MusicEngine', () => {
+  it('reports the decoded PCM buffer independently of source metadata and the clock', async () => {
+    const fake = fakeAudio();
+    vi.mocked(fake.context.decodeAudioData).mockResolvedValueOnce({ duration: 5, sampleRate: 48000 } as AudioBuffer);
+    const engine = new MusicEngine({ onChange: () => undefined, createContext: () => fake.context, getAudio: loader() });
+    await engine.play([{ ...track('a'), sampleRate: 96000 }]);
+    engine.pause();
+    expect(musicOutput(engine.getState(), false, false, null)).toMatchObject({
+      processing: 'Gapless buffer · 48 kHz PCM', system: 'Unknown', receiver: 'Unknown',
+    });
+    engine.dispose();
+  });
+
+  it('compares the active FLAC header with decoded PCM and clears it on replacement', async () => {
+    const fake = fakeAudio();
+    vi.mocked(fake.context.decodeAudioData).mockResolvedValue({ duration: 5, sampleRate: 48000 } as AudioBuffer);
+    const header = new DataView(new ArrayBuffer(42));
+    header.setUint32(0, 0x664c6143);
+    header.setUint32(4, 0x80000022);
+    header.setUint32(18, 96000 << 12);
+    const engine = new MusicEngine({ onChange: () => undefined, createContext: () => fake.context,
+      getAudio: async ({ id }) => id === 'a' ? header.buffer : new ArrayBuffer(1) });
+    await engine.play([track('a')]);
+    engine.pause();
+    expect(musicOutput(engine.getState(), false, false, 44100).processing).toBe('96 kHz FLAC → 48 kHz PCM buffer');
+    expect(musicOutput(engine.getState(), true, false, 44100).processing).toBe('Unknown');
+    await engine.play([track('b')]);
+    expect(musicOutput(engine.getState(), false, false, 44100).processing).toBe('Gapless buffer · 48 kHz PCM');
+    engine.dispose();
+  });
+
   it('keeps cached rendition metadata out of source evidence across seeks', async () => {
     const fake = fakeAudio();
     const engine = new MusicEngine({ createContext: () => fake.context, onChange: () => undefined,
@@ -137,6 +167,7 @@ describe('MusicEngine', () => {
     });
     const engine = new MusicEngine({
       onChange: () => undefined,
+      gainFor: (index) => index === 0 ? 0.5 : 0.25,
       createContext: () => {
         events.push('context');
         return fake.context;
@@ -147,7 +178,8 @@ describe('MusicEngine', () => {
       },
     });
 
-    await engine.play([track('a'), track('b')], 0, 2);
+    await engine.play([track('a'), { ...track('b'), sampleRate: 44100, channels: 1 }], 0, 2);
+    expect(engine.getState().boundary).toBe('preparing');
     await settle();
 
     expect(events.slice(0, 4)).toEqual(['context', 'resume', 'audio:a:running', 'audio:b:running']);
@@ -155,10 +187,14 @@ describe('MusicEngine', () => {
     expect(fake.sources[0].start).toHaveBeenCalledWith(10, 2);
     // 10 + (5 seconds - the 2-second starting offset), not a wall-clock estimate.
     expect(fake.sources[1].start).toHaveBeenCalledWith(13, 0);
-    expect(engine.getState().index).toBe(0);
+    expect(engine.getState()).toMatchObject({ index: 0, boundary: 'ready' });
+    expect(fake.gains[3].gain.value).toBe(0.5);
+    expect(engine.getEvidence()?.gainLinear.value).toBe(0.5);
+    expect(fake.gains[5].gain.value).toBe(0.25);
 
     fake.sources[0].onended?.();
-    expect(engine.getState()).toMatchObject({ index: 1, position: 0, duration: 4, playing: true, loading: false });
+    expect(engine.getEvidence()?.gainLinear.value).toBe(0.25);
+    expect(engine.getState()).toMatchObject({ index: 1, boundary: 'ineligible', boundaryReason: 'queue end', position: 0, duration: 4, playing: true, loading: false });
   });
 
   it('keeps default gapless timing and starts decoded-buffer crossfade before the boundary', async () => {
@@ -172,8 +208,16 @@ describe('MusicEngine', () => {
     await settle();
     const fadingSource = fake.sources.find((source) => source.start.mock.calls.some(([at]) => at === 17));
     expect(fadingSource?.start).toHaveBeenCalledWith(17, 0);
-    engine.setCrossfade(0);
+    expect(engine.getState()).toMatchObject({ boundary: 'ineligible', boundaryReason: 'crossfade' });
+    engine.replaceUpcoming([track('a')]);
+    expect(engine.getState().boundaryReason).toBe('queue end');
     expect(fadingSource?.stop).toHaveBeenCalled();
+    engine.replaceUpcoming([track('a'), track('b')]);
+    await settle();
+    const restored = fake.sources.at(-1);
+    engine.setCrossfade(0);
+    expect(restored?.stop).toHaveBeenCalled();
+    expect(engine.getState().boundary).toBe('ready');
     engine.dispose();
   });
 
@@ -400,6 +444,23 @@ describe('MusicEngine', () => {
     expect(loaded).toEqual(['a', 'b', 'c', 'a']);
     expect(fake.sources[3].start).toHaveBeenCalledWith(22, 0);
     expect(fake.sources).toHaveLength(4);
+    engine.dispose();
+  });
+
+  it('cuts off Repeat All at Wait without even requesting a wrap', async () => {
+    const fake = fakeAudio({ a: 5, b: 4, c: 3 });
+    const getAudio = vi.fn(loader());
+    const engine = new MusicEngine({ onChange: () => undefined, createContext: () => fake.context, getAudio });
+    engine.setRepeat('all');
+    await engine.play([track('a'), track('b'), track('c')], 1);
+    await settle();
+    engine.replaceUpcoming([track('a'), track('b')], 'off');
+    expect(engine.getState().boundaryReason).toBe('queue end');
+    fake.context.currentTime = 14;
+    fake.sources[0].onended?.();
+    await settle();
+    expect(getAudio.mock.calls.map(([source]) => source.id)).toEqual(['b', 'c']);
+    expect(engine.getState().playing).toBe(false);
     engine.dispose();
   });
 
@@ -660,4 +721,20 @@ describe('MusicEngine', () => {
     expect(engine.getState()).toMatchObject({ index: 1, playing: true, error: null });
     engine.dispose();
   });
+});
+
+it('keeps a browser clock separate from system and receiver evidence across transfers', () => {
+  const state: MusicEngineState = { index: 0, position: 3, duration: 5, playing: false,
+    loading: false, error: null, playbackMode: 'native' };
+  expect(musicOutput(state, false, false, 48000)).toEqual({
+    delivery: 'Original audio', processing: 'Gapless buffer',
+    system: '48 kHz browser clock · system rate unknown', receiver: 'Unknown',
+  });
+  expect(musicOutput(state, true, false, 48000)).toEqual({
+    delivery: 'Sonos · format unknown', processing: 'Unknown', system: 'Unknown', receiver: 'Unknown',
+  });
+  expect(musicOutput({ ...state, loading: true }, false, false, 48000)).toMatchObject({
+    delivery: 'Pending', system: 'Unknown',
+  });
+  expect(musicOutput({ ...state, playbackMode: undefined }, false, false, 48000).delivery).toBe('Unknown');
 });

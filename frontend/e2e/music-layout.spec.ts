@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { expect, test } from '@playwright/test';
 import { albumSummary } from '../src/test/galleryFixtures';
 import { mockApi, signIn } from './lumina-mock';
+import { mockMusic } from './music-mock';
 import { mockGalleryWall, mockLibrarySections } from './gallery-mock';
 
 test('albums use the artist wall width, show recent items and expose the full catalog', async ({ page }) => {
@@ -149,3 +150,49 @@ if (process.env.LUMINA_C3_STORYBOARD === '1') {
     });
   }
 }
+
+test.describe('listening room timeline', () => {
+  test.use({ hasTouch: true, reducedMotion: 'reduce' });
+
+  test('keeps a narrow room usable and cancels a browser touch without seeking', async ({ page, browserName }) => {
+    await page.setViewportSize({ width: 320, height: 640 });
+    await mockApi(page, { sidebar_collapsed: true });
+    await mockGalleryWall(page);
+    await mockMusic(page);
+    await page.goto('/audio/title/album-1');
+    await signIn(page);
+    await page.getByRole('button', { name: 'Play 1. Song 1, 1:30' }).click();
+    await page.getByRole('button', { name: 'Open listening room for Song 1' }).click();
+    const room = page.getByRole('dialog', { name: 'Listening room' });
+    await room.getByRole('button', { name: 'Pause music' }).click();
+    await expect(room.getByRole('button', { name: 'Play music' })).toBeVisible();
+    for (const name of ['Lyrics', 'Queue', 'Next track', 'Previous track']) {
+      const button = room.getByRole('button', { name, exact: true });
+      await button.scrollIntoViewIfNeeded();
+      await expect(button).toBeInViewport({ ratio: 0.99 });
+    }
+    const slider = room.getByRole('slider', { name: 'Track position' });
+    await slider.focus();
+    await slider.press('Home');
+    await expect(slider).toHaveValue('0');
+    await slider.scrollIntoViewIfNeeded();
+    if (browserName === 'chromium') {
+      const session = await page.context().newCDPSession(page);
+      const box = (await slider.boundingBox())!;
+      const touch = (fraction: number) => [{ x: box.x + box.width * fraction, y: box.y + box.height / 2 }];
+      await session.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: touch(0.05) });
+      await session.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: touch(0.7) });
+      await expect.poll(async () => Number(await slider.inputValue())).toBeGreaterThan(10);
+      await session.send('Input.dispatchTouchEvent', { type: 'touchCancel', touchPoints: [] });
+      await expect(slider).toHaveValue('0');
+      await session.detach();
+    }
+    await slider.press('ArrowRight');
+    await expect(slider).toBeFocused();
+    await expect(slider).toHaveValue('0.1');
+    await room.getByRole('button', { name: 'Queue', exact: true }).click();
+    await page.getByRole('dialog').getByRole('button', { name: 'Now playing' }).click();
+    await expect(slider).toHaveValue('0.1');
+    await expect(room.getByRole('heading', { name: 'Song 1' })).toBeVisible();
+  });
+});

@@ -91,6 +91,7 @@ let accessStopped = false;
 let lastCompleted: string | null = null;
 let sharedDirty = false;
 // Entry objects survive moves, including moves made while an insertion is saving.
+export const moveGenerations = new WeakMap<NonNullable<MusicSession['lastMove']>, number>();
 const occurrences = new WeakMap<MusicQueueEntry, string>();
 function queueHistory(snapshot: MusicSharedSnapshot, entries = snapshot.entries ?? state.sharedEntries): MusicSession['history'] {
   const ids = snapshot.occurrence_ids;
@@ -303,17 +304,25 @@ export async function syncMusicSharedSession(): Promise<void> {
     while (sharedQueued && state.owner && navigator.onLine && !accessStopped && state.sharedRevision !== null) {
       sharedQueued = false;
       const owner = state.owner, current = generation, submitted = localChange, payload = sharedPayload(state.sharedRevision);
-      const submittedEntries = state.sharedEntries;
+      const submittedEntries = state.sharedEntries, move = state.lastMove;
       try {
         const saved = await putMusicSharedSession(payload);
         if (current !== generation || owner !== state.owner) return;
+        // Only the first acknowledgment of this move can identify its inverse.
+        if (move && !moveGenerations.has(move) && saved.queue_generation === saved.revision && saved.undo_summary) {
+          moveGenerations.set(move, saved.revision);
+        }
         // Never replay a pending edit over a visibility change.
         if (saved.removed_count) {
           sharedQueued = false;
           emit({ message: 'Some queue entries are no longer available. Review the updated queue.' });
         } else if (submitted !== localChange) {
           // A newer edit or rewind owns the live cursor. Keep its entries and bind acknowledged IDs to the submitted objects.
-          emit({ history: queueHistory(saved, submittedEntries), sharedRevision: saved.revision });
+          const history = queueHistory(saved, submittedEntries);
+          if (history && (submittedEntries !== state.sharedEntries || payload.unavailable_policy !== state.unavailablePolicy)) {
+            history.summary = null;
+          }
+          emit({ history, sharedRevision: saved.revision });
           persist();
           continue;
         }
@@ -356,8 +365,35 @@ function markSharedDirty(): void {
 }
 
 export async function keepDeviceMusicSession(): Promise<void> {
-  if (!state.sharedConflict) return;
-  state = { ...state, history: undefined, sharedRevision: state.sharedConflict.revision, sharedConflict: null };
+  const conflict = state.sharedConflict;
+  if (!conflict) return;
+  const ids = conflict.occurrence_ids;
+  const entries = state.sharedEntries.length ? state.sharedEntries : trackRefs(state.queue);
+  let history: MusicSession['history'];
+  if (ids && conflict.queue_generation != null) {
+    const server = conflict.entries ?? trackRefs(conflict.queue);
+    const known = new Map(ids.map((id, index) => [id, server[index]]));
+    if (ids.length !== server.length || known.size !== ids.length) {
+      emit({ message: 'Server queue identities are inconsistent. Review the server queue.' });
+      return;
+    }
+    const unmatched = entries.filter(entry => {
+      const id = occurrences.get(entry);
+      const ref = id && known.get(id);
+      if (!id || !ref || !(entry.kind === 'track'
+        ? ref.kind === 'track' && ref.item_id === entry.item_id
+        : ref.kind === 'acquisition' && ref.request_id === entry.request_id)) return true;
+      known.delete(id);
+      return false;
+    });
+    if (unmatched.length && !window.confirm('Some queue entries cannot be matched to the server. Keep all device entries and assign new identities to unmatched entries?')) return;
+    unmatched.forEach(entry => occurrences.delete(entry));
+    history = { generation: conflict.queue_generation, remote: conflict.active_output.kind !== 'browser' };
+  } else if (state.history || ids || conflict.queue_generation != null) {
+    emit({ message: 'Server queue identities are missing. Review the server queue before continuing.' });
+    return;
+  }
+  state = { ...state, sharedEntries: entries, history, sharedRevision: conflict.revision, sharedConflict: null };
   sharedDirty = true;
   await syncMusicSharedSession();
 }

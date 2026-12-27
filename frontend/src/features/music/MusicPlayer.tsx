@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { ArrowDownToLine, ChevronDown, ChevronUp, ListMusic, Maximize2, Minimize2, Pause, Play, Repeat, SkipBack, SkipForward, Speaker, Volume2, X } from '../../luminaIcons';
 
-import { castMusic, controlMusicCast, discoverSonos, getMusicCastStatus, getMusicLyrics, getMusicQueue } from '../../api';
+import { castMusic, discoverSonos, getMusicCastStatus, getMusicLyrics, getMusicQueue } from '../../api';
 import { Menu } from '../../ui';
 import { Artwork } from '../../Artwork';
 import { formatDuration } from '../../utils';
@@ -10,9 +10,9 @@ import { musicOutput } from './musicOutput';
 import { MusicVideoRail } from './MusicExtras';
 import { MusicMixButton } from './MusicMix';
 import { useMusicRework } from './useMusicRework';
-import { captureCastLifecycle, musicCast, handleMusicCastStatusError, restoreMusicCast, setMusicCast, stopMusicCast, updateMusicCastStatus, useMusicCast, type MusicCastSession } from './musicCastControls';
+import { captureCastLifecycle, sendMusicCastControl, musicCast, handleMusicCastStatusError, restoreMusicCast, setMusicCast, stopMusicCast, updateMusicCastStatus, useMusicCast, type MusicCastSession } from './musicCastControls';
 import { enableOfflineShell, offlineTrack, saveOfflineTrack } from './musicOffline';
-import { acknowledgeMusicBrowserOutput, applyMusicSharedSnapshot, cancelMusicContinuation, closeMusic, currentMusicSampleRate, keepDeviceMusicSession, normalizeMusic, pauseMusic, playMusicQueue, reorderMusic, undoMusicMove, repeatMusic, resumeMusicFromCast, seekMusic, setMusicCrossfade, setMusicOwner, refreshMusicSharedSession, removeUpcomingMusicRecommendations, setMusicContinuation, setMusicSleepTimer, setMusicUnavailablePolicy, setMusicVolume, stepMusic, streamMusicCurrent, toggleMusic, useMusicSession, useServerMusicSession } from './musicPlayerSession';
+import { generation, acknowledgeMusicBrowserOutput, applyMusicSharedSnapshot, cancelMusicContinuation, closeMusic, currentMusicSampleRate, keepDeviceMusicSession, normalizeMusic, pauseMusic, playMusicQueue, reorderMusic, undoMusicMove, repeatMusic, resumeMusicFromCast, seekMusic, setMusicCrossfade, setMusicOwner, refreshMusicSharedSession, removeUpcomingMusicRecommendations, setMusicContinuation, setMusicSleepTimer, setMusicUnavailablePolicy, setMusicVolume, stepMusic, streamMusicCurrent, toggleMusic, useMusicSession, useServerMusicSession } from './musicPlayerSession';
 import type { MusicLyrics, MusicTrack, SonosSpeaker } from './musicTypes';
 import type { MusicSharedSnapshot } from './musicSharedSession';
 import './player.css';
@@ -146,7 +146,7 @@ export function MusicPlayer({ owner, hidden = false, navigationVisible = true, o
 
   function report(error: unknown) { setMessage(problem(error, 'Playback could not continue.')); }
   async function castControl(action: 'play' | 'pause' | 'next' | 'previous' | 'seek', value?: number) {
-    if (activeCast) { await controlMusicCast(activeCast.ticket, action, value); if (musicCast()?.ticket !== activeCast.ticket) return; if (action === 'play' || action === 'pause') setMusicCast({ ...activeCast, playing: action === 'play' }); if (action === 'seek' && value !== undefined) setMusicCast({ ...activeCast, position: value }); }
+    if (activeCast) await sendMusicCastControl(activeCast, action, value);
     else if (action === 'play') await toggleMusic(); else if (action === 'pause') pauseMusic(); else if (action === 'next') await stepMusic(1); else if (action === 'previous') await stepMusic(-1); else if (value !== undefined) await seekMusic(value);
   }
 
@@ -157,7 +157,7 @@ export function MusicPlayer({ owner, hidden = false, navigationVisible = true, o
     const actions: Array<[MediaSessionAction, MediaSessionActionHandler]> = [['play', () => { void castControl('play').catch(report); }], ['pause', () => { void castControl('pause').catch(report); }], ['nexttrack', () => { void castControl('next').catch(report); }], ['previoustrack', () => { void castControl('previous').catch(report); }], ['seekto', (details) => { if (details.seekTime !== undefined) void castControl('seek', details.seekTime).catch(report); }]];
     for (const [action, handler] of actions) { try { media.setActionHandler(action, handler); } catch { /* unsupported */ } }
     return () => { if (media.metadata !== metadata) return; media.metadata = null; media.playbackState = 'none'; try { media.setPositionState(); } catch { /* unsupported */ } for (const [action] of actions) { try { media.setActionHandler(action, null); } catch { /* unsupported */ } } };
-  }, [track?.id, playing, activeCast?.ticket]);
+  }, [track?.id, playing, activeCast?.ticket, activeCast?.index]);
   useEffect(() => { if (playing && duration && 'mediaSession' in navigator) try { navigator.mediaSession.setPositionState({ duration, position: Math.min(duration, position), playbackRate: 1 }); } catch { /* unsupported */ } }, [position, duration, playing]);
 
   async function discover() { setDiscovering(true); setMessage(null); try { setSpeakers(await discoverSonos()); } catch (error) { report(error); } finally { setDiscovering(false); } }
@@ -184,15 +184,24 @@ export function MusicPlayer({ owner, hidden = false, navigationVisible = true, o
     if (!activeCast) { await toggleMusic(); return; }
     const { index: castIndex, position: castPosition } = activeCast;
     const current = captureCastLifecycle();
-    await resumeMusicFromCast(queue, castIndex, castPosition);
+    const starting = resumeMusicFromCast(queue, castIndex, castPosition);
+    // Startup claims its playback generation synchronously.
+    const started = generation;
+    await starting;
+    const ownsOutput = () => {
+      const live = musicCast();
+      return current() && started === generation && live?.owner === activeCast.owner
+        && live.ticket === activeCast.ticket && live.index === castIndex;
+    };
     try {
-      if (!current()) return;
+      if (!ownsOutput()) throw new Error('The output changed during transfer.');
       await acknowledgeMusicBrowserOutput(activeCast.ticket);
+      if (!ownsOutput()) throw new Error('The output changed during transfer.');
     } catch (error) {
-      if (current()) pauseMusic();
+      if (started === generation) pauseMusic();
       throw error;
     }
-    if (current()) await stopMusicCast();
+    await stopMusicCast();
   }
 
   const selections = useMemo(() => ({ track: track ? [track] : [], album: track ? queue.filter((entry) => entry.album_id ? entry.album_id === track.album_id : entry.album === track.album && entry.artist === track.artist) : [], queue }), [track?.id, queue]);
@@ -361,7 +370,7 @@ function TrackPosition({ occurrence, duration, position, onSeek }: { occurrence:
   </label>;
 }
 
-function Volume({ cast, value, onError }: { cast: MusicCastSession | null; value: number; onError: (error: unknown) => void }) { return <label className="music-volume"><Volume2 aria-hidden="true" /><span className="sr-only">Music volume</span><input max="1" min="0" onChange={(event) => { const next = Number(event.target.value); if (cast) void controlMusicCast(cast.ticket, 'volume', Math.round(next * 100)).then(() => { if (musicCast()?.ticket === cast.ticket) setMusicCast({ ...cast, volume: next }); }).catch(onError); else setMusicVolume(next); }} step="0.01" type="range" value={value} /></label>; }
+function Volume({ cast, value, onError }: { cast: MusicCastSession | null; value: number; onError: (error: unknown) => void }) { return <label className="music-volume"><Volume2 aria-hidden="true" /><span className="sr-only">Music volume</span><input max="1" min="0" onChange={(event) => { const next = Number(event.target.value); if (cast) void sendMusicCastControl(cast, 'volume', next).catch(onError); else setMusicVolume(next); }} step="0.01" type="range" value={value} /></label>; }
 
 function OfflineActions({ currentSaved, progress, queueCount, albumCount, onCancel, onSave }: { currentSaved: boolean; progress: { scope: OfflineScope; done: number; total: number; preparing: boolean } | null; queueCount: number; albumCount: number; onCancel: () => void; onSave: (scope: OfflineScope) => void }) {
   const status = progress ? progress.preparing ? 'Checking saved tracks…' : `Saved ${progress.done} of ${progress.total}` : null;

@@ -20,7 +20,7 @@ let music: MusicSession;
 vi.mock('../../api', async (original) => ({ ...(await original<typeof import('../../api')>()), castMusic: mocks.cast, controlMusicCast: mocks.control, discoverSonos: mocks.speakers, getMusicCastStatus: mocks.status, getMusicLyrics: mocks.lyrics }));
 vi.mock('./musicOffline', () => ({ enableOfflineShell: mocks.shell, offlineTrack: mocks.cached, saveOfflineTrack: mocks.save }));
 vi.mock('./musicPlayerSession', () => ({
-  useMusicSession: () => music, currentMusicSampleRate: () => 48000, setMusicOwner: mocks.owner, closeMusic: mocks.close,
+  generation: 1, useMusicSession: () => music, currentMusicSampleRate: () => 48000, setMusicOwner: mocks.owner, closeMusic: mocks.close,
   normalizeMusic: vi.fn(), pauseMusic: mocks.pause, playMusicQueue: mocks.playQueue, reorderMusic: mocks.reorder, repeatMusic: mocks.repeat,
   cancelMusicContinuation: vi.fn(), setMusicContinuation: vi.fn(), removeUpcomingMusicRecommendations: vi.fn(),
   seekMusic: mocks.seek, setMusicVolume: mocks.volume, setMusicCrossfade: mocks.crossfade, setMusicSleepTimer: mocks.sleep, setMusicUnavailablePolicy: mocks.unavailablePolicy, refreshMusicSharedSession: mocks.refreshShared, stepMusic: mocks.step, streamMusicCurrent: mocks.stream, toggleMusic: mocks.toggle, useServerMusicSession: mocks.useServer, keepDeviceMusicSession: mocks.keepDevice, acknowledgeMusicBrowserOutput: mocks.acknowledgeBrowser, resumeMusicFromCast: mocks.resumeBrowser, applyMusicSharedSnapshot: mocks.applyShared,
@@ -430,10 +430,27 @@ describe('MusicPlayer', () => {
     expect(await screen.findAllByText('Speaker unavailable')).not.toHaveLength(0);
   });
 
+  it('pauses the started browser if the speaker is replaced during acknowledgement', async () => {
+    const source = { owner: 'member-a', ticket: 'ticket-1', name: 'Kitchen', playing: true, baseIndex: 0, index: 0, position: 12, duration: 180, volume: .4, queued: 3 };
+    setMusicCast(source);
+    mocks.acknowledgeBrowser.mockImplementationOnce(async () => setMusicCast({ ...source, ticket: 'replacement' }));
+    render(<MusicPlayer {...props} />);
+    await userEvent.click(screen.getByRole('button', { name: 'Choose audio output' }));
+    await userEvent.click(await screen.findByRole('button', { name: /This browser/ }));
+    expect(mocks.pause).toHaveBeenCalledOnce();
+    expect(musicCast()?.ticket).toBe('replacement');
+    expect(mocks.control).not.toHaveBeenCalled();
+  });
+
   it('hands playback back at the speaker current track and position', async () => {
     setMusicCast({ owner: 'member-a', ticket: 'ticket-1', name: 'Kitchen', playing: true, baseIndex: 0, index: 1, position: 40, duration: 180, volume: .4, queued: 3 });
     mocks.status.mockResolvedValue({ transport_state: 'PLAYING', track: { track_number: 2, position_seconds: 40, duration_seconds: 180 } });
+    let finishVolume!: () => void;
+    mocks.control.mockReturnValueOnce(new Promise<void>((resolve) => { finishVolume = resolve; }));
+    mocks.resumeBrowser.mockImplementationOnce(async () => { finishVolume(); });
     render(<MusicPlayer {...props} />);
+    fireEvent.change(screen.getByRole('slider', { name: 'Music volume' }), { target: { value: '0.7' } });
+    expect(mocks.control).toHaveBeenCalledWith('ticket-1', 'volume', 70);
     await userEvent.click(await screen.findByRole('button', { name: 'Choose audio output' }));
     await userEvent.click(await screen.findByRole('button', { name: /This browser/ }));
 

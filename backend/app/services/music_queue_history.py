@@ -115,6 +115,8 @@ def record(db: Session, user: User, revision: int, old: list[dict], old_policy: 
     if reset:
         ids = [uuid4().hex for _ in refs]
     elif supplied is not None:
+        if len(supplied) != len(after):
+            raise ValueError("Occurrence IDs must align with the queue")
         known = dict(zip(previous or [], before))
         used = [i for i in supplied if i is not None]
         if len(set(used)) != len(used) or any(i is not None and known.get(i) != key for i, key in zip(supplied, after)):

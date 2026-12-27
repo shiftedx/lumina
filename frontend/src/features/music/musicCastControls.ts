@@ -25,7 +25,7 @@ export async function pauseMusicCastForReturn(owner: string, index: number): Pro
     if (!stale()) handleMusicCastStatusError(source.ticket, error);
     throw error;
   }
-  const confirmed = statusSession(source, status);
+  const confirmed = statusSession(musicCast() ?? source, status);
   if (stale() || !confirmed || confirmed.playing || (status.transport_state ?? status.state) !== 'PAUSED_PLAYBACK' || status.playing === true) {
     throw new Error('The speaker has not confirmed Pause. Retry before returning here.');
   }
@@ -56,4 +56,17 @@ export function updateMusicCastStatus(ticket: string, raw: unknown): void {
   const confirmed = statusSession(current, raw);
   if (confirmed) replaceCurrent(confirmed, true);
   else replaceCurrent({ ...current, playing: false });
+}
+
+export async function sendMusicCastControl(source: MusicCastSession, action: 'volume' | 'seek' | 'play' | 'pause' | 'next' | 'previous', value?: number): Promise<void> {
+  const current = captureCastLifecycle();
+  await controlMusicCast(source.ticket, action, action === 'volume' && value !== undefined ? Math.round(value * 100) : value);
+  const live = musicCast();
+  if (!current() || live?.owner !== source.owner || live.ticket !== source.ticket) return;
+  if (action === 'next' || action === 'previous') return;
+  if (action === 'seek' && live.index !== source.index) return;
+  const updated = action === 'volume' ? { ...live, volume: value }
+    : action === 'seek' ? { ...live, position: value }
+    : { ...live, playing: action === 'play' };
+  if (validSession(updated)) replaceCurrent(updated);
 }

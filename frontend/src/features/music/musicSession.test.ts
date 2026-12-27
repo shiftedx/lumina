@@ -576,6 +576,60 @@ describe('musicSession', () => {
     expect(controller.play).toHaveBeenCalledTimes(1);
   });
 
+  it('does not undo a newer policy edit while a checkpoint drains', async () => {
+    const session = await loadSession();
+    session.setMusicOwner('member');
+    const snapshot: MusicSharedSnapshot = { revision: 5, queue: [track('a'), track('b')], current_index: 0, position_seconds: 12,
+      occurrence_ids: ['first', 'second'], queue_generation: 4, undo_summary: 'Reordered queue',
+      repeat: 'off', shuffle: false, active_output: { kind: 'browser' }, updated_at: null, removed_count: 0 };
+    session.applyMusicSharedSnapshot({ ...snapshot, revision: 4 });
+    mocks.putShared.mockResolvedValueOnce(snapshot);
+    await session.toggleMusic();
+    await vi.waitFor(() => expect(session.musicSession().sharedRevision).toBe(5));
+    let acknowledge!: (saved: MusicSharedSnapshot) => void;
+    mocks.putShared.mockImplementationOnce(() => new Promise(resolve => { acknowledge = resolve; }))
+      .mockResolvedValue({ ...snapshot, revision: 7, queue_generation: 7, unavailable_policy: 'wait', undo_summary: 'Changed waiting policy' });
+    await session.seekMusic(3);
+    void session.checkpointMusic();
+    expect(mocks.putShared).toHaveBeenLastCalledWith(expect.objectContaining({ position_seconds: 3 }));
+    session.undoMusicMove();
+    expect(session.musicSession().undoing).toBe(true);
+    session.setMusicUnavailablePolicy('wait');
+    acknowledge({ ...snapshot, revision: 6 });
+    await vi.waitFor(() => expect(session.musicSession().undoing).toBe(false));
+    expect(session.musicSession().history?.summary).toBe('Changed waiting policy');
+    expect(mocks.undoShared).not.toHaveBeenCalled();
+  });
+
+  it('keeps duplicate identities across a conflict and asks before replacing unmatched IDs', async () => {
+    const session = await loadSession();
+    session.setMusicOwner('member');
+    const snapshot: MusicSharedSnapshot = { revision: 5, queue: [track('a'), track('b'), track('b')], current_index: 0, position_seconds: 12,
+      occurrence_ids: ['first', 'middle', 'last'], queue_generation: 4,
+      repeat: 'off', shuffle: false, active_output: { kind: 'browser' }, updated_at: null, removed_count: 0 };
+    session.applyMusicSharedSnapshot(snapshot);
+    const conflict = (saved: MusicSharedSnapshot) => new FakeApiRequestError(409, 'Conflict', {
+      detail: { code: 'music_session_conflict', session: saved },
+    });
+    mocks.putShared.mockRejectedValueOnce(conflict({ ...snapshot, revision: 6 }))
+      .mockRejectedValueOnce(conflict({ ...snapshot, revision: 7, occurrence_ids: ['first', 'middle', 'new'] }))
+      .mockResolvedValue({ ...snapshot, revision: 8, occurrence_ids: ['first', 'fresh', 'middle'] });
+    session.reorderMusic(2, 1);
+    await vi.waitFor(() => expect(session.musicSession().sharedConflict?.revision).toBe(6));
+    await session.keepDeviceMusicSession();
+    expect(mocks.putShared).toHaveBeenLastCalledWith(expect.objectContaining({ base_revision: 6, occurrence_ids: ['first', 'last', 'middle'] }));
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValueOnce(true);
+    try {
+      await session.keepDeviceMusicSession();
+      expect(session.musicSession().sharedConflict?.revision).toBe(7);
+      expect(mocks.putShared).toHaveBeenCalledTimes(2);
+      await session.keepDeviceMusicSession();
+      expect(mocks.putShared).toHaveBeenLastCalledWith(expect.objectContaining({
+        base_revision: 7, occurrence_ids: ['first', null, 'middle'], item_ids: ['a', 'b', 'b'],
+      }));
+    } finally { confirm.mockRestore(); }
+  });
+
   it('blocks Wait locally and leaves a refused shared Undo for explicit conflict resolution', async () => {
     const session = await loadSession();
     session.setMusicOwner('member');

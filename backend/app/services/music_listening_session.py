@@ -209,7 +209,10 @@ class MusicListeningSessionService:
                 supplied: list[str | None] | None = None, *, reset: bool = False) -> ListeningSession:
         if not history.available(self.db):
             return session
-        aligned = [supplied[i] for i in session.retained or []] if supplied is not None else None
+        try:
+            aligned = [supplied[i] for i in session.retained or []] if supplied is not None else None
+        except IndexError as error:
+            raise MusicListeningSessionInvalid("Occurrence IDs must align with the queue") from error
         try:
             ids, generation, summary = history.record(
                 self.db, user, session.revision, music_queue_entries.valid_refs(row.queue_entries),
@@ -391,14 +394,14 @@ class MusicListeningSessionService:
 
     def _restore(self, user: User, row: MusicListeningSession, state: MusicQueueHistory,
                  live: ListeningSession, ids: list[str], prior: dict) -> ListeningSession | None:
-        target = None
-        if live.entry_index is not None:
-            selected = ids[live.entry_index]
-            if selected not in prior["ids"]:
-                raise MusicListeningSessionConflict
-            target = prior["ids"].index(selected)
-            if history.identity(live.entries[live.entry_index]) != history.identity(prior["entries"][target]):
-                raise MusicListeningSessionConflict
+        if live.entry_index is None or live.current_index is None:
+            raise MusicListeningSessionConflict
+        selected = ids[live.entry_index]
+        if selected not in prior["ids"]:
+            raise MusicListeningSessionConflict
+        target = prior["ids"].index(selected)
+        if history.identity(live.entries[live.entry_index]) != history.identity(prior["entries"][target]):
+            raise MusicListeningSessionConflict
         restored = _canonical(
             self.db, user, row.item_ids, revision=live.revision + 1, current_index=live.current_index,
             position_seconds=live.position_seconds, repeat=live.repeat, shuffle=live.shuffle,
@@ -408,11 +411,11 @@ class MusicListeningSessionService:
             # Commit invalidation even though the session itself is unchanged.
             state.inverse = state.change_kind = None
             return None
-        if restored.unavailable_policy == "wait" and target is not None and any(
+        if restored.unavailable_policy == "wait" and any(
             entry["state"] != "playable" for entry in restored.entries[:target]
         ):
             raise MusicListeningSessionConflict
-        if live.current_index is not None and (
+        if (
             restored.current_index is None or
             restored.queue[restored.current_index].id != live.queue[live.current_index].id
         ):

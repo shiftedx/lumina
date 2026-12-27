@@ -4,7 +4,7 @@ import { getMusicSharedSession, putMusicSharedSession, undoMusicSharedSession, t
 import type { MusicTrack } from './musicTypes';
 import {
   type MusicSession, useMusicSession as useSessionSnapshot, resetContinuation, playMusicQueue,
-  engine, context, finishOutputTransfer, state, generation, localChange, sharedDirty, sharedWrite, outputTransfer, accessStopped, occurrences,
+  engine, context, finishOutputTransfer, state, generation, localChange, sharedDirty, sharedWrite, outputTransfer, accessStopped, occurrences, moveGenerations,
   emit, activeController, applyGain, persist, markSharedDirty, stopForAccess, queueHistory, sharedPayload,
   reportConflict, conflictSnapshot, applySharedUpcoming, serializeQueueEdit, trackRefs, entryForFlatIndex, playableSources,
   replaceSuccessors, controllerRepeat, startMusicQueue,
@@ -85,10 +85,10 @@ export async function removeUpcomingMusicRecommendations(): Promise<void> {
 
 export function setMusicUnavailablePolicy(policy: 'skip' | 'wait'): void {
   if (policy !== 'skip' && policy !== 'wait') return;
-  const changed = policy !== state.unavailablePolicy;
-  emit({ unavailablePolicy: policy });
+  if (policy === state.unavailablePolicy) return;
+  emit({ unavailablePolicy: policy, lastMove: null });
   const controller = activeController();
-  if (changed && controller && state.playback.index >= 0) {
+  if (controller && state.playback.index >= 0) {
     const sources = playableSources(state.queue, state.playback.index, state.sharedEntries, policy);
     replaceSuccessors(controller, sources, controllerRepeat());
   }
@@ -122,7 +122,8 @@ async function undoSharedQueue(): Promise<void> {
   if (state.undoing || (!state.history?.summary && !(state.lastMove && sharedDirty)) || undoBlocked()) return;
   const owner = state.owner, current = generation;
   const valid = () => owner === state.owner && current === generation;
-  const expected = sharedDirty ? null : state.history?.generation;
+  const pendingMove = state.history?.summary ? null : state.lastMove;
+  const expected = state.history?.generation;
   emit({ undoing: true });
   try {
     cancelMusicContinuation();
@@ -149,7 +150,8 @@ async function undoSharedQueue(): Promise<void> {
       emit({ message: 'No shared queue change is available to undo.' });
       return;
     }
-    if (expected != null && history.generation !== expected) {
+    if (pendingMove ? pendingMove !== state.lastMove || history.generation !== moveGenerations.get(pendingMove)
+      : history.generation !== expected) {
       emit({ message: 'The queue changed. Review the latest change before undoing.' });
       return;
     }

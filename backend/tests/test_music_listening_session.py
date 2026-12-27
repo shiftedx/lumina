@@ -234,15 +234,23 @@ def test_logical_acquisition_entries_keep_pending_intent_without_leaking_other_m
     payload.update(base_revision=1, entries=payload["entries"][1::-1], occurrence_ids=[pending, a])
     waiting = client.put(URL, json=payload).json()
     assert waiting["queue"] == []
-    payload.update(base_revision=2, entry_index=1, unavailable_policy="skip")
-    skipped = client.put(URL, json=payload).json()
-    undo = {"base_revision": 3, "queue_generation": skipped["queue_generation"]}
-    assert client.post(URL + "/undo", json=undo).status_code == 409
-    payload.update(base_revision=3, entry_index=0)
+    undo = {"base_revision": 2, "queue_generation": waiting["queue_generation"]}
+    denied = client.post(URL + "/undo", json=undo)
+    assert denied.status_code == 409
+    assert denied.json()["detail"]["session"] == waiting
+    payload.update(base_revision=2, entry_index=1)
+    selected = client.put(URL, json=payload).json()
+    restored = client.post(URL + "/undo", json={**undo, "base_revision": 3}).json()
+    assert restored["occurrence_ids"] == [a, pending]
+    assert restored["entry_index"] == 0 and restored["queue"] == selected["queue"]
+
+    # Restoring Wait would now strand the selected track behind the request.
+    payload.update(base_revision=4)
     client.put(URL, json=payload).raise_for_status()
-    restored = client.post(URL + "/undo", json={**undo, "base_revision": 4}).json()
-    assert restored["queue"] == [] and restored["unavailable_policy"] == "wait"
-    assert restored["entries"][0]["request_id"] == mine and restored["entry_index"] == 0
+    payload.update(base_revision=5, unavailable_policy="skip")
+    skipped = client.put(URL, json=payload).json()
+    undo = {"base_revision": 6, "queue_generation": skipped["queue_generation"]}
+    assert client.post(URL + "/undo", json=undo).status_code == 409
 
 
 def test_acquisition_album_keeps_selected_track_within_resolved_entry(listening_api) -> None:  # noqa: ANN001
@@ -367,13 +375,27 @@ def test_duplicate_removal_revokes_even_when_mapped_id_still_matches(listening_a
         assert db.get(MusicCastTicket, "cast").expires_at <= utcnow()
 
 
+def test_clear_requires_aligned_ids_and_undo_conflicts_without_selection(listening_api) -> None:  # noqa: ANN001
+    client, _, _ = listening_api
+    first = client.put(URL, json=body(0, [TRACK_ONE])).json()
+    clear = body(1, [], index=None)
+    assert client.put(URL, json={**clear, "occurrence_ids": first["occurrence_ids"]}).status_code == 422
+    cleared = client.put(URL, json={**clear, "occurrence_ids": []}).json()
+    assert cleared["undo_summary"] and cleared["queue"] == []
+    undo = {"base_revision": cleared["revision"], "queue_generation": cleared["queue_generation"]}
+    denied = client.post(URL + "/undo", json=undo)
+    assert denied.status_code == 409
+    assert denied.json()["detail"]["session"] == cleared
+
+
 def test_undo_maps_duplicate_after_legacy_rewind_and_consumes_once(listening_api) -> None:  # noqa: ANN001
     client, _, member = listening_api
     first = client.put(URL, json=body(0, [TRACK_ONE, TRACK_TWO, TRACK_ONE], index=2)).json()
     a, b, c = first["occurrence_ids"]
     assert a != c
     moved = body(1, [TRACK_ONE, TRACK_ONE, TRACK_TWO], position=47)
-    assert client.put(URL, json={**moved, "occurrence_ids": [a, a, b]}).status_code == 422
+    for invalid in ([a, a, b], [a, b, c]):
+        assert client.put(URL, json={**moved, "occurrence_ids": invalid}).status_code == 422
     edit = client.put(URL, json={**moved, "occurrence_ids": [c, a, b]}).json()
     assert edit["undo_summary"] == "Reordered queue"
     assert client.put(URL, json=moved).status_code == 409

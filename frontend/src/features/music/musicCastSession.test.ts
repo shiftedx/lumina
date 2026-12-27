@@ -306,3 +306,14 @@ it('rejects reordered or repeated queue occurrences before publishing restored c
   }
   expect(api.status).not.toHaveBeenCalled();
 });
+
+it('keeps the latest filtered occurrence when earlier volume and seek controls finish', async () => {
+  const cast = await import('./musicCastControls');
+  const source = { ...session(), queueIndices: [2, 5, 7] };
+  cast.setMusicCast(source);
+  const volume = cast.sendMusicCastControl(source, 'volume', .7);
+  const seek = cast.sendMusicCastControl(source, 'seek', 88);
+  cast.updateMusicCastStatus(source.ticket, { transport_state: 'PLAYING', track: { track_number: 2, position_seconds: 3 } });
+  await Promise.all([volume, seek]);
+  expect(cast.musicCast()).toMatchObject({ index: 5, position: 3, volume: .7, playing: true });
+});

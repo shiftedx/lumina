@@ -6,6 +6,9 @@ from typing import Any
 
 WAVEFORM_VERSION = 1
 PEAK_COUNT = 256
+# The endpoint continues to return v1's 256-byte payload. This version only
+# invalidates the stored analysis when its rendering algorithm changes.
+ANALYSIS_REVISION = 2
 
 
 def encode(peaks: bytes) -> str:
@@ -15,7 +18,9 @@ def encode(peaks: bytes) -> str:
 
 
 def record(fingerprint: str | None, peaks: bytes | None, *, error: str | None = None) -> dict[str, Any]:
-    result: dict[str, Any] = {"version": WAVEFORM_VERSION, "fingerprint": fingerprint}
+    result: dict[str, Any] = {
+        "version": WAVEFORM_VERSION, "analysis_revision": ANALYSIS_REVISION, "fingerprint": fingerprint,
+    }
     if peaks is not None:
         result["peaks"] = encode(peaks)
     elif error:
@@ -31,7 +36,8 @@ def peaks_from_probe(probe: object) -> str | None:
     waveform = probe.get("waveform")
     if not isinstance(fingerprint, str) or not isinstance(waveform, dict):
         return None
-    if waveform.get("version") != WAVEFORM_VERSION or waveform.get("fingerprint") != fingerprint:
+    if waveform.get("version") != WAVEFORM_VERSION or waveform.get("analysis_revision") != ANALYSIS_REVISION \
+            or waveform.get("fingerprint") != fingerprint:
         return None
     encoded = waveform.get("peaks")
     if not isinstance(encoded, str) or len(encoded) != 344:
@@ -51,4 +57,5 @@ def current_or_terminal(probe: object) -> bool:
         return False
     waveform = probe.get("waveform")
     return isinstance(waveform, dict) and waveform.get("version") == WAVEFORM_VERSION \
+        and waveform.get("analysis_revision") == ANALYSIS_REVISION \
         and waveform.get("fingerprint") == probe.get("fingerprint") and isinstance(waveform.get("error"), str)

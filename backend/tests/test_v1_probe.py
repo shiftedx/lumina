@@ -13,6 +13,7 @@ from app import db as db_module
 from app.config import settings
 from app.models import MediaArtifact, User
 from app.services import media_probe
+from app.services import music_waveform
 from app.services.user_settings import UserSettingsService
 from tests.test_v1_artifacts import _client, _download, household  # noqa: F401
 
@@ -121,6 +122,7 @@ def test_old_successful_caches_are_reprobed_once(household: None, monkeypatch: p
             "loudness": {"i": -20.0, "tp": -2.0},
             "waveform": {
                 "version": 1,
+                "analysis_revision": music_waveform.ANALYSIS_REVISION,
                 "fingerprint": artifact.probe["fingerprint"],
                 "peaks": base64.b64encode(bytes(range(256))).decode("ascii"),
             },

@@ -14,6 +14,7 @@ from app.models import AppSettings, DeviceToken, LibraryItem, LibraryItemArtifac
 from app.routers import music_listening_session
 from app.security import get_current_user, session_digest
 from app.services.media_titles import jellyfin_id
+from app.services import music_waveform
 from title_support import ALICE, ALICE_TOKEN, BOB, BOB_TOKEN, ROOT, add_file, jellyfin_household, mediabrowser, uid
 
 BASE = "/Lumina/Music"
@@ -213,7 +214,7 @@ def test_native_waveform_maps_ids_and_preserves_the_private_web_contract(native)
         ).where(LibraryItemArtifact.library_item_id == ONE))
         fingerprint = f"{artifact.size}:{artifact.mtime_ns}"
         artifact.probe = {"fingerprint": fingerprint, "waveform": {
-            "version": 1, "fingerprint": fingerprint, "peaks": encoded,
+            "version": 1, "analysis_revision": music_waveform.ANALYSIS_REVISION, "fingerprint": fingerprint, "peaks": encoded,
         }}
     response = call(native, "GET", path)
     assert response.headers["cache-control"] == "private, no-store"

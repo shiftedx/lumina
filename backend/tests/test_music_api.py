@@ -30,7 +30,7 @@ from app.models import (
     utcnow,
 )
 from app.routers import music as music_router
-from app.services import media_probe, member_access, music_audio, music_providers, music_sonos, public_address, screen_time
+from app.services import media_probe, member_access, music_audio, music_providers, music_sonos, music_waveform, public_address, screen_time
 from app.services.library_search import LibrarySearchService
 from support import make_user, seed_app_settings
 from title_support import ALBUM, ALICE, ARTIST, BOB, ROOT, TRACKS, add_file, seed_gallery, seed_tree, uid
@@ -145,7 +145,7 @@ def test_waveform_is_private_fingerprint_bound_cache_not_request_time_analysis(
         ).where(LibraryItemArtifact.library_item_id == TRACKS[0]))
         fingerprint = f"{artifact.size}:{artifact.mtime_ns}"
         artifact.probe = {"fingerprint": fingerprint, "waveform": {
-            "version": 1, "fingerprint": fingerprint, "peaks": encoded,
+            "version": 1, "analysis_revision": music_waveform.ANALYSIS_REVISION, "fingerprint": fingerprint, "peaks": encoded,
         }}
         db.commit()
 
@@ -167,6 +167,18 @@ def test_waveform_is_private_fingerprint_bound_cache_not_request_time_analysis(
         db.commit()
     stale = alice.get(f"/api/music/tracks/{TRACKS[0]}/waveform")
     assert stale.status_code == 204 and stale.headers["cache-control"] == "private, no-store" and not stale.content
+
+    with factory() as db:
+        artifact = db.scalar(select(MediaArtifact).join(
+            LibraryItemArtifact, LibraryItemArtifact.artifact_id == MediaArtifact.id,
+        ).where(LibraryItemArtifact.library_item_id == TRACKS[0]))
+        fingerprint = f"{artifact.size}:{artifact.mtime_ns}"
+        artifact.probe = {"fingerprint": fingerprint, "waveform": {
+            "version": 1, "analysis_revision": music_waveform.ANALYSIS_REVISION - 1,
+            "fingerprint": fingerprint, "peaks": encoded,
+        }}
+        db.commit()
+    assert alice.get(f"/api/music/tracks/{TRACKS[0]}/waveform").status_code == 204
     assert alice.get(f"/api/music/tracks/{PRIVATE_TRACK}/waveform").status_code == 404
 
 

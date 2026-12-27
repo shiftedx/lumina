@@ -144,7 +144,7 @@ extension PlaybackScreen {
                 compactAudioStage
             }
         }
-        .ignoresSafeArea(.container, edges: usesListeningRoom ? .bottom : [])
+        .ignoresSafeArea(.container, edges: usesListeningRoom ? .all : [])
         .environment(\.colorScheme, .dark)
         .onGeometryChange(for: CGSize.self) { $0.size } action: { audioStageSize = $0 }
     }

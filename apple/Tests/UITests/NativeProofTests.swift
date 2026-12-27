@@ -155,7 +155,10 @@ final class NativeAudioAlbumTrackPlaybackReportsProgressTests: NativeProofJourne
                 XCTAssertTrue(hasVisibleFrame(control), "Missing wide control: \(control.identifier)")
             }
             XCTAssertEqual(cover.frame.width, cover.frame.height, accuracy: 2)
-            XCTAssertEqual(cover.frame.midY, window.midY, accuracy: window.height * 0.04)
+            XCTAssertEqual(cover.frame.midY, window.midY, accuracy: window.height * 0.015)
+            XCTAssertEqual(cover.frame.midX, window.minX + window.width * 0.27, accuracy: 3)
+            XCTAssertEqual(waveform.frame.midX, window.minX + window.width * 0.723, accuracy: 3)
+            XCTAssertEqual(cover.frame.width, min(window.width * 0.386, window.height * 0.62), accuracy: 3)
             XCTAssertLessThan(cover.frame.maxX, title.frame.minX)
             XCTAssertLessThan(title.frame.maxY, waveform.frame.minY)
             XCTAssertLessThan(waveform.frame.maxY, play.frame.minY)

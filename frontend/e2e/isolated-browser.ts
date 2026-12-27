@@ -16,7 +16,7 @@ export async function launchIsolatedBrowser(type: BrowserType, options: LaunchOp
   };
   try {
     // Precreate these so macOS does not add deny-delete ACLs to its standard directories.
-    if (home) for (const name of ['Library/Application Support', 'Library/Caches', 'Downloads']) {
+    if (home) for (const name of ['Library/Application Support', 'Library/Caches', 'Downloads', 'Documents']) {
       mkdirSync(path.join(home, name), { recursive: true });
     }
     const browser = await type.launch({ ...options, ...(home ? {

@@ -22,6 +22,8 @@ export interface MusicTrack {
   album_gain_db?: number | null;
   album_peak?: number | null;
   gain_is_manual?: boolean;
+  /** Member-scoped track favorite state, supplied with the room's existing track payloads. */
+  is_favorite?: boolean;
 }
 
 export interface MusicLyrics {

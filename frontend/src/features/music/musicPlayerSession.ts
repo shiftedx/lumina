@@ -1,6 +1,6 @@
 import { ApiRequestError } from '../../api';
 import { musicCast, pauseMusicCastForReturn } from './musicCastControls';
-import { getMusicSharedSession, putMusicSharedSession, undoMusicSharedSession, type MusicSharedSnapshot } from './musicSharedSession';
+import { getMusicSharedSession, putMusicSharedSession, undoMusicSharedSession, type MusicQueueEntry, type MusicSharedSnapshot } from './musicSharedSession';
 import type { MusicTrack } from './musicTypes';
 import {
   type MusicSession, useMusicSession as useSessionSnapshot, resetContinuation, playMusicQueue,
@@ -12,6 +12,73 @@ import {
 } from './musicSession';
 
 export * from './musicSession';
+
+// Playback ticks retain queue/entry array identity. Remember the expensive
+// logical-queue validation by those immutable identities so a render-facing
+// capability check stays constant-time.
+const shuffleEligibility = new WeakMap<MusicTrack[], WeakMap<MusicQueueEntry[], boolean>>();
+
+export type MusicFavoriteMutation = Readonly<{ owner: string | null; generation: number }>;
+
+/** Captures the account and queue generation that authorized a favorite mutation. */
+export function beginMusicFavoriteMutation(): MusicFavoriteMutation {
+  return { owner: state.owner, generation };
+}
+
+export function isMusicFavoriteMutationCurrent(mutation: MusicFavoriteMutation): boolean {
+  return mutation.owner === state.owner && mutation.generation === generation;
+}
+
+/**
+ * Mirrors an accepted member favorite into every queued occurrence without
+ * invalidating the shared queue. A reply from a previous account/session is
+ * deliberately ignored.
+ */
+export function applyMusicFavoriteMutation(
+  mutation: MusicFavoriteMutation,
+  itemId: string,
+  favorite: boolean,
+): boolean {
+  if (!isMusicFavoriteMutationCurrent(mutation)) return false;
+  let changed = false;
+  const queue = state.queue.map((track) => {
+    if (track.id !== itemId || Boolean(track.is_favorite) === favorite) return track;
+    changed = true;
+    return { ...track, is_favorite: favorite };
+  });
+  if (changed) {
+    emit({ queue });
+    persist();
+  }
+  return true;
+}
+
+/** The active session's state after a stale favorite reply, if it still has this item. */
+export function currentMusicFavorite(itemId: string): boolean | undefined {
+  return state.queue.find((track) => track.id === itemId)?.is_favorite;
+}
+
+function shuffleBaseIndex(): number | null {
+  const current = state.playback.index;
+  if (state.undoing || state.updatingRecommendations || state.sharedConflict || accessStopped
+    || musicCast() || outputTransfer || state.history?.remote) return null;
+  return Number.isInteger(current) && current >= 0 && current < state.queue.length - 2 ? current : null;
+}
+
+function logicalShuffleEntriesAreValid(queue: MusicTrack[], entries: readonly MusicQueueEntry[], current: number): boolean {
+  return entries.length === queue.length && (state.sharedEntryIndex === null || state.sharedEntryIndex === current)
+    && entries.every((entry, index) => entry.kind === 'track' && entry.item_id === queue[index]?.id);
+}
+
+function cachedLogicalShuffleEntriesAreValid(queue: MusicTrack[], entries: MusicQueueEntry[], current: number): boolean {
+  let byEntries = shuffleEligibility.get(queue);
+  if (!byEntries) { byEntries = new WeakMap(); shuffleEligibility.set(queue, byEntries); }
+  const known = byEntries.get(entries);
+  if (known !== undefined) return known && (state.sharedEntryIndex === null || state.sharedEntryIndex === current);
+  const valid = logicalShuffleEntriesAreValid(queue, entries, current);
+  byEntries.set(entries, valid);
+  return valid;
+}
 
 export async function refreshMusicSharedSession(owner: string): Promise<void> {
   if (owner !== state.owner) return;
@@ -98,6 +165,44 @@ export function setMusicUnavailablePolicy(policy: 'skip' | 'wait'): void {
 
 export function reorderMusic(from: number, to: number): void {
   moveUpcoming(from, to, false);
+}
+
+/** Whether the local browser can reshuffle only tracks after the live cursor. */
+export function canShuffleUpcomingMusic(): boolean {
+  const current = shuffleBaseIndex();
+  if (current === null) return false;
+  // No logical entries is the normal local queue shape and needs no allocation
+  // or scan. When entries exist, cache their immutable identity validation.
+  return !state.sharedEntries.length || cachedLogicalShuffleEntriesAreValid(state.queue, state.sharedEntries, current);
+}
+
+/** Shuffle only future tracks, retaining the live occurrence and its position. */
+export function shuffleUpcomingMusic(): boolean {
+  if (!canShuffleUpcomingMusic()) return false;
+  const current = state.playback.index;
+  const entries = state.sharedEntries.length ? [...state.sharedEntries] : trackRefs(state.queue);
+  // Recheck the complete mapping at the mutation boundary. This protects the
+  // action if a caller handed us a mutable array despite the session contract.
+  if (!logicalShuffleEntriesAreValid(state.queue, entries, current)) return false;
+  const upcoming = state.queue.slice(current + 1).map((track, index) => ({ track, entry: entries[current + 1 + index] }));
+  for (let index = upcoming.length - 1; index > 0; index -= 1) {
+    const selected = Math.floor(Math.random() * (index + 1));
+    [upcoming[index], upcoming[selected]] = [upcoming[selected], upcoming[index]];
+  }
+  // A random permutation can be the input order. An explicit Shuffle action
+  // must still change the upcoming occurrence order, including a two-track run.
+  if (upcoming.every(({ entry }, index) => entry === entries[current + 1 + index])) upcoming.push(upcoming.shift()!);
+  const queue = [...state.queue.slice(0, current + 1), ...upcoming.map(({ track }) => track)];
+  const shuffledEntries = [...entries.slice(0, current + 1), ...upcoming.map(({ entry }) => entry)];
+  // replaceUpcoming updates only successors; it intentionally never reloads or
+  // seeks the audible track at the current cursor.
+  const controller = activeController();
+  if (controller) replaceSuccessors(controller, playableSources(queue, current, shuffledEntries), controllerRepeat(shuffledEntries));
+  emit({ queue, sharedEntries: shuffledEntries, sharedEntryIndex: entryForFlatIndex(shuffledEntries, current),
+    shuffle: true, queueEdited: true, lastMove: null, message: 'Upcoming tracks shuffled.' });
+  applyGain();
+  markSharedDirty();
+  return true;
 }
 
 function undoBlocked(): boolean {

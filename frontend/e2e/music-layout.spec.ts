@@ -166,10 +166,16 @@ test.describe('listening room timeline', () => {
     const room = page.getByRole('dialog', { name: 'Listening room' });
     await room.getByRole('button', { name: 'Pause music' }).click();
     await expect(room.getByRole('button', { name: 'Play music' })).toBeVisible();
-    for (const name of ['Lyrics', 'Queue', 'Next track', 'Previous track']) {
-      const button = room.getByRole('button', { name, exact: true });
-      await button.scrollIntoViewIfNeeded();
-      await expect(button).toBeInViewport({ ratio: 0.99 });
+    for (const [width, height] of [[390, 844], [320, 640]]) {
+      await page.setViewportSize({ width, height });
+      for (const name of ['Close listening room', 'Listening controls', 'Add Song 1 to favorites',
+        'Shuffle upcoming tracks', 'Previous track', 'Play music', 'Next track', 'Repeat: off', 'Output', 'Lyrics', 'Queue']) {
+        await expect(room.getByRole('button', { name, exact: true })).toBeInViewport({ ratio: 0.99 });
+      }
+      const play = (await room.getByRole('button', { name: 'Play music' }).boundingBox())!;
+      const queue = (await room.getByRole('button', { name: 'Queue', exact: true }).boundingBox())!;
+      expect(Math.abs(play.x + play.width / 2 - width / 2)).toBeLessThan(2);
+      expect(queue.y).toBeGreaterThan(play.y + play.height);
     }
     const slider = room.getByRole('slider', { name: 'Track position' });
     await slider.focus();

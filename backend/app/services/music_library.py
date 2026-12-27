@@ -11,7 +11,7 @@ from fastapi import HTTPException
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from app.models import LibraryItem, LibraryItemArtifact, MediaArtifact, MediaTitle, MusicEditBatch, MusicTrackOverride, PlaybackProgress, User, utcnow
+from app.models import LibraryItem, LibraryItemArtifact, MediaArtifact, MediaTitle, MemberFavorite, MusicEditBatch, MusicTrackOverride, PlaybackProgress, User, utcnow
 from app.media_schemas import TitleSummary
 from app.music_schemas import MusicLyrics, MusicQueueRequest, MusicReleaseCreate, MusicTrack, MusicTrackEdit
 from app.persistence import write_transaction
@@ -117,6 +117,10 @@ def manifests(
         row.item_id: row
         for row in db.scalars(select(MusicTrackOverride).where(MusicTrackOverride.item_id.in_([i.id for i in items])))
     }
+    favorites = set(db.scalars(select(MemberFavorite.target_id).where(
+        MemberFavorite.user_id == user.id,
+        MemberFavorite.target_id.in_([item.id for item in items]),
+    )))
     fields = {item.id: track_fields(item, overrides.get(item.id)) for item in items}
     album_ids = {entry["album_id"] for entry in fields.values() if entry["album_id"]}
     albums = list(db.scalars(select(MediaTitle).where(MediaTitle.id.in_(album_ids), MediaTitle.type == "album")))
@@ -157,6 +161,7 @@ def manifests(
             album_gain_db=_finite((item.metadata_json or {}).get("replaygain_album_gain_db"), -30, 20),
             album_peak=_finite((item.metadata_json or {}).get("replaygain_album_peak"), 0.001, 32),
             gain_is_manual=bool(override and "gain_db" in (override.fields or {})),
+            is_favorite=item.id in favorites,
         ))
     return tracks
 

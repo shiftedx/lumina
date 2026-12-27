@@ -11,7 +11,7 @@ function peakPath(data?: { version: number; peaks: string }): string | null {
   let path = '';
   for (let i = 0; i < bytes.length; i += 2) {
     const peak = Math.max(bytes.charCodeAt(i), bytes.charCodeAt(i + 1));
-    const height = Math.max(1, Math.round(19 * Math.sqrt(peak / 255)));
+    const height = Math.max(1, Math.round(19 * peak / 255));
     path += `M${i + 1} ${20 - height}v${2 * height}`;
   }
   return path;

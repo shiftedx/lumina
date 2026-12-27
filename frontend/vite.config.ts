@@ -24,6 +24,8 @@ export default defineConfig({
           return 'assets/[name]-[hash].js';
         },
         manualChunks(id) {
+          // Share one lazy music stylesheet across the catalog and listening room.
+          if (/\/src\/features\/music\/(music|musicCuration|musicPlaylists|player)\.css$/.test(id)) return 'music-styles';
           if (/\/node_modules\/(react|react-dom|scheduler)\//.test(id)) return 'vendor';
           // Field needs Eye without importing the app entry. Save is shared
           // across lazy routes including Music and would add a first-play request.

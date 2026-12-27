@@ -550,6 +550,95 @@ describe('musicSession', () => {
     expect(session.musicSession().queueEdited).toBe(true);
   });
 
+  it('changes upcoming occurrences even when the random permutation is unchanged, without restarting the current track', async () => {
+    const session = await loadSession();
+    session.setMusicOwner('member');
+    const first = track('a'), middle = track('b'), duplicate = track('a'), last = track('c');
+    const entries = [first, middle, duplicate, last].map((track) => ({ kind: 'track' as const, item_id: track.id }));
+    const snapshot: MusicSharedSnapshot = { revision: 5, queue: [first, middle, duplicate, last], current_index: 0, position_seconds: 48,
+      repeat: 'off', shuffle: false, active_output: { kind: 'browser' }, updated_at: null, removed_count: 0,
+      queue_generation: 5, occurrence_ids: ['first', 'middle', 'duplicate', 'last'], entries, entry_index: 0 };
+    const shuffledEntries = [entries[0], entries[2], entries[3], entries[1]];
+    const saved = { ...snapshot, revision: 7, queue: [first, duplicate, last, middle], shuffle: true,
+      queue_generation: 7, occurrence_ids: ['first', 'duplicate', 'last', 'middle'], entries: shuffledEntries };
+    session.applyMusicSharedSnapshot(snapshot);
+    mocks.putShared.mockResolvedValueOnce({ ...snapshot, revision: 6, queue_generation: 6 });
+    await session.toggleMusic();
+    await vi.waitFor(() => expect(session.musicSession().sharedRevision).toBe(6));
+    const controller = mocks.engines[0];
+    const plays = controller.play.mock.calls.length;
+    controller.replaceUpcoming.mockClear();
+    mocks.putShared.mockResolvedValueOnce(saved);
+    vi.spyOn(Math, 'random').mockReturnValue(.999);
+
+    expect(session.canShuffleUpcomingMusic()).toBe(true);
+    expect(session.shuffleUpcomingMusic()).toBe(true);
+    await vi.waitFor(() => expect(mocks.putShared).toHaveBeenLastCalledWith(expect.objectContaining({
+      base_revision: 6, current_index: 0, position_seconds: 48, shuffle: true,
+      item_ids: ['a', 'a', 'c', 'b'], occurrence_ids: ['first', 'duplicate', 'last', 'middle'],
+    })));
+    await vi.waitFor(() => expect(session.musicSession().sharedRevision).toBe(7));
+
+    expect(session.musicSession()).toMatchObject({ queue: [first, duplicate, last, middle], queueEdited: true,
+      playback: { index: 0, position: 48 } });
+    expect(controller.play).toHaveBeenCalledTimes(plays);
+    expect(controller.replaceUpcoming).toHaveBeenCalledWith([
+      expect.objectContaining({ id: 'a' }), expect.objectContaining({ id: 'a' }),
+      expect.objectContaining({ id: 'c' }), expect.objectContaining({ id: 'b' }),
+    ], 'off');
+  });
+
+  it('rotates a two-track upcoming run when random selection preserves its input order', async () => {
+    const session = await loadSession();
+    session.setMusicOwner('member');
+    const a = track('a'), b = track('b'), c = track('c');
+    const entries = [a, b, c].map((track) => ({ kind: 'track' as const, item_id: track.id }));
+    const snapshot: MusicSharedSnapshot = { revision: 5, queue: [a, b, c], current_index: 0, position_seconds: 12,
+      repeat: 'off', shuffle: false, active_output: { kind: 'browser' }, updated_at: null, removed_count: 0, entries, entry_index: 0 };
+    session.applyMusicSharedSnapshot(snapshot);
+    mocks.putShared.mockResolvedValue({ ...snapshot, revision: 6, queue: [a, c, b], shuffle: true,
+      entries: [entries[0], entries[2], entries[1]] });
+    vi.spyOn(Math, 'random').mockReturnValue(.999);
+
+    expect(session.shuffleUpcomingMusic()).toBe(true);
+    expect(session.musicSession().queue).toEqual([a, c, b]);
+    await vi.waitFor(() => expect(session.musicSession().sharedRevision).toBe(6));
+  });
+
+  it('caches logical-entry validation across repeated shuffle capability checks', async () => {
+    const session = await loadSession();
+    session.setMusicOwner('member');
+    const a = track('a'), b = track('b'), c = track('c');
+    const entries = [a, b, c].map((track) => ({ kind: 'track' as const, item_id: track.id }));
+    session.applyMusicSharedSnapshot({ revision: 5, queue: [a, b, c], current_index: 0, position_seconds: 0,
+      repeat: 'off', shuffle: false, active_output: { kind: 'browser' }, updated_at: null, removed_count: 0, entries, entry_index: 0 });
+    const every = vi.spyOn(entries, 'every');
+
+    expect(session.canShuffleUpcomingMusic()).toBe(true);
+    expect(session.canShuffleUpcomingMusic()).toBe(true);
+    expect(every).toHaveBeenCalledOnce();
+  });
+
+  it('does not offer an upcoming shuffle for a request, speaker output, or fewer than two successors', async () => {
+    const session = await loadSession();
+    session.setMusicOwner('member');
+    const a = track('a'), b = track('b'), c = track('c');
+    const base: MusicSharedSnapshot = { revision: 5, queue: [a, b, c], current_index: 0, position_seconds: 0,
+      repeat: 'off', shuffle: false, active_output: { kind: 'browser' }, updated_at: null, removed_count: 0,
+      entries: [{ kind: 'track', item_id: 'a' }, { kind: 'acquisition', request_id: '11111111-1111-4111-8111-111111111111', state: 'awaiting_import' },
+        { kind: 'track', item_id: 'b' }, { kind: 'track', item_id: 'c' }], entry_index: 0 };
+    session.applyMusicSharedSnapshot(base);
+    expect(session.canShuffleUpcomingMusic()).toBe(false);
+    expect(session.shuffleUpcomingMusic()).toBe(false);
+
+    session.applyMusicSharedSnapshot({ ...base, queue: [a, b], entries: [{ kind: 'track', item_id: 'a' }, { kind: 'track', item_id: 'b' }] });
+    expect(session.canShuffleUpcomingMusic()).toBe(false);
+
+    session.applyMusicSharedSnapshot({ ...base, entries: [{ kind: 'track', item_id: 'a' }, { kind: 'track', item_id: 'b' }, { kind: 'track', item_id: 'c' }] });
+    mocks.cast.mockReturnValue({ owner: 'member' });
+    expect(session.canShuffleUpcomingMusic()).toBe(false);
+  });
+
   it('ignores late refresh and expires Undo on a request with unchanged playable IDs', async () => {
     const session = await loadSession();
     session.setMusicOwner('member');

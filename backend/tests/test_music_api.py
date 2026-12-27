@@ -117,6 +117,23 @@ def test_queue_keeps_requested_order_and_hides_private_and_missing_tracks(music_
         assert (reply.status_code, reply.json()) == (404, {"detail": "Track not found"})
 
 
+def test_track_favorite_is_member_scoped_and_present_in_existing_music_payloads(music_world) -> None:  # noqa: ANN001
+    _factory, client_for, _root = music_world
+
+    assert client_for(ALICE).put(f"/api/me/favorites/{TRACKS[0]}").status_code == 204
+    marked = client_for(ALICE).post("/api/music/queue", json={"item_ids": [TRACKS[0]]})
+    assert marked.status_code == 200
+    assert marked.json()[0]["is_favorite"] is True
+    other_member = client_for(BOB).post("/api/music/queue", json={"item_ids": [TRACKS[0]]})
+    assert other_member.status_code == 200
+    assert other_member.json()[0]["is_favorite"] is False
+
+    assert client_for(ALICE).delete(f"/api/me/favorites/{TRACKS[0]}").status_code == 204
+    unmarked = client_for(ALICE).post("/api/music/queue", json={"item_ids": [TRACKS[0]]})
+    assert unmarked.status_code == 200
+    assert unmarked.json()[0]["is_favorite"] is False
+
+
 def test_waveform_is_private_fingerprint_bound_cache_not_request_time_analysis(
     music_world, monkeypatch: pytest.MonkeyPatch,
 ) -> None:  # noqa: ANN001

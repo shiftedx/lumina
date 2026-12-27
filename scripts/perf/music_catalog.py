@@ -31,13 +31,17 @@ def seed(count: int) -> None:
                    for name in MEMBERS[3:])
 
     # Two ten-track albums per artist. Keep entire artist trees private together.
+    # Album parent links exercise artist visibility through a real music hierarchy.
     for start in range(0, count, 1000):
         artists, albums, tracks = [], [], []
         for i in range(start, min(count, start + 1000)):
             artist, album = i // 20, i // 10
             name = f"Ensemble{artist:05d}"
             if i % 20 == 0:
-                artists.append(dict(id=f"artist-{artist}", type="artist", key=f"artist:{artist}", name=name))
+                artists.append(dict(
+                    id=f"artist-{artist}", type="artist", key=f"artist:{artist}", name=name,
+                    metadata_json={"genres": ["Ambient" if artist % 2 else "Classical"], "source": "benchmark"},
+                ))
             if i % 10 == 0:
                 albums.append(dict(
                     id=f"album-{album}", type="album", key=f"album:{album}", parent_id=f"artist-{artist}",
@@ -63,10 +67,12 @@ def validate(sample: dict, result, count: int, page_size: int) -> None:
     if query:
         ids = result
         expected = None
-    elif operation == "album_first_page":
+    elif operation in ("album_first_page", "artist_first_page"):
         ids = [row.id for row in result.items]
-        expected = min(page_size, visible // 10)
-        if result.total != visible // 10:
+        divisor = 10 if operation == "album_first_page" else 20
+        expected_total = visible // divisor
+        expected = min(page_size, expected_total)
+        if result.total != expected_total:
             sample["error"] = "wrong_total"
     else:
         ids = [row.id for row in result]
@@ -103,7 +109,7 @@ def measure(count: int, rounds: int, page_size: int) -> dict:
     try:
         for trial in range(-1, rounds):
             for index, member in enumerate(MEMBERS):
-                for operation in ("title_search", "album_first_page", "rotation_mix"):
+                for operation in ("title_search", "album_first_page", "artist_first_page", "rotation_mix"):
                     if operation != "title_search" and trial >= 30:
                         continue
                     query = QUERIES[(trial + index) % len(QUERIES)] if operation == "title_search" else None
@@ -119,6 +125,9 @@ def measure(count: int, rounds: int, page_size: int) -> dict:
                             elif operation == "album_first_page":
                                 result = list_titles(type_="album", cursor=None, letter=None, limit=page_size,
                                                      year_from=None, year_to=None, current_user=user, db=db)
+                            elif operation == "artist_first_page":
+                                result = list_titles(type_="artist", cursor=None, letter=None, limit=page_size,
+                                                     year_from=None, year_to=None, current_user=user, db=db)
                             else:
                                 result = mix(db, user, "rotation")
                         except Exception as exc:
@@ -132,13 +141,13 @@ def measure(count: int, rounds: int, page_size: int) -> dict:
         event.remove(engine, "before_cursor_execute", record)
 
     summary = {}
-    for operation in ("title_search", "album_first_page", "rotation_mix"):
+    for operation in ("title_search", "album_first_page", "artist_first_page", "rotation_mix"):
         rows = [s for s in samples if s["operation"] == operation and not s["warmup"]]
         times = sorted(s["ms"] for s in rows)
         summary[operation] = dict(n=len(times), errors=sum(bool(s["error"]) for s in rows),
                                   p50_ms=times[math.ceil(len(times) * .50) - 1],
                                   p95_ms=times[math.ceil(len(times) * .95) - 1], worst_ms=times[-1])
-    return dict(fixture="music-v1", tracks=count, search_and_album_limit=page_size, mix_limit=100,
+    return dict(fixture="music-v1", tracks=count, search_and_album_limit=page_size, artist_limit=page_size, mix_limit=100,
                 timing="Sequential in-process wall ms including SQL counting, excluding member load and HTTP. "
                        "Nearest rank across members including failures, excluding warmup.",
                 errors_including_warmup=sum(bool(s["error"]) for s in samples), summary=summary, samples=samples)

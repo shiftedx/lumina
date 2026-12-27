@@ -161,15 +161,17 @@ export function MusicPlayer({ owner, hidden = false, navigationVisible = true, o
   useEffect(() => { if (playing && duration && 'mediaSession' in navigator) try { navigator.mediaSession.setPositionState({ duration, position: Math.min(duration, position), playbackRate: 1 }); } catch { /* unsupported */ } }, [position, duration, playing]);
 
   async function discover() { setDiscovering(true); setMessage(null); try { setSpeakers(await discoverSonos()); } catch (error) { report(error); } finally { setDiscovering(false); } }
+  const baseIndex = Math.max(0, index);
   async function castTo(speaker: SonosSpeaker) {
     cancelMusicContinuation();
-    const baseIndex = Math.max(0, playback.index), subset = queue.slice(baseIndex, baseIndex + MAX_TRANSFER);
+    const subset = queue.slice(baseIndex, baseIndex + MAX_TRANSFER);
     if (!subset.length) { setMessage('There are no tracks available to send to this speaker.'); return; }
     setDiscovering(true); setTransferring(true); setMessage(null);
     try {
+      if (session.sharedConflict) throw new Error('Resolve the queue conflict before changing output.');
       if (session.sharedRevision === null) throw new Error('Wait for your shared queue to restore before changing output.');
       const current = captureCastLifecycle();
-      const result = await castMusic(speaker.id, subset.map((entry) => entry.id), compatibility, { base_revision: session.sharedRevision, current_index: baseIndex, position_seconds: playback.position });
+      const result = await castMusic(speaker.id, subset.map((entry) => entry.id), compatibility, { base_revision: session.sharedRevision, current_index: baseIndex, position_seconds: position });
       if (!current()) return;
       applyMusicSharedSnapshot(result.session as MusicSharedSnapshot);
       setMusicCast({ owner, ticket: result.ticket_id, name: speaker.name, playing: true, baseIndex, queueIndices: result.queue_indices, index: result.current_index, position: result.position_seconds, duration: track?.duration ?? playback.duration, volume: null, queued: result.queued_count });
@@ -268,7 +270,7 @@ export function MusicPlayer({ owner, hidden = false, navigationVisible = true, o
     !activeCast && !transferring && session.mode === 'streaming' && session.crossfadeSeconds ? 'Crossfade is unavailable while streaming' : null,
     source + ' source',
   ].filter(Boolean).join(' · ');
-  const transferCount = Math.max(0, queue.length - Math.max(0, playback.index)), hasGain = track?.gain_db != null || track?.album_gain_db != null;
+  const transferCount = Math.max(0, queue.length - baseIndex), hasGain = track?.gain_db != null || track?.album_gain_db != null;
   const timeline = <TrackPosition occurrence={JSON.stringify([owner, activeCast?.ticket, index, track?.id])}
     duration={duration} position={position} onSeek={(seconds) => void castControl('seek', seconds).catch(report)} />;
   const transport = (inDock = false) => <div className="music-transport"><button aria-label="Previous track" className="g-icon-button" disabled={!queue.length} onClick={() => void castControl('previous').catch(report)} type="button"><SkipBack aria-hidden="true" /></button><button aria-label={playing ? 'Pause music' : 'Play music'} className="music-play-toggle" disabled={playback.loading || !queue.length} onClick={() => void togglePlayback(inDock)} type="button">{playing ? <Pause aria-hidden="true" /> : <Play aria-hidden="true" />}</button><button aria-label="Next track" className="g-icon-button" disabled={index >= queue.length - 1} onClick={() => void castControl('next').catch(report)} type="button"><SkipForward aria-hidden="true" /></button></div>;

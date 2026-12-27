@@ -402,6 +402,29 @@ describe('MusicPlayer', () => {
     expect(mocks.cast.mock.invocationCallOrder[0]).toBeLessThan(mocks.pause.mock.invocationCallOrder[0]);
   });
 
+  it('moves the live duplicate occurrence between speakers while the browser is paused earlier', async () => {
+    const repeated = [queue[0], queue[1], queue[0], queue[2]];
+    music = { ...music, queue: repeated, sharedRevision: 7, playback: { ...music.playback, playing: false } };
+    setMusicCast({ owner: props.owner, ticket: 'source', name: 'Study', playing: true, baseIndex: 0,
+      queueIndices: [0, 2, 3], index: 0, position: 12, duration: 180, volume: .4, queued: 3 });
+    mocks.status.mockImplementation(async (ticket: string) => ({
+      transport_state: 'PLAYING', track: { track_number: ticket === 'source' ? 2 : 1, position_seconds: 41, duration_seconds: 180 },
+    }));
+    const saved = { revision: 8, queue: repeated, current_index: 2, position_seconds: 41,
+      active_output: { kind: 'sonos', queue_indices: [2, 3] } };
+    mocks.cast.mockResolvedValueOnce({ ticket_id: 'target', queued_count: 2, excluded_count: 0,
+      queue_indices: [2, 3], current_index: 2, position_seconds: 41, session: saved });
+    render(<MusicPlayer {...props} />);
+    await userEvent.click(screen.getByRole('button', { name: 'Choose audio output' }));
+    expect(screen.getByText('Sonos will receive 2 tracks.')).toBeTruthy();
+    await userEvent.click(await screen.findByRole('button', { name: /Kitchen/ }));
+    expect(mocks.cast).toHaveBeenCalledWith('speaker-1', ['one', 'three'], false,
+      { base_revision: 7, current_index: 2, position_seconds: 41 });
+    expect(mocks.applyShared).toHaveBeenCalledWith(saved);
+    expect(musicCast()).toMatchObject({ ticket: 'target', baseIndex: 2, index: 2, position: 41 });
+    expect(mocks.pause).not.toHaveBeenCalled();
+  });
+
   it('ignores a speaker transfer acknowledged after member teardown', async () => {
     let finish!: () => void;
     mocks.cast.mockImplementationOnce(() => new Promise((resolve) => {

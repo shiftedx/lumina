@@ -185,7 +185,7 @@ final class NativeAudioAlbumTrackPlaybackReportsProgressTests: NativeProofJourne
         try verifyRoom(isDuo ? "Open Duo upright" : "Landscape listening room")
         if isDuo {
             let upright = try applicationViewport()
-            device.orientation = original.isLandscape ? .portrait : .landscapeLeft
+            device.orientation = upright.width > upright.height ? .portrait : .landscapeLeft
             XCTAssertTrue(waitUntil(timeout: 10) {
                 guard let frame = try? self.applicationViewport() else { return false }
                 return abs(frame.width - upright.height) < 2 && abs(frame.height - upright.width) < 2

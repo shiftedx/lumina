@@ -1,6 +1,7 @@
 """Local media is probed with ffprobe and offered the playback path it actually supports."""
 from __future__ import annotations
 
+import base64
 import shutil
 import subprocess
 import sys
@@ -118,6 +119,11 @@ def test_old_successful_caches_are_reprobed_once(household: None, monkeypatch: p
         artifact.probe = {
             **{key: value for key, value in artifact.probe.items() if key != "_probe_cache_version"},
             "loudness": {"i": -20.0, "tp": -2.0},
+            "waveform": {
+                "version": 1,
+                "fingerprint": artifact.probe["fingerprint"],
+                "peaks": base64.b64encode(bytes(range(256))).decode("ascii"),
+            },
             "_scan_fingerprint": "scan-current",
         }
         db.commit()
@@ -130,8 +136,17 @@ def test_old_successful_caches_are_reprobed_once(household: None, monkeypatch: p
     with db_module.SessionLocal() as db:
         refreshed = db.query(MediaArtifact).one().probe
         assert refreshed["loudness"] == {"i": -20.0, "tp": -2.0}
+        assert refreshed["waveform"]["fingerprint"] == refreshed["fingerprint"]
         assert refreshed["_scan_fingerprint"] == "scan-current"
     assert _options(item_id).json()["mode"] == "direct" and len(calls) == 1
+
+    # Any media fingerprint change starts a new artifact fact record, so an
+    # old picture can never be attributed to different audio bytes.
+    media = settings.library_root / "alice" / "clip.mp4"
+    media.write_bytes(media.read_bytes() + b"changed")
+    assert _options(item_id).json()["mode"] == "direct"
+    with db_module.SessionLocal() as db:
+        assert "waveform" not in db.query(MediaArtifact).one().probe
 
 
 def test_profiles_ceiling_audio_tracks_and_quality_rungs(household: None) -> None:

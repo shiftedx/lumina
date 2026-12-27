@@ -535,7 +535,7 @@ class MediaProbeService:
                 ):
                     carry = {
                         key: cached[key]
-                        for key in ("loudness", "_scan_fingerprint")
+                        for key in ("loudness", "waveform", "_scan_fingerprint")
                         if key in cached
                     }
                 refreshed = self._probe(path)

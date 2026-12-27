@@ -72,3 +72,30 @@ mise exec -- node frontend/scripts/verify-music-offline-resume.mjs "$LUMINA_NATI
 ```
 
 The verifier saves audio from the real player, restarts Chrome using the disposable profile, opens the cached shell while disconnected, and checks that playback starts only on explicit Resume. A second session updates the authoritative revision. The browser reconnects, chooses Keep this device and verifies the local seek was committed with the duplicate occurrences and Wait entry intact. The offline shell resumes the selected downloaded occurrence. The unchanged logical queue stays available for the connected player.
+
+## C0 shared catalog
+
+For signals-v1 use the shared server procedure with this invocation in place
+of the default launch. Use the same instrumented fixture server for both
+client builds. Keep long audio disabled and compare source hashes before runs.
+
+```sh
+LUMINA_MUSIC_HOME_FIXTURE=1 LUMINA_PROOF_MUSIC_TIMECODE=1 LUMINA_NATIVE_LONG_AUDIO=0 \
+  mise exec -- backend/.venv/bin/python -u apple/scripts/proof_server.py
+```
+
+Under `Music/The Synthetic Lantern Ensemble/Signals from a Quiet Observatory (2026)/`
+use `01 First Light in the Listening Room.m4a` and `02 A Signal Answered at Dawn.m4a`.
+Each 90 s mono AAC source starts at a cosine peak, 44.1 kHz, amplitude 1/8.
+At elapsed whole second n the frequency is 440 + 4n or 880 + 4n Hz respectively.
+Check decoded onset before capture. This lossy marker cannot certify sample
+identity. Retain the existing cover, gain tags, lyrics, private, multidisc,
+untagged and Wait controls. Keep the short realstack fixture unchanged.
+
+Run the shared verifier on a separate fresh instance. It now moves the
+generated track between manual duplicates before Wait via web and checks
+native readback of the revision, order, selected duplicate and 23 s position
+before the legacy rewrite. Restart the disposable server between mutating
+verifiers and [paired journeys](music-home-baseline.md#c0-paired-recording-protocol).
+Keep it running through each client restart. API readback alone cannot verify
+device persistence, output, or offline playback.

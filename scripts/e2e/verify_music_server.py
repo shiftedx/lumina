@@ -152,8 +152,28 @@ def verify_queue_provenance(owner: httpx.Client, native: httpx.Client, fixture: 
     upgraded = read(owner, WEB_SESSION)
     assert upgraded["entries"][3]["provenance"] == provenance
 
+    # Move the successor ahead of Wait without losing the selected duplicate.
+    reordered = {**body, "base_revision": upgraded["revision"], "item_ids": [first, second, first],
+                 "current_index": 2, "entry_index": 2, "entries": [manual, generated, manual, request]}
+    committed = owner.put(WEB_SESSION, json=reordered).raise_for_status().json()
+    restored = read(native, NATIVE_SESSION)
+    assert restored["revision"] == committed["revision"] > upgraded["revision"]
+    assert [track["id"] for track in restored["queue"]] == [first, second, first]
+    assert restored["entry_index"] == restored["current_index"] == 2
+    assert restored["position_seconds"] == 23 and restored["entries"][3]["request_id"] == request["request_id"]
+
+    # Mirror the frozen album journey as well, retaining the first occurrence.
+    album_order = {**reordered, "base_revision": restored["revision"], "item_ids": [first, first, second],
+                   "entry_index": 0, "current_index": 0, "entries": [manual, manual, generated, request]}
+    album_saved = native.put(NATIVE_SESSION, json=album_order).raise_for_status().json()
+    restored = read(owner, WEB_SESSION)
+    assert restored["revision"] == album_saved["revision"] > committed["revision"]
+    assert [track["id"] for track in restored["queue"]] == [first, first, second]
+    assert restored["entry_index"] == restored["current_index"] == 0
+    assert restored["position_seconds"] == 23 and restored["entries"][2]["provenance"] == provenance
+
     legacy_entries = [manual, manual, request, {"kind": "track", "item_id": second}]
-    legacy = {**body, "base_revision": upgraded["revision"], "current_index": 0,
+    legacy = {**body, "base_revision": restored["revision"], "current_index": 0,
               "entry_index": 0, "entries": legacy_entries}
     replaced = native.put(NATIVE_SESSION, json=legacy).raise_for_status().json()
     assert replaced["entries"][3].get("provenance") is None

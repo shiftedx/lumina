@@ -34,6 +34,11 @@ struct AudioLibraryView: View {
                 NativePhoneMusicHome(store: store) { choose(kind) }
             } else if restoredOwner == store.music.sessionIdentity {
                 browseBody
+            } else {
+                ProgressView("Loading music…")
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(LuminaTheme.paper)
+                    .accessibilityIdentifier("audioLoadingScreen")
             }
         }
         .accessibilityIdentifier("audioScreen")

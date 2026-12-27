@@ -31,6 +31,7 @@ public enum NavigationLoadState: Equatable, Sendable {
                 navigationGeneration += 1
                 librarySnapshots.removeAll()
                 loadedLibraryQuery = nil
+                loadedAudioQuery = nil
                 if oldValue != nil {
                     cancelCatalogPreload()
                     libraryTask?.cancel()
@@ -46,6 +47,8 @@ public enum NavigationLoadState: Equatable, Sendable {
                     resumeItems = []
                     nextUpItems = []
                     audioItems = []
+                    audioHasMore = false
+                    isAudioBusy = false
                     libraryAlphabet = []
                     hasMore = false
                     nextIndex = 0
@@ -140,6 +143,18 @@ public enum NavigationLoadState: Equatable, Sendable {
         var alphabet: [LibraryAlphabetAnchor]
     }
 
+    private struct AudioQuery: Equatable {
+        let kind: MusicBrowseKind
+        let search: String
+    }
+
+    private struct AudioSnapshot {
+        let query: AudioQuery
+        let items: [MediaItem]
+        let nextIndex: Int
+        let hasMore: Bool
+    }
+
     private var loadedLibraryQuery: LibraryQuery? {
         didSet {
             if var query = loadedLibraryQuery {
@@ -162,6 +177,7 @@ public enum NavigationLoadState: Equatable, Sendable {
     private var musicKind = MusicBrowseKind.albums
     private var audioSearch = ""
     private var audioIndex = 0
+    private var loadedAudioQuery: AudioQuery?
     private var audioGeneration = 0
     private var homeGeneration = 0
     private var homeTask: Task<Void, Never>?
@@ -526,6 +542,7 @@ public enum NavigationLoadState: Equatable, Sendable {
         audioItems = []
         audioHasMore = false
         isAudioBusy = false
+        loadedAudioQuery = nil
         isHomeBusy = false
         isBusy = false
         nextUpItems = []
@@ -1356,18 +1373,28 @@ public enum NavigationLoadState: Equatable, Sendable {
     }
 
     public func hasLoadedAudio(kind: MusicBrowseKind, search: String) -> Bool {
-        !audioItems.isEmpty && musicKind == kind && audioSearch == search
+        !audioItems.isEmpty && loadedAudioQuery == AudioQuery(kind: kind, search: search)
     }
 
     public func loadAudio(kind: MusicBrowseKind = .albums, search: String = "") async {
+        guard !Task.isCancelled, let active = session else { return }
+        let query = AudioQuery(kind: kind, search: search)
+        let retained: AudioSnapshot? = if let loadedAudioQuery, loadedAudioQuery.kind == kind {
+            AudioSnapshot(query: loadedAudioQuery, items: audioItems, nextIndex: audioIndex, hasMore: audioHasMore)
+        } else {
+            nil
+        }
         audioGeneration += 1
         errorMessage = nil
         musicKind = kind
         audioSearch = search
         audioIndex = 0
-        audioItems = []
+        if retained == nil {
+            audioItems = []
+            loadedAudioQuery = nil
+        }
         audioHasMore = true
-        await fetchAudioPage()
+        await fetchAudioPage(replacing: true, active: active, query: query, retained: retained)
     }
 
     public func loadMoreAudio() async {
@@ -1375,22 +1402,49 @@ public enum NavigationLoadState: Equatable, Sendable {
         await fetchAudioPage()
     }
 
-    private func fetchAudioPage() async {
-        guard let active = session else { return }
+    private func fetchAudioPage(replacing: Bool = false, active: LuminaSession? = nil,
+                                query: AudioQuery? = nil, retained: AudioSnapshot? = nil) async {
+        guard !Task.isCancelled, let active = active ?? session else { return }
         let generation = audioGeneration
+        let query = query ?? AudioQuery(kind: musicKind, search: audioSearch)
+        let index = audioIndex
         isAudioBusy = true
         defer { if generation == audioGeneration { isAudioBusy = false } }
         do {
-            let page = try await client.items(origin: active.serverURL, token: active.accessToken, deviceID: active.deviceID, search: audioSearch, start: audioIndex, types: musicKind.itemTypes)
+            let page = try await client.items(origin: active.serverURL, token: active.accessToken, deviceID: active.deviceID,
+                                              search: query.search, start: index, types: query.kind.itemTypes)
             guard generation == audioGeneration, isCurrent(active) else { return }
-            audioItems.append(contentsOf: page.items.filter { ["Audio", "MusicAlbum", "MusicArtist"].contains($0.type) })
-            audioIndex += page.items.count
+            guard !Task.isCancelled else {
+                restoreAudioSnapshot(retained, for: generation, active: active)
+                return
+            }
+            let results = page.items.filter { ["Audio", "MusicAlbum", "MusicArtist"].contains($0.type) }
+            if replacing { audioItems = results } else { audioItems.append(contentsOf: results) }
+            musicKind = query.kind
+            audioSearch = query.search
+            loadedAudioQuery = query
+            audioIndex = index + page.items.count
             audioHasMore = !page.items.isEmpty && audioIndex < page.total
         } catch {
             guard generation == audioGeneration, isCurrent(active) else { return }
-            audioHasMore = false
+            if Task.isCancelled || (error as? URLError)?.code == .cancelled {
+                restoreAudioSnapshot(retained, for: generation, active: active)
+                return
+            }
+            restoreAudioSnapshot(retained, for: generation, active: active)
+            if retained == nil { audioHasMore = false }
             errorMessage = Self.message(for: error, signingIn: false)
         }
+    }
+
+    private func restoreAudioSnapshot(_ retained: AudioSnapshot?, for generation: Int, active: LuminaSession) {
+        guard generation == audioGeneration, isCurrent(active), let retained else { return }
+        musicKind = retained.query.kind
+        audioSearch = retained.query.search
+        audioItems = retained.items
+        audioIndex = retained.nextIndex
+        audioHasMore = retained.hasMore
+        loadedAudioQuery = retained.query
     }
 
     public func clearError() { errorMessage = nil }

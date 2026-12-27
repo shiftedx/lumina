@@ -148,6 +148,7 @@ export function GalleryArt({ art, kind, alt, sizes, priority: fallbackPriority, 
     else reveal();
   };
 
+  const finishFade = () => update((value) => ({ ...value, faded: true }));
   const background = safeColour(art?.dominant) ?? colour.colour;
   const preview = safePreview(art?.preview);
   const showImage = src !== null && ((current.state === 'loading' && slot.granted) || current.state === 'shown');
@@ -164,7 +165,7 @@ export function GalleryArt({ art, kind, alt, sizes, priority: fallbackPriority, 
           )
           : null
         : showImage
-          ? <img alt={alt} className={`g-art-image${current.state === 'shown' ? ' is-shown' : ''}`} decoding="async" fetchPriority={slot.fetchPriority} key={current.attempt} onError={onError} onLoad={onLoad} onTransitionEnd={() => update((value) => ({ ...value, faded: true }))} ref={attach} sizes={sizes} src={src ?? undefined} srcSet={srcSet} />
+          ? <img alt={alt} className={`g-art-image${current.state === 'shown' ? ' is-shown' : ''}`} decoding="async" fetchPriority={slot.fetchPriority} key={current.attempt} onError={onError} onLoad={onLoad} onTransitionCancel={finishFade} onTransitionEnd={finishFade} ref={attach} sizes={sizes} src={src ?? undefined} srcSet={srcSet} />
           : null}
     </span>
   );

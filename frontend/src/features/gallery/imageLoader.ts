@@ -138,8 +138,8 @@ export function prefetchImage(src: string, priority: LoadPriority): void {
 }
 
 /** WallGrid reports scroll speed in viewport heights per second; above 3 only classes 1 and 2 load. */
-export function setScrollVelocity(viewportsPerSecond: number): void {
-  if (viewportsPerSecond <= FAST_SCROLL) return;
+export function setScrollVelocity(viewportsPerSecond: number): boolean {
+  if (viewportsPerSecond <= FAST_SCROLL) return false;
   fast = true;
   if (resumeTimer !== null) clearTimeout(resumeTimer);
   resumeTimer = setTimeout(() => {
@@ -147,6 +147,7 @@ export function setScrollVelocity(viewportsPerSecond: number): void {
     fast = false;
     pump();
   }, PREFETCH_RESUME_MS);
+  return true;
 }
 
 export function loaderStats(): LoaderStats {

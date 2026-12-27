@@ -26,7 +26,7 @@ Separating shared storage and shell preparation from download and format checks 
 | Entry | 401 gzip bytes | Candidate | Budget | Remaining |
 | --- | ---: | ---: | ---: | ---: |
 | Offline music | 82,233 | 80,137 | 82,237 | 2,100 |
-| Main | 348,675 | 347,395 | 354,407 | 7,012 |
+| Main | 348,675 | 347,456 | 354,407 | 6,951 |
 
 ## Local search
 
@@ -43,9 +43,20 @@ For the matched run, start both versions of `scripts/perf/serve.py` on separate 
 
 ## Movie wall and issue #408
 
-The poster grid memoizes unchanged cells and updates image priority separately from controls and menus. The original 4× CPU gate still requires a median of at most two long tasks. A fresh 401 run recorded 1, 1, 1. Four independent candidate repetitions recorded zero in all 12 samples, each at 60 median fps over 20 viewport heights. The earlier failure involved high host load. Passing samples cannot guarantee immunity to scheduling stalls.
+The poster grid memoizes unchanged cells and updates image priority separately from controls and menus. A fresh 401 replay recorded 1, 1, 1 long tasks. An initial candidate passed 15 samples at zero, then reproduced the historical failure under load with 2, 4, 6. The final UI suppresses blurred previews and opacity fades during fast scrolls while keeping sharp poster loading active. With continuous capture enabled, two of three stress replays still exceeded the median budget.
 
-Separate diagnostic replays with Chromium tracing during concurrent unit suites hit the unchanged 90-second timeout on both builds. Both captured two complete samples first. The candidate recorded zero then three long tasks. Chromium frame commits occupied 332 of 340 ms, 250 of 257 ms and 237 of 243 ms respectively. These are inclusive renderer timings. They identify a bottleneck under contention but cannot establish the cause of the original historical samples. Keep tracing and uninstrumented pass/fail runs separate.
+Full Chromium diagnostic tracing hit the 90-second timeout on both revisions under contention and once on the candidate in isolation. Three slow frame commits occupied 332 of 340 ms, 250 of 257 ms and 237 of 243 ms. Other samples showed long paint and prepaint intervals. These inclusive renderer timings cannot establish a unique cause for every outlier. A lighter diagnostic completed with 1, 3, 2 long tasks.
+
+Playwright's retain-on-failure trace continuously collected screenshots and DOM snapshots even on passing runs. An alternating comparison on the same optimized UI and dedicated synthetic server gave the following long-task counts. The static grid control recorded zero long tasks in all 12 samples across both modes.
+
+| Capture mode | First trio | Second trio | Third trio |
+| --- | --- | --- | --- |
+| Screenshots and DOM snapshots | 1, 0, 0 | 1, 0, 0 | 3, 4, 0 |
+| Events without continuous visual capture | 0, 0, 1 | 0, 2, 1 | 0, 2, 1 |
+
+The performance project now retains action traces and failure screenshots without continuous screenshots, video or DOM snapshots. Functional projects keep their existing tracing. This avoids work unrelated to playback or scrolling. The comparison suggests recording contributed to variability. It does not prove the recorder alone caused the historical failure.
+
+Five consecutive final-config replays measured **2/1/0, 0/1/1, 0/1/0, 0/1/0 and 0/0/0**. Each sample reached 20 viewports at 60 median fps. The 4× CPU throttle, gesture, three-sample median, two-long-task ceiling, scroll-distance check and 90-second timeout are unchanged. For visual diagnosis, run a separate capture with Playwright's trace option and report those measurements separately.
 
 ## Reproduction
 
@@ -57,5 +68,5 @@ mise exec -- backend/.venv/bin/python scripts/perf/audit_household.py --ui-only 
 mise exec -- backend/.venv/bin/python scripts/perf/seed_household.py "$DATA_DIR"
 mise exec -- backend/.venv/bin/python scripts/perf/load.py "$DATA_DIR" --seconds 60 --ui
 cd frontend
-../scripts/with-lock.sh /tmp/lumina-perf.lock 1800 mise exec -- npx playwright test -c playwright.realstack.config.ts --project=perf --workers=1 --repeat-each=4 --grep 'scripted fling on the movies wall at 4x CPU'
+../scripts/with-lock.sh /tmp/lumina-perf.lock 1800 mise exec -- npx playwright test -c playwright.realstack.config.ts --project=perf --workers=1 --repeat-each=5 --grep 'scripted fling on the movies wall at 4x CPU'
 ```

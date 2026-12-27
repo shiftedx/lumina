@@ -54,6 +54,14 @@ describe('GalleryArt', () => {
       fireEvent.transitionEnd(image(first.container)!);
       expect(first.container.querySelector('.g-art-preview')).toBeNull();
       first.unmount();
+      // A fast fling can interrupt an in-progress fade.
+      const interrupted = render(element({ art: titleArt('movie-2', 'Primary') }));
+      await act(async () => { fireEvent.load(image(interrupted.container)!); });
+      expect(interrupted.container.querySelector('.g-art-preview')).not.toBeNull();
+      fireEvent(image(interrupted.container)!, new Event('transitioncancel', { bubbles: true }));
+      expect(interrupted.container.querySelector('.g-art-preview')).toBeNull();
+      expect(image(interrupted.container)?.classList.contains('is-shown')).toBe(true);
+      interrupted.unmount();
       reduce = true;
       const { container } = render(element({ art: titleArt('movie-3', 'Primary') }));
       await act(async () => { fireEvent.load(image(container)!); });

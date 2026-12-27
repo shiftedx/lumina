@@ -121,6 +121,7 @@ export function WallGrid({ store, query, label, metricLabel, shape = 'poster', f
   useLayoutEffect(() => measureRange.current(), [pitch, rows]);
 
   useEffect(() => {
+    const grid = box.current;
     let lastY = window.scrollY;
     let lastAt = performance.now();
     let idle: ReturnType<typeof setTimeout> | undefined;
@@ -128,7 +129,9 @@ export function WallGrid({ store, query, label, metricLabel, shape = 'poster', f
     const onScroll = () => {
       const now = performance.now();
       const y = window.scrollY;
-      if (now > lastAt) setScrollVelocity(Math.abs(y - lastY) / window.innerHeight / ((now - lastAt) / 1000));
+      if (now > lastAt && setScrollVelocity(Math.abs(y - lastY) / window.innerHeight / ((now - lastAt) / 1000))) {
+        grid?.toggleAttribute('data-flinging', true);
+      }
       if (y !== lastY) direction.current = y > lastY ? 1 : -1;
       lastY = y;
       lastAt = now;
@@ -137,6 +140,7 @@ export function WallGrid({ store, query, label, metricLabel, shape = 'poster', f
       stopCount ??= startLongTaskCount();
       clearTimeout(idle);
       idle = setTimeout(() => {
+        grid?.removeAttribute('data-flinging');
         if (stopCount) recordMetric('long_tasks', 'wall_scroll', stopCount());
         stopCount = null;
       }, SCROLL_IDLE_MS);
@@ -149,6 +153,7 @@ export function WallGrid({ store, query, label, metricLabel, shape = 'poster', f
       window.removeEventListener('scroll', onScroll);
       window.removeEventListener('resize', onResize);
       clearTimeout(idle);
+      grid?.removeAttribute('data-flinging');
       if (stopCount) recordMetric('long_tasks', 'wall_scroll', stopCount());
     };
   }, [store]);

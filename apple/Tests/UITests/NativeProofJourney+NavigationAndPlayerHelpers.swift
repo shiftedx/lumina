@@ -79,38 +79,6 @@ extension NativeProofJourney {
         }
     }
 
-    #if os(iOS)
-    private func liftAudioNormalizationSwitchAboveOutputControls(_ control: XCUIElement) throws {
-        guard UIDevice.current.userInterfaceIdiom == .phone else { return }
-
-        // The phone player pins its output controls over the lower edge of the
-        // scroll view. The accessibility frame for a SwiftUI Form switch spans
-        // its label, so its trailing activation point can otherwise land on
-        // the pinned output route instead of the switch itself.
-        let player = application!.scrollViews.matching(identifier: "audioPlayerStage").firstMatch
-        let output = application!.buttons.matching(identifier: "musicChromecastButton").firstMatch
-        guard player.exists, hasVisibleFrame(player), hasVisibleFrame(output) else { return }
-
-        for _ in 0..<3 {
-            let requiredBottom = output.frame.minY - 16
-            guard control.frame.maxY >= requiredBottom else { return }
-
-            let bounds = player.frame.intersection(try applicationViewport())
-            let distance = min(bounds.height * 0.25, max(44, control.frame.maxY - requiredBottom + 20))
-            let start = player.coordinate(withNormalizedOffset: .zero)
-                .withOffset(CGVector(dx: 12, dy: bounds.midY - player.frame.minY))
-            start.press(forDuration: 0.05,
-                        thenDragTo: start.withOffset(CGVector(dx: 0, dy: -distance)),
-                        withVelocity: .slow,
-                        thenHoldForDuration: 0.2)
-        }
-
-        guard control.frame.maxY < output.frame.minY - 16 else {
-            throw ProofFailure.ui("The audio normalization switch remained behind the player output controls.")
-        }
-    }
-    #endif
-
     func setNativeSwitch(_ identifier: String, to enabled: Bool) throws {
         #if os(iOS)
         if identifier.hasPrefix("homeShelfVisibility-") {
@@ -129,9 +97,6 @@ extension NativeProofJourney {
         if currentValue != enabled {
             #if os(iOS)
             try waitForHittable(native, timeout: 10, named: identifier)
-            if identifier == "audioNormalizeToggle" {
-                try liftAudioNormalizationSwitchAboveOutputControls(native)
-            }
             // A SwiftUI Form switch's frame may include its label. Hit the trailing
             // physical switch instead of the row's central activation point.
             let inset = min(26, native.frame.width / 2)

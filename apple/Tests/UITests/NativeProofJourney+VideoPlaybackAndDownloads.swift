@@ -1267,8 +1267,13 @@ extension NativeProofJourney {
     private func navigateBackFromMusicScreen(_ source: String, to destination: String) throws {
         #if os(iOS)
         let back = application!.buttons.matching(identifier: "BackButton").firstMatch
-        try waitForHittable(back, timeout: 15, named: "native Back from \(source)")
-        try activateMediaControl(back)
+        // The library has native navigation chrome. Compact playlist detail uses edge Back.
+        if usesStandardPhonePushedChrome && !back.exists {
+            try performStandardPhoneEdgeGesture(named: source)
+        } else {
+            try waitForHittable(back, timeout: 15, named: "native Back from \(source)")
+            try activateMediaControl(back)
+        }
         #else
         try musicBack()
         #endif

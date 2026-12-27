@@ -448,8 +448,16 @@ extension NativeProofJourney {
             throw ProofFailure.ui("The Siri Remote could not focus the music control \(control.identifier.isEmpty ? control.label : control.identifier).")
         }
         #else
+        // XCTest reports controls under the pinned output rail as hittable.
+        // Use the same safe area for each of the scrolling listening options.
+        let output = application!.buttons.matching(identifier: "musicChromecastButton").firstMatch
+        let needsClearance = UIDevice.current.userInterfaceIdiom == .phone && control.exists
+            && ["audioListeningOptions", "audioNormalizeToggle", "audioCrossfadePicker", "audioSleepTimerButton"].contains(control.identifier)
+        func clearsOutputRail() -> Bool {
+            !needsClearance || !hasVisibleFrame(output) || control.frame.maxY < output.frame.minY - 16
+        }
         for _ in 0..<8 {
-            if control.exists && control.isHittable { return }
+            if control.exists && control.isHittable && clearsOutputRail() { return }
             // The full-player controls live in their own ScrollView. The
             // application gesture can instead target the covered detail screen,
             // leaving an offscreen listening control unreachable.
@@ -478,6 +486,9 @@ extension NativeProofJourney {
             }
         }
         try waitForHittable(control, timeout: 10, named: "requested music control")
+        guard clearsOutputRail() else {
+            throw ProofFailure.ui("Listening option remained behind the output controls.")
+        }
         #endif
     }
 

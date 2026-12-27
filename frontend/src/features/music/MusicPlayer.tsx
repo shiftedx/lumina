@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { ArrowDownToLine, ChevronDown, ChevronUp, ListMusic, Maximize2, Minimize2, Pause, Play, Repeat, SkipBack, SkipForward, Speaker, Volume2, X } from '../../luminaIcons';
 
 import { castMusic, discoverSonos, getMusicCastStatus, getMusicLyrics, getMusicQueue } from '../../api';
+import { useMusicWaveform } from './musicWaveform';
 import { Menu } from '../../ui';
 import { Artwork } from '../../Artwork';
 import { formatDuration } from '../../utils';
@@ -271,7 +272,7 @@ export function MusicPlayer({ owner, hidden = false, navigationVisible = true, o
     source + ' source',
   ].filter(Boolean).join(' · ');
   const transferCount = Math.max(0, queue.length - baseIndex), hasGain = track?.gain_db != null || track?.album_gain_db != null;
-  const timeline = <TrackPosition occurrence={JSON.stringify([owner, activeCast?.ticket, index, track?.id])}
+  const timeline = <TrackPosition waveformId={room && !activeCast && !transferring && duration && !playback.loading ? track?.id : undefined} occurrence={JSON.stringify([owner, activeCast?.ticket, index, track?.id])}
     duration={duration} position={position} onSeek={(seconds) => void castControl('seek', seconds).catch(report)} />;
   const transport = (inDock = false) => <div className="music-transport"><button aria-label="Previous track" className="g-icon-button" disabled={!queue.length} onClick={() => void castControl('previous').catch(report)} type="button"><SkipBack aria-hidden="true" /></button><button aria-label={playing ? 'Pause music' : 'Play music'} className="music-play-toggle" disabled={playback.loading || !queue.length} onClick={() => void togglePlayback(inDock)} type="button">{playing ? <Pause aria-hidden="true" /> : <Play aria-hidden="true" />}</button><button aria-label="Next track" className="g-icon-button" disabled={index >= queue.length - 1} onClick={() => void castControl('next').catch(report)} type="button"><SkipForward aria-hidden="true" /></button></div>;
 
@@ -318,9 +319,10 @@ function RecordSleeve({ track }: { track: MusicTrack }) {
   </div>;
 }
 
-function TrackPosition({ occurrence, duration, position, onSeek }: { occurrence: string; duration: number; position: number; onSeek: (seconds: number) => void }) {
+function TrackPosition({ waveformId, occurrence, duration, position, onSeek }: { waveformId?: string; occurrence: string; duration: number; position: number; onSeek: (seconds: number) => void }) {
   const drag = useRef<{ id: number; target?: number; cancelled?: boolean } | null>(null);
   const [preview, setPreview] = useState<number | null>(null);
+  const path = useMusicWaveform(waveformId);
   const elapsed = Math.min(preview ?? position, duration || 0);
   function cancel() {
     if (drag.current) drag.current.cancelled = true;
@@ -334,6 +336,10 @@ function TrackPosition({ occurrence, duration, position, onSeek }: { occurrence:
     setPreview(null);
   }
   return <label className="music-dock-seek" data-preview={preview !== null || undefined}>
+    {path && duration > 0 ? <svg className="music-waveform" aria-hidden="true" viewBox="0 0 256 40" preserveAspectRatio="none">
+      <path d={path} opacity=".45" />
+      <path d={path} style={{ clipPath: `inset(0 ${100 - 100 * elapsed / duration}% 0 0)` }} />
+    </svg> : null}
     <input aria-label="Track position" aria-valuetext={`${formatDuration(elapsed)} of ${formatDuration(duration)}`}
       disabled={!duration} max={duration || 1} min={0} step="0.1" type="range" value={elapsed}
       onPointerDown={(event) => {

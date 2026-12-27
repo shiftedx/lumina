@@ -8,7 +8,7 @@ import { forgetMusicCast, musicCast, setMusicCast } from './musicCastControls';
 import { MusicPlayer } from './MusicPlayer';
 
 const mocks = vi.hoisted(() => ({
-  cast: vi.fn(), control: vi.fn(), speakers: vi.fn(), status: vi.fn(), lyrics: vi.fn(),
+  waveform: vi.fn(), cast: vi.fn(), control: vi.fn(), speakers: vi.fn(), status: vi.fn(), lyrics: vi.fn(),
   shell: vi.fn(), cached: vi.fn(), save: vi.fn(), owner: vi.fn(), close: vi.fn(), pause: vi.fn(), playQueue: vi.fn(),
   reorder: vi.fn(), repeat: vi.fn(), seek: vi.fn(), volume: vi.fn(), step: vi.fn(), stream: vi.fn(), toggle: vi.fn(), crossfade: vi.fn(), sleep: vi.fn(), unavailablePolicy: vi.fn(), refreshShared: vi.fn(), useServer: vi.fn(), keepDevice: vi.fn(), acknowledgeBrowser: vi.fn(), resumeBrowser: vi.fn(), applyShared: vi.fn(),
 }));
@@ -17,7 +17,7 @@ const track = (id: string, extra: Partial<MusicTrack> = {}): MusicTrack => ({ id
 const queue = [track('one'), track('two', { title: 'Second Song', number: 2 }), track('three', { number: 3 })];
 let music: MusicSession;
 
-vi.mock('../../api', async (original) => ({ ...(await original<typeof import('../../api')>()), castMusic: mocks.cast, controlMusicCast: mocks.control, discoverSonos: mocks.speakers, getMusicCastStatus: mocks.status, getMusicLyrics: mocks.lyrics }));
+vi.mock('../../api', async (original) => ({ ...(await original<typeof import('../../api')>()), requestJson: mocks.waveform, castMusic: mocks.cast, controlMusicCast: mocks.control, discoverSonos: mocks.speakers, getMusicCastStatus: mocks.status, getMusicLyrics: mocks.lyrics }));
 vi.mock('./musicOffline', () => ({ enableOfflineShell: mocks.shell, offlineTrack: mocks.cached, saveOfflineTrack: mocks.save }));
 vi.mock('./musicPlayerSession', () => ({
   generation: 1, useMusicSession: () => music, currentMusicSampleRate: () => 48000, setMusicOwner: mocks.owner, closeMusic: mocks.close,
@@ -32,7 +32,7 @@ vi.mock('../../Artwork', () => ({ Artwork: ({ alt }: { alt: string }) => <span a
 const props = { owner: 'member-a', onWatchVideo: vi.fn(), onOpenAlbum: vi.fn(), onOpenPlaylists: vi.fn() };
 
 beforeEach(() => {
-  vi.clearAllMocks(); setMusicCast(null); localStorage.clear();
+  vi.clearAllMocks(); mocks.waveform.mockReset().mockResolvedValue(undefined); setMusicCast(null); localStorage.clear();
   music = { owner: 'member-a', queue, playback: { index: 0, position: 12, duration: 180, playing: true, loading: false, error: null }, mode: 'gapless', volume: .7, normalize: true, repeat: 'off', shuffle: false, sharedRevision: 1, sharedConflict: null, crossfadeSeconds: 0, sleepUntil: null, message: null, sharedEntries: [], sharedEntryIndex: 0, continuation: false, unavailablePolicy: 'skip' };
   mocks.control.mockResolvedValue({}); mocks.speakers.mockResolvedValue([{ id: 'speaker-1', name: 'Kitchen', model: 'One', coordinator_id: 'speaker-1' }]);
   mocks.status.mockResolvedValue({ transport_state: 'PLAYING', volume: 35, track: { track_number: 1, position_seconds: 12, duration_seconds: 180 } });
@@ -43,6 +43,27 @@ beforeEach(() => {
 afterEach(() => { vi.useRealTimers(); setMusicCast(null); delete (navigator as { mediaSession?: unknown }).mediaSession; vi.unstubAllGlobals(); });
 
 describe('MusicPlayer', () => {
+  it('loads only the open track overview, preserves seeking and drops stale peaks on a track change', async () => {
+    mocks.waveform.mockResolvedValueOnce({ version: 1, peaks: btoa('x'.repeat(256)) })
+      .mockResolvedValueOnce({ version: 1, peaks: 'invalid' });
+    const view = render(<MusicPlayer {...props} />);
+    expect(mocks.waveform).not.toHaveBeenCalled();
+    await userEvent.click(screen.getByRole('button', { name: 'Open listening room' }));
+    const position = screen.getByRole('slider', { name: 'Track position' });
+    await waitFor(() => expect(position.parentElement?.querySelector('svg')).toBeTruthy());
+    expect(mocks.waveform.mock.calls[0][0]).toBe('/api/music/tracks/one/waveform');
+    music = { ...music, playback: { ...music.playback, position: 20 } };
+    view.rerender(<MusicPlayer {...props} />);
+    expect(mocks.waveform).toHaveBeenCalledOnce();
+    fireEvent.change(position, { target: { value: '50' } });
+    expect(mocks.seek).toHaveBeenCalledExactlyOnceWith(50);
+    music = { ...music, playback: { ...music.playback, index: 1 } };
+    view.rerender(<MusicPlayer {...props} />);
+    expect(mocks.waveform.mock.calls[0][2].signal.aborted).toBe(true);
+    expect(position.parentElement?.querySelector('svg')).toBeNull();
+    expect(screen.getByRole('slider', { name: 'Track position' })).toBe(position);
+  });
+
   it('separates saved availability and the browser clock from delivered and receiver formats', async () => {
     mocks.cached.mockResolvedValue({ audio: new ArrayBuffer(8) });
     music.queue = [track('one', { sample_rate: 96000 })];

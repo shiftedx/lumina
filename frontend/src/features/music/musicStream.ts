@@ -1,3 +1,4 @@
+import { manifestFormat, playbackEvidence } from './musicEngine';
 import type { MusicEngineState, MusicRepeatMode, MusicSource } from './musicEngine';
 
 export interface MusicStreamOptions {
@@ -182,6 +183,13 @@ export class MusicStream {
       throw new Error('The replacement queue must contain the current source at the current index.');
     }
     this.queue = [...this.queue.slice(0, index), ...sources.slice(index)];
+  }
+
+  public getEvidence() {
+    const source = this.queue[this.state.index];
+    if (!source || !this.state.playing || this.state.loading || this.state.error) return null;
+    return playbackEvidence('streaming', false, this.state.playbackMode === 'fallback', manifestFormat(source),
+      { state: 'unavailable', origin: 'asset' }, undefined, this.gainNode?.gain.value);
   }
 
   public getState(): MusicEngineState {

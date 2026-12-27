@@ -145,6 +145,29 @@ def _canonical(
     )
 
 
+def _safe_output(db: Session, user: User, row: MusicListeningSession, session: ListeningSession, output: Any) -> dict[str, Any]:
+    """Project only live, owner-bound descriptors on both reads and replacements."""
+    if not isinstance(output, dict) or output.get("kind") != "sonos":
+        return _browser_output(None)
+    ticket_id = output.get("ticket_id")
+    ticket = db.get(MusicCastTicket, ticket_id) if isinstance(ticket_id, str) else None
+    if (ticket is None or ticket.user_id != user.id or ticket.expires_at <= utcnow()
+            or ticket.speaker_id != output.get("speaker_id")
+            or not isinstance(ticket.item_ids, list) or not ticket.item_ids):
+        return _browser_output(None)
+    indices = output.get("queue_indices")
+    ids = [track.id for track in session.queue]
+    # Without persistent occurrence IDs even a matching subset may refer to a different duplicate.
+    if (row.item_ids != ids or (row.queue_entries and row.queue_entries != music_queue_entries.valid_refs(session.entries))
+            or row.unavailable_policy != session.unavailable_policy
+            or not isinstance(indices, list) or len(indices) != len(ticket.item_ids)
+            or not all(type(index) is int and 0 <= index < len(ids) for index in indices)
+            or any(left >= right for left, right in zip(indices, indices[1:]))
+            or [ids[index] for index in indices] != ticket.item_ids):
+        return _browser_output(None)
+    return {"kind": "sonos", "ticket_id": ticket.id, "speaker_id": ticket.speaker_id, "queue_indices": indices}
+
+
 def _normalized(db: Session, user: User, row: MusicListeningSession) -> ListeningSession:
     stored_entries = row.queue_entries if isinstance(row.queue_entries, list) and row.queue_entries else None
     session = _canonical(
@@ -152,16 +175,7 @@ def _normalized(db: Session, user: User, row: MusicListeningSession) -> Listenin
         position_seconds=row.position_seconds, repeat=row.repeat, shuffle=row.shuffle, updated_at=row.updated_at, active_output=row.active_output,
         entries=stored_entries, entry_index=row.entry_index, unavailable_policy=row.unavailable_policy,
     )
-    # A shared descriptor is never a capability by itself. It survives only while
-    # the owner-bound cast ticket is live and still grants every queued cast item.
-    output = session.active_output
-    if output.get("kind") == "sonos":
-        ticket_id = output.get("ticket_id")
-        ticket = db.get(MusicCastTicket, ticket_id) if isinstance(ticket_id, str) else None
-        queue_ids = {track.id for track in session.queue}
-        ticket_ids = set(ticket.item_ids) if ticket and isinstance(ticket.item_ids, list) else set()
-        if ticket is None or ticket.user_id != user.id or ticket.expires_at <= utcnow() or not ticket_ids or not ticket_ids.issubset(queue_ids):
-            session = replace(session, active_output=_browser_output(None))
+    session = replace(session, active_output=_safe_output(db, user, row, session, row.active_output))
     item_ids = [track.id for track in session.queue]
     dirty = (
         (list(row.item_ids) if isinstance(row.item_ids, list) else []) != item_ids
@@ -197,10 +211,6 @@ class MusicListeningSessionService:
             now = utcnow()
             with write_transaction(self.db, name="music_listening_session_prune"):
                 prior_output = row.active_output if isinstance(row.active_output, dict) else {}
-                if prior_output.get("kind") == "sonos" and session.active_output.get("kind") != "sonos" and isinstance(prior_output.get("ticket_id"), str):
-                    self.db.execute(update(MusicCastTicket).where(
-                        MusicCastTicket.id == prior_output["ticket_id"], MusicCastTicket.user_id == user.id,
-                    ).values(expires_at=now))
                 claimed = self.db.execute(update(MusicListeningSession).where(
                     MusicListeningSession.user_id == user.id, MusicListeningSession.revision == row.revision,
                 ).values(
@@ -210,6 +220,10 @@ class MusicListeningSessionService:
                     active_output=session.active_output, updated_at=now,
                     queue_entries=music_queue_entries.valid_refs(session.entries), entry_index=session.entry_index, unavailable_policy=session.unavailable_policy,
                 ).execution_options(synchronize_session=False)).rowcount
+                if claimed and prior_output.get("kind") == "sonos" and session.active_output.get("kind") != "sonos" and isinstance(prior_output.get("ticket_id"), str):
+                    self.db.execute(update(MusicCastTicket).where(
+                        MusicCastTicket.id == prior_output["ticket_id"], MusicCastTicket.user_id == user.id,
+                    ).values(expires_at=now))
             if claimed:
                 return replace(session, revision=session.revision + 1, updated_at=now, dirty=False)
             self.db.expire_all()
@@ -262,6 +276,15 @@ class MusicListeningSessionService:
                 position_seconds=position_seconds, repeat=repeat, shuffle=shuffle, updated_at=now,
                 entries=entries, entry_index=entry_index, unavailable_policy=unavailable_policy,
             )
+            prior_output = row.active_output if isinstance(row.active_output, dict) else {"kind": "browser"}
+            if prior_output.get("kind") == "sonos" and prior_output.get("ticket_id") != acknowledged_output_ticket:
+                row.active_output = _safe_output(self.db, user, row, session, prior_output)
+                if row.active_output["kind"] != "sonos" and isinstance(prior_output.get("ticket_id"), str):
+                    self.db.execute(update(MusicCastTicket).where(
+                        MusicCastTicket.id == prior_output["ticket_id"], MusicCastTicket.user_id == user.id,
+                    ).values(expires_at=now))
+            else:
+                row.active_output = {"kind": "browser"}
             row.revision = revision
             row.item_ids = [track.id for track in session.queue]
             row.queue_entries = music_queue_entries.valid_refs(session.entries)
@@ -271,11 +294,6 @@ class MusicListeningSessionService:
             row.position_seconds = session.position_seconds
             row.repeat = session.repeat
             row.shuffle = session.shuffle
-            prior_output = row.active_output if isinstance(row.active_output, dict) else {"kind": "browser"}
-            if prior_output.get("kind") == "sonos" and prior_output.get("ticket_id") != acknowledged_output_ticket:
-                row.active_output = prior_output
-            else:
-                row.active_output = {"kind": "browser"}
             row.updated_at = now
         return replace(session, active_output=row.active_output if isinstance(row.active_output, dict) else _browser_output(None))
 
@@ -286,11 +304,14 @@ class MusicListeningSessionService:
             row = self.db.get(MusicListeningSession, user.id, populate_existing=True)
             if row is None or row.revision != base_revision:
                 raise MusicListeningSessionConflict
-            row.revision += 1
-            row.active_output = output
-            row.updated_at = now
-            session = _canonical(self.db, user, row.item_ids, revision=row.revision, current_index=row.current_index,
+            session = _canonical(self.db, user, row.item_ids, revision=row.revision + 1, current_index=row.current_index,
                                  position_seconds=row.position_seconds, repeat=row.repeat, shuffle=row.shuffle, updated_at=now, active_output=output,
                                  entries=row.queue_entries if isinstance(row.queue_entries, list) and row.queue_entries else None,
                                  entry_index=row.entry_index, unavailable_policy=row.unavailable_policy)
+            output = _safe_output(self.db, user, row, session, output)
+            if output["kind"] != "sonos":
+                raise MusicListeningSessionConflict
+            row.revision = session.revision
+            row.active_output = output
+            row.updated_at = now
         return replace(session, active_output=output)

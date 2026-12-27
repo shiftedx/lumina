@@ -20,20 +20,28 @@ def positive(value: Any, ceiling: float = 1_000_000_000) -> float | None:
         return None
 
 
-def file_audio_quality(probe: Any, size: int | None = None, duration: float | None = None) -> FileAudioQuality:
-    probe = probe if isinstance(probe, dict) else {}
+def source_format(probe: dict[str, Any]) -> tuple[dict[str, Any], str | None, int | None, int | None]:
+    """Use the same audio stream for queue manifests and file badges."""
     streams = probe.get("streams")
     stream = next((s for s in streams if isinstance(s, dict) and s.get("type") == "audio"), {}) if isinstance(streams, list) else {}
     codec = stream.get("codec") or probe.get("audio_codec")
     codec = codec.strip().lower() if isinstance(codec, str) and 0 < len(codec.strip()) <= 40 else None
+    depth = None if codec in LOSSY_CODECS else positive(stream.get("bit_depth") or stream.get("bits_per_raw_sample") or stream.get("bits_per_sample"), 64)
+    sample_rate = positive(stream.get("sample_rate"), 2_000_000)
+    return stream, codec, int(depth) if depth and depth.is_integer() else None, (
+        int(sample_rate) if sample_rate and sample_rate.is_integer() else None
+    )
+
+
+def file_audio_quality(probe: Any, size: int | None = None, duration: float | None = None) -> FileAudioQuality:
+    probe = probe if isinstance(probe, dict) else {}
+    stream, codec, depth, sample_rate = source_format(probe)
     rate = positive(stream.get("bit_rate")) or positive(probe.get("bit_rate"))
     seconds = positive(duration) or positive(probe.get("duration"))
     if rate is None and codec and seconds and (length := positive(size, 1_000_000_000_000)):
         rate = positive(length * 8 / seconds)
-    depth = None if codec in LOSSY_CODECS else positive(stream.get("bit_depth") or stream.get("bits_per_raw_sample") or stream.get("bits_per_sample"), 64)
-    sample_rate = positive(stream.get("sample_rate"), 2_000_000)
     return FileAudioQuality(codec=codec, bitrate_kbps=rate / 1_000 if rate else None,
-        bit_depth=int(depth) if depth else None, sample_rate=int(sample_rate) if sample_rate else None)
+        bit_depth=depth, sample_rate=sample_rate)
 
 
 def album_audio_quality(tracks: Iterable[tuple[FileAudioQuality, float | None]]) -> AlbumAudioQuality:

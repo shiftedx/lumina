@@ -279,6 +279,13 @@ def test_current_backup_restores_member_activity_and_effective_access(tmp_path: 
             resumed = request(bob, "GET", music_session)
             assert [track["id"] for track in resumed["queue"]] == [TRACKS[1], TRACKS[0], TRACKS[1]]
             assert (resumed["current_index"], resumed["position_seconds"], resumed["repeat"], resumed["shuffle"]) == (2, 38.5, "all", True)
+            assert resumed["active_output"] == {"kind": "browser"}
+            rewind = request(bob, "PUT", music_session, json={
+                "base_revision": resumed["revision"], "item_ids": [TRACKS[1], TRACKS[0], TRACKS[1]],
+                "current_index": 2, "position_seconds": 4, "repeat": "all", "shuffle": True,
+                "active_output": {"kind": "browser"},
+            })
+            assert (rewind["revision"], rewind["entry_index"], rewind["position_seconds"]) == (resumed["revision"] + 1, 2, 4)
             assert request(alice, "GET", music_session)["queue"] == []
             release = request(bob, "GET", f"/api/titles/{album['album_id']}")
             assert release["name"] == "Curated Synthetic Release"

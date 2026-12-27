@@ -41,6 +41,48 @@ public final class NativeMusicTransport {
     public private(set) var quality: MusicPlaybackQuality? {
         didSet { onQuality?(quality) }
     }
+    public var evidence: MusicEvidence? {
+        guard tracks.indices.contains(state.index) else { return nil }
+        if mode == .decoded {
+            guard current?.index == state.index else { return nil }
+        } else {
+            guard let item = streaming?.currentItem, item === currentStreamItem else { return nil }
+        }
+        let track = tracks[state.index]
+        let source = MusicEvidence.Format(codec: track.codec, sampleRate: track.sampleRate.map { Double($0) },
+                                          channels: track.channels, bitDepth: track.bitDepth)
+        let path: MusicEvidence.Mode = switch mode {
+        case .decoded: .decoded
+        case .progressive: .progressive
+        case .streaming: .streaming
+        }
+        var gain: Double?
+        if mode == .decoded, let current {
+            let stages = gainStages[current.node]
+            let db = Double(stages[0].globalGain + stages[1].globalGain)
+            if db.isFinite { gain = pow(10.0, db / 20) }
+        }
+        guard let request = requests[state.index] else { return nil }
+        let compatible = URLComponents(url: request.url, resolvingAgainstBaseURL: false)?
+            .queryItems?.contains { $0.name == "format" && $0.value == "flac" } == true
+        let snapshot = MusicEvidence.playback(
+            path: path, saved: request.url.isFileURL, compatible: compatible, source: source,
+            delivered: quality.map { MusicEvidence.Format($0.input).observation(.asset) }
+                ?? .init(qualityTask == nil ? .unknown : .pending, .asset),
+            processing: quality?.processed.map { MusicEvidence.Format($0) }, gain: gain)
+        #if os(iOS) || os(tvOS)
+        // Read the current route on demand. Never retain a receiver after disconnection.
+        let outputs = AVAudioSession.sharedInstance().currentRoute.outputs
+        if outputs.contains(where: { $0.portType == .airPlay }) {
+            return snapshot.withRoute(.init(.observed, .system, .airplay))
+        }
+        #if os(tvOS)
+        if !outputs.isEmpty { return snapshot.withRoute(.init(.observed, .system, .tv)) }
+        #endif
+        #endif
+        return snapshot
+    }
+
     public var onQuality: ((MusicPlaybackQuality?) -> Void)?
     private var qualityTask: Task<Void, Never>?
     private var qualityProbeID: ObjectIdentifier?
@@ -343,6 +385,9 @@ public final class NativeMusicTransport {
         let input = progressiveAssets[identifier]
         qualityTask = Task { [weak self, weak item] in
             guard let item else { return }
+            defer {
+                if !Task.isCancelled, self?.qualityProbeID == identifier { self?.qualityTask = nil }
+            }
             do {
                 guard let track = try await item.asset.loadTracks(withMediaType: .audio).first,
                       let description = try await track.load(.formatDescriptions).first else { return }
@@ -449,6 +494,8 @@ public final class NativeMusicTransport {
             guard let streaming else { return }
             state.playing = streaming.timeControlStatus == .playing
             if let item = streaming.currentItem, let index = streamItems[ObjectIdentifier(item)], ObjectIdentifier(item) != streamCurrentItem {
+                qualityTask?.cancel(); qualityTask = nil; qualityProbeID = nil
+                if quality != nil { quality = nil }
                 streamCurrentItem = ObjectIdentifier(item); currentStreamItem = item; streamIndex = index; state.index = index
                 let retained = Set(streaming.items().map { ObjectIdentifier($0) })
                 streamItems = streamItems.filter { retained.contains($0.key) }
@@ -487,6 +534,7 @@ public final class NativeMusicTransport {
             }
             retiring = current; current = queued; next = nil
             state.index = queued.index; state.position = 0
+            quality = nil
             if let request = requests[queued.index] { onTrack?(request, queued.index) }
             reportDecodedQuality(queued.audio, node: queued.node)
         }

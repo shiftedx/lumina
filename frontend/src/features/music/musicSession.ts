@@ -2,7 +2,7 @@ import { useSyncExternalStore } from 'react';
 
 import { ApiRequestError, getContextualMusicMix, getMusicQueue, updatePlaybackProgress } from '../../api';
 import { shuffled } from '../gallery/albumQueue';
-import { forgetMusicCast, musicCast, restoreSharedMusicCast, stopMusicCast } from './musicCastSession';
+import { forgetMusicCast, musicCast, restoreSharedMusicCast, sonosEvidence, stopMusicCast } from './musicCastSession';
 import { MAX_AUDIO_BYTES, MAX_DECODED_AUDIO_BYTES, MusicEngine, type MusicEngineState, type MusicRepeatMode, type MusicSource } from './musicEngine';
 import { offlineTrack } from './musicOffline';
 import { readMusicCheckpoint, storeMusicCheckpoint } from './musicCheckpoint';
@@ -92,6 +92,8 @@ const sourceFor = (track: MusicTrack): MusicSource => ({
   url: track.audio_url,
   fallbackUrl: `${track.audio_url}?format=wav`,
   duration: track.duration ?? undefined,
+  codec: track.codec ?? undefined,
+  bitDepth: track.bit_depth ?? undefined,
   sampleRate: track.sample_rate ?? undefined,
   channels: track.channels ?? undefined,
 });
@@ -106,6 +108,13 @@ const queueNeedsStreaming = (queue: readonly MusicTrack[]): boolean => queue.som
   return bytes === null || bytes > MAX_DECODED_AUDIO_BYTES;
 });
 const activeController = (): PlaybackController | null => state.mode === 'streaming' ? stream : engine;
+
+export function musicPlaybackEvidence() {
+  if (!state.owner || outputTransfer) return null;
+  const remote = musicCast();
+  if (remote) return remote.owner === state.owner ? sonosEvidence() : null;
+  return (state.mode === 'streaming' ? stream : engine)?.getEvidence() ?? null;
+}
 
 function persist(localOutput = !musicCast() && !outputTransfer): void {
   if (!state.owner) return;
@@ -357,18 +366,19 @@ function primeEngine(): MusicEngine {
   void context.resume().catch(() => undefined);
   if (!engine) engine = new MusicEngine({
     createContext: () => context!,
-    getAudio: async (source: MusicSource, signal: AbortSignal) => {
+    getAudio: async (source: MusicSource, signal: AbortSignal, report?: (input: 'saved' | Headers) => void) => {
       const owner = state.owner;
       const local = owner && !source.url.includes('?format=') ? await offlineTrack(owner, source.id).catch(() => undefined) : undefined;
       signal.throwIfAborted();
       if (owner !== state.owner) throw new DOMException('Member changed', 'AbortError');
-      if (local) return local.audio;
+      if (local) { report?.('saved'); return local.audio; }
       const response = await fetch(source.url, { credentials: 'same-origin', signal });
       if (!response.ok) {
         const error = Object.assign(new Error(response.status === 401 ? 'Sign in again to continue listening.' : response.status === 403 ? 'Listening access is currently unavailable.' : 'This track is unavailable.'), { status: response.status });
         if (owner === state.owner && (response.status === 401 || response.status === 403)) stopForAccess(error);
         throw error;
       }
+      report?.(response.headers);
       return readMusicAudio(response, signal);
     },
     onChange: playbackChanged,

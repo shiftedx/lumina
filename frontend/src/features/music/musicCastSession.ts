@@ -1,3 +1,4 @@
+import type { MusicEvidence } from './musicTypes';
 import { useSyncExternalStore } from 'react';
 
 import { ApiRequestError, controlMusicCast, getMusicCastStatus } from '../../api';
@@ -49,7 +50,22 @@ function validSession(value: unknown, owner?: string): value is MusicCastSession
     && (!cast.queueIndices || Array.isArray(cast.queueIndices) && cast.queueIndices.length === cast.queued && cast.queueIndices.every((value) => boundedInteger(value, 0, 5000)));
 }
 
-function replaceCurrent(value: MusicCastSession | null): void {
+let observedPlaying = false;
+
+// Only a successful live status, never a restored descriptor or optimistic control.
+export function sonosEvidence(): MusicEvidence | null {
+  if (!current || !observedPlaying) return null;
+  return {
+    mode: { state: 'observed', origin: 'transport', value: 'streaming' },
+    source: { state: 'unknown', origin: 'manifest' }, delivered: { state: 'unknown', origin: 'asset' },
+    processing: { state: 'unknown', origin: 'engine' }, gainLinear: { state: 'unknown', origin: 'engine' },
+    systemRoute: { state: 'observed', origin: 'receiver', value: 'sonos' },
+    receiver: { state: 'unknown', origin: 'receiver' },
+  };
+}
+
+function replaceCurrent(value: MusicCastSession | null, live = false): void {
+  observedPlaying = live && value?.playing === true;
   current = value;
   notify();
 }
@@ -105,12 +121,14 @@ export function forgetMusicCast(owner: string): void {
 
 export function updateMusicCastStatus(ticket: string, raw: unknown): void {
   if (!current || current.ticket !== ticket) return;
-  replaceCurrent(statusSession(current, raw));
+  replaceCurrent(statusSession(current, raw), true);
 }
 
 /** Returns true when an expired or forbidden ticket was cleared. Transient failures retain the controller. */
 export function handleMusicCastStatusError(ticket: string, error: unknown): boolean {
-  if (!terminalStatusError(error) || current?.ticket !== ticket) return false;
+  if (current?.ticket !== ticket) return false;
+  observedPlaying = false;
+  if (!terminalStatusError(error)) return false;
   forgetMusicCast(current.owner);
   return true;
 }
@@ -123,7 +141,7 @@ export async function restoreSharedMusicCast(value: MusicCastSession): Promise<v
   try {
     const status = await getMusicCastStatus(value.ticket);
     if (generation !== restoreGeneration) return;
-    replaceCurrent(statusSession(value, status));
+    replaceCurrent(statusSession(value, status), true);
   } catch (error) {
     if (generation !== restoreGeneration) return;
     handleMusicCastStatusError(value.ticket, error);

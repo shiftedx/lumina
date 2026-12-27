@@ -41,5 +41,18 @@ export type MusicSharedWrite = {
   unavailable_policy?: 'skip' | 'wait';
 };
 
-export const getMusicSharedSession = () => requestJson<MusicSharedSnapshot>('/api/me/music-session');
-export const putMusicSharedSession = (body: MusicSharedWrite) => requestJson<MusicSharedSnapshot>('/api/me/music-session', { method: 'PUT', body: JSON.stringify(body) });
+function validateOutput(snapshot: MusicSharedSnapshot): MusicSharedSnapshot {
+  const output = snapshot.active_output;
+  if (output?.kind === 'sonos' && typeof output.ticket_id === 'string' && output.ticket_id
+      && typeof output.speaker_id === 'string' && output.speaker_id
+      && Array.isArray(output.queue_indices) && output.queue_indices.length
+      && output.queue_indices.every((index, i, indices) => Number.isInteger(index)
+        && index >= 0 && index < snapshot.queue.length && (!i || index > indices[i - 1]))) {
+    return { ...snapshot, active_output: { kind: 'sonos', ticket_id: output.ticket_id,
+      speaker_id: output.speaker_id, queue_indices: output.queue_indices } };
+  }
+  return { ...snapshot, active_output: { kind: 'browser' } };
+}
+
+export const getMusicSharedSession = () => requestJson<MusicSharedSnapshot>('/api/me/music-session').then(validateOutput);
+export const putMusicSharedSession = (body: MusicSharedWrite) => requestJson<MusicSharedSnapshot>('/api/me/music-session', { method: 'PUT', body: JSON.stringify(body) }).then(validateOutput);

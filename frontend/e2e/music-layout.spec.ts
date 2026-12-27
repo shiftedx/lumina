@@ -1,4 +1,4 @@
-import { mkdirSync } from 'node:fs';
+import { mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { expect, test } from '@playwright/test';
 import { albumSummary } from '../src/test/galleryFixtures';
@@ -102,3 +102,50 @@ test('saved audio and recent albums report errors and recover on retry', async (
   await expect(page.getByRole('button', { name: /^Recovered album/ })).toBeVisible();
   await expect(page.getByRole('heading', { name: 'All albums', exact: true })).toBeVisible();
 });
+
+if (process.env.LUMINA_C3_STORYBOARD === '1') {
+  for (const [surface, width] of [['iPhone', 390], ['iPad', 1024], ['Web', 1536], ['TV', 1920]] as const) {
+    test(`C3 draft keeps ${surface} controls stable during listening`, async ({ page }) => {
+      await page.setViewportSize({ width, height: 960 });
+      await page.setContent(readFileSync(new URL('../../docs/design/music-storyboard.html', import.meta.url), 'utf8'));
+      await page.selectOption('#surface', surface);
+      const frames = () => page.locator('main button, #seek, #sleeve, h1, #summary, #time, #detail').evaluateAll(
+        nodes => nodes.map(node => {
+          const { x, y, width, height } = node.getBoundingClientRect();
+          return [x + scrollX, y + scrollY, width, height];
+        }),
+      );
+      for (const large of [false, true]) {
+        await page.setChecked('#large', large);
+        await page.setChecked('#long', large);
+        for (const reducedMotion of ['no-preference', 'reduce'] as const) {
+          await page.emulateMedia({ reducedMotion });
+          await page.selectOption('#route', 'Unknown');
+          const initial = await frames();
+          await page.locator('#seek').press('ArrowRight');
+          await expect(page.locator('#time')).toContainText('Preview');
+          for (const art of ['Dark', 'Absent', 'Delayed']) {
+            await page.selectOption('#art', art);
+            expect(await frames()).toEqual(initial);
+          }
+          await page.click('#resolve');
+          await page.selectOption('#route', 'Failed');
+          await page.click('#toggle');
+          expect(await frames()).toEqual(initial);
+          await page.click('#cancel');
+          await page.getByRole('button', { name: 'Queue', exact: true }).click();
+          const repeat = page.getByRole('button', { name: 'Repeat all' });
+          await repeat.scrollIntoViewIfNeeded();
+          const queue = await frames();
+          await repeat.click();
+          await expect(repeat).toHaveAttribute('aria-pressed', 'true');
+          expect(await frames()).toEqual(queue);
+          await repeat.click();
+          await page.click('#back');
+          expect(await frames()).toEqual(initial);
+          expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+        }
+      }
+    });
+  }
+}

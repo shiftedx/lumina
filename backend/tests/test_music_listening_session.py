@@ -6,7 +6,7 @@ from fastapi.testclient import TestClient
 import pytest
 
 from app.db import get_db
-from app.models import (LibraryItem, LibraryItemArtifact, MediaArtifact, MediaTitle, MusicAcquisition,
+from app.models import (LibraryItem, LibraryItemArtifact, MediaArtifact, MediaTitle, MusicAcquisition, MusicListeningSession,
                         StorageRoot, User)
 from app.routers import music_listening_session
 from app.security import get_current_user
@@ -178,6 +178,19 @@ def test_put_prunes_mixed_hidden_ids_and_null_cursor_normalizes_without_a_second
     assert (reloaded["revision"], reloaded["removed_count"], reloaded["current_index"], reloaded["position_seconds"]) == (2, 0, 0, 0)
 
 
+def test_legacy_checkpoint_cannot_echo_an_orphaned_output(listening_api) -> None:  # noqa: ANN001
+    client, factory, _ = listening_api
+    assert client.put(URL, json=body(0, [TRACK_ONE])).status_code == 200
+    with factory.begin() as db:
+        db.get(MusicListeningSession, "alice").active_output = {
+            "kind": "sonos", "ticket_id": "missing", "speaker_id": "old", "extra": "discard",
+        }
+    saved = client.put(URL, json=body(1, [TRACK_ONE], position=3)).json()
+    assert saved["active_output"] == {"kind": "browser"}
+    assert saved["revision"] == 2
+    assert client.get(URL).json() == saved
+
+
 def test_session_rejects_unbounded_or_remote_output_payloads(listening_api) -> None:  # noqa: ANN001
     client, _factory, _current = listening_api
     malformed = body(0, [TRACK_ONE], index=3)
@@ -280,3 +293,55 @@ def test_logical_order_retains_playable_tail_when_flat_queue_cap_is_reached(list
     assert [entry["state"] for entry in result["entries"]] == ["playable", "playable", "playable"]
     assert result["entries"][2]["tracks"] == []
     assert result["entries"][2]["message"] == "Available after the current queue"
+
+
+@pytest.mark.parametrize("mapping", [None, [], [0], [0, True], [0, 3], [0, 0], [2, 0], [0, 1], [0, 2]])
+def test_cast_restore_requires_exact_occurrences(listening_api, mapping) -> None:  # noqa: ANN001
+    from datetime import timedelta
+    from app.models import MusicCastTicket, utcnow
+
+    client, factory, _ = listening_api
+    ids = [TRACK_ONE, TRACK_TWO, TRACK_ONE]
+    assert client.put(URL, json=body(0, ids)).status_code == 200
+    descriptor = {"kind": "sonos", "ticket_id": "cast", "speaker_id": "room"}
+    if mapping is not None:
+        descriptor["queue_indices"] = mapping
+    with factory.begin() as db:
+        db.add(MusicCastTicket(id="cast", user_id="alice", speaker_id="room", token_hash="unused",
+                               item_ids=[TRACK_ONE, TRACK_ONE], expires_at=utcnow() + timedelta(hours=1)))
+        db.get(MusicListeningSession, "alice").active_output = descriptor
+    restored = client.get(URL).json()
+    if mapping == [0, 2]:
+        assert restored["active_output"] == descriptor
+        progress = client.put(URL, json=body(1, ids, index=2, position=7)).json()
+        assert progress["active_output"] == descriptor
+        restored = client.put(URL, json=body(2, [TRACK_ONE, TRACK_ONE, TRACK_TWO])).json()
+    assert restored["active_output"] == {"kind": "browser"}
+    assert client.get(URL).json()["revision"] == restored["revision"]
+    with factory() as db:
+        assert db.get(MusicCastTicket, "cast").expires_at <= utcnow()
+
+
+def test_oversize_queue_rejected_without_truncating_session(listening_api) -> None:  # noqa: ANN001
+    client, _, _ = listening_api
+    saved = client.put(URL, json=body(0, [TRACK_ONE, TRACK_ONE], index=1)).json()
+    assert client.put(URL, json=body(1, [TRACK_TWO] * 10_000)).status_code == 422
+    assert client.get(URL).json() == saved
+
+
+def test_duplicate_removal_revokes_even_when_mapped_id_still_matches(listening_api) -> None:  # noqa: ANN001
+    from datetime import timedelta
+    from app.models import MusicCastTicket, utcnow
+
+    client, factory, _ = listening_api
+    assert client.put(URL, json=body(0, [TRACK_ONE] * 3, index=1)).status_code == 200
+    with factory.begin() as db:
+        db.add(MusicCastTicket(id="cast", user_id="alice", speaker_id="room", token_hash="unused",
+                               item_ids=[TRACK_ONE], expires_at=utcnow() + timedelta(hours=1)))
+        db.get(MusicListeningSession, "alice").active_output = {
+            "kind": "sonos", "ticket_id": "cast", "speaker_id": "room", "queue_indices": [1],
+        }
+    assert client.get(URL).json()["active_output"]["kind"] == "sonos"
+    assert client.put(URL, json=body(1, [TRACK_ONE] * 2)).json()["active_output"] == {"kind": "browser"}
+    with factory() as db:
+        assert db.get(MusicCastTicket, "cast").expires_at <= utcnow()

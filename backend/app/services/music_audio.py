@@ -2,8 +2,10 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import shutil
+import struct
 import subprocess
 import tempfile
 import threading
@@ -215,10 +217,38 @@ class _MusicAudioResponse(MediaFileResponse):
             self._release_music_file()
 
 
+def _delivery_header(path: Path) -> str:
+    """Read only fixed fields of converted FFmpeg headers, including cache hits."""
+    fact: dict[str, Any] = {"state": "unknown", "origin": "asset"}
+    try:
+        with path.open("rb") as file:
+            data = file.read(64)
+    except OSError:
+        return json.dumps(fact)
+    if len(data) >= 42 and data[:4] == b"fLaC" and data[4] & 127 == 0 and data[5:8] == b"\x00\x00\x22":
+        packed = int.from_bytes(data[18:26], "big")
+        codec, rate = "FLAC", packed >> 44
+        channels, depth = ((packed >> 41) & 7) + 1, ((packed >> 36) & 31) + 1
+    elif len(data) >= 36 and data[:4] == b"RIFF" and data[8:16] == b"WAVEfmt ":
+        size, tag, channels, rate, _, align, depth = struct.unpack_from("<IHHIIHH", data, 16)
+        if size == 40 and tag == 65534 and len(data) >= 60 and data[46:60] == bytes.fromhex("000000001000800000aa00389b71"):
+            tag = int.from_bytes(data[44:46], "little")
+        if size < 16 or tag not in (1, 3) or align * 8 != channels * depth:
+            return json.dumps(fact)
+        codec = "PCM Float" if tag == 3 else "PCM"
+    else:
+        return json.dumps(fact)
+    if rate and channels and depth:
+        fact.update(state="observed", value={"codec": codec, "sampleRate": rate, "channels": channels, "bitDepth": depth})
+    return json.dumps(fact, separators=(",", ":"))
+
+
 def audio_response(playback, *, headers: dict[str, str]) -> MediaFileResponse:  # noqa: ANN001
     path, content_type = playback
     release = getattr(playback, "release", lambda: None)
     try:
+        if isinstance(playback, PlaybackFile) and playback._leased and content_type in ("audio/wav", "audio/flac"):
+            headers = {**headers, "X-Lumina-Music-Delivery": _delivery_header(path)}
         return _MusicAudioResponse(path, media_type=content_type, headers=headers, release=release)
     except BaseException:
         release()

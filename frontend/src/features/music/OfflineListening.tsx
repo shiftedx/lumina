@@ -159,12 +159,13 @@ export function OfflineListening() {
     if (engineRef.current) return engineRef.current;
     const created = new MusicEngine({
       onChange: (state) => setPlayback({ ...state, index: resumeTrack.current !== null && state.index >= 0 ? resumeTrack.current : state.index }),
-      getAudio: async (source, signal) => {
+      getAudio: async (source, signal, report) => {
         const currentOwner = ownerRef.current;
         if (!currentOwner) throw new Error('Select an offline account.');
         const saved = await offlineTrack(currentOwner, source.id);
         if (!saved) throw new Error('Track no longer saved.');
         if (signal.aborted) throw new DOMException('Playback cancelled.', 'AbortError');
+        report?.('saved');
         return saved.audio;
       },
     });

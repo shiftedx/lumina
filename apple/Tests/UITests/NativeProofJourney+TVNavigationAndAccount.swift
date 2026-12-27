@@ -173,6 +173,14 @@ extension NativeProofJourney {
         let album = try revealMusicAlbum(fixture, named: "Music library album")
         XCTAssertTrue(album.hasFocus)
         try attachFrame(named: "TV Music opens directly to the album grid")
+        try activate(album)
+        let track = element("musicItem-\(fixture.audioTrackID)")
+        try waitForExistence(track, timeout: 25, named: "TV album track before Back")
+        XCUIRemote.shared.press(.menu)
+        XCTAssertTrue(waitUntil(timeout: 10) {
+            !track.exists && album.hasFocus && self.hasVisibleFrame(album)
+        }, "Menu must return visible focus to the original Music album.")
+        try attachFrame(named: "TV album focus after returning from track list")
         try selectDestination("Requests", screen: "requestsScreen")
         let heading = element("requestsScreen").staticTexts["Requests"].firstMatch
         try waitForExistence(heading, timeout: 20, named: "Requests heading")

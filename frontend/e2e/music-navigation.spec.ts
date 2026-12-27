@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import AxeBuilder from '@axe-core/playwright';
 import { expect, test, type Page } from '@playwright/test';
 
@@ -165,5 +166,49 @@ for (const viewport of [{ name: 'desktop', width: 1440, height: 900 }, { name: '
     expect(axe.violations.filter((violation) => violation.impact === 'serious' || violation.impact === 'critical').map((violation) => violation.id)).toEqual([]);
     expect(errors).toEqual([]);
     if (process.env.MUSIC_VISUAL_DIR) await page.screenshot({ path: `${process.env.MUSIC_VISUAL_DIR}/audio-soundstage-${viewport.name}.png`, fullPage: true });
+  });
+}
+
+if (process.env.LUMINA_C3_STORYBOARD === '1') {
+  test('C3 draft cancels Web preview and navigates overflowing TV details', async ({ page }) => {
+    await page.setViewportSize({ width: 800, height: 720 });
+    await page.setContent(readFileSync(new URL('../../docs/design/music-storyboard.html', import.meta.url), 'utf8'));
+    await page.selectOption('#surface', 'Web');
+    const seek = page.locator('#seek');
+    await seek.press('ArrowRight');
+    await page.keyboard.press('Tab');
+    await expect(page.locator('#apply')).toBeFocused();
+    await page.keyboard.press('Escape');
+    await expect(seek).toBeFocused();
+    await expect(seek).toHaveValue('62');
+    const credits = page.getByRole('button', { name: 'Credits' });
+    await credits.press('Enter');
+    const detail = page.locator('#detail');
+    await expect(detail).toBeFocused();
+    await page.keyboard.press('Escape');
+    await expect(credits).toBeFocused();
+    await seek.press('ArrowRight');
+    await page.check('#large');
+    await page.selectOption('#route', 'Failed');
+    await page.selectOption('#surface', 'TV');
+    await expect(seek).toHaveValue('62');
+    await expect(page.locator('#play')).toBeFocused();
+    const output = page.getByRole('button', { name: 'Output' });
+    // Short route failures can fit even at 200% text. Exercise a long receiver diagnostic.
+    await page.locator('#summary').evaluate(node => {
+      node.textContent += ' Check the connection to the selected living room speaker.'.repeat(8);
+    });
+    await output.press('Enter');
+    await expect(detail).toBeFocused();
+    expect(await detail.evaluate(node => node.scrollHeight > node.clientHeight)).toBe(true);
+    await page.keyboard.press('ArrowDown');
+    expect(await detail.evaluate(node => node.scrollTop)).toBeGreaterThan(0);
+    const back = page.locator('#back');
+    for (let i = 0; i < 10 && await detail.evaluate(node => node === document.activeElement); i++) {
+      await page.keyboard.press('ArrowDown');
+    }
+    await expect(back).toBeFocused();
+    await page.keyboard.press('Enter');
+    await expect(output).toBeFocused();
   });
 }

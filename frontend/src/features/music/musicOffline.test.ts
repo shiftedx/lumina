@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { write } from './musicOfflineStore';
 import type { MusicTrack } from './musicTypes';
 import {
   MAX_OFFLINE_AUDIO_BYTES, OFFLINE_DATABASE_NAME, OFFLINE_STORE_NAME, clearOfflineMusic, enableOfflineShell,
@@ -35,6 +36,17 @@ class FakeTransaction {
 
 class FakeIndex {
   public constructor(private readonly values: Map<string, Stored>) {}
+  public openKeyCursor(_query: null, direction: IDBCursorDirection): IDBRequest<IDBCursor | null> {
+    const request = new FakeRequest<IDBCursor | null>();
+    const keys = [...this.values.values()].map((entry) => entry.owner).sort();
+    const iterator = (direction === 'nextunique' ? new Set(keys) : keys).values();
+    const advance = () => {
+      const next = iterator.next();
+      request.succeed(next.done ? null : { key: next.value, continue: advance } as IDBCursor);
+    };
+    advance();
+    return request as unknown as IDBRequest<IDBCursor | null>;
+  }
   public count(owner: string): IDBRequest<number> {
     const request = new FakeRequest<number>();
     request.succeed([...this.values.values()].filter((entry) => entry.owner === owner).length);
@@ -195,6 +207,21 @@ describe('music offline storage', () => {
     expect(lastOfflineOwner()).toBe('member-b');
   });
 
+  it('recovers usable local copies while skipping incomplete or misfiled records offline', async () => {
+    await saveOfflineTrack('member', track('good'), new AbortController().signal);
+    const saved = await offlineTrack('member', 'good');
+    await write((store) => {
+      store.put({ ...saved, key: 'member:empty', track: track('empty'), audio: new ArrayBuffer(0) });
+      store.put({ ...saved, key: 'member:other', owner: 'other', track: track('other') });
+    });
+    vi.mocked(fetch).mockClear();
+    expect(await offlineTrack('member', 'other')).toBeUndefined();
+    expect(await offlineTrack('member', 'empty')).toBeUndefined();
+    expect((await offlineTracks('member')).map((entry) => entry.track.id)).toEqual(['good']);
+    expect(await offlineTracks('other')).toEqual([]);
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
   it('counts and removes saved tracks without loading audio from either owner', async () => {
     const reads = vi.spyOn(FakeIndex.prototype, 'getAll');
     const allReads = vi.spyOn(FakeStore.prototype, 'getAll');
@@ -205,6 +232,7 @@ describe('music offline storage', () => {
     await saveOfflineTrack('member-b', track('a'), signal);
     await saveOfflineTrack('member-b', track('b'), signal);
     expect(await offlineTrackCount('member-b')).toBe(2);
+    expect(await offlineOwners()).toEqual(['member-a', 'member-b']);
     await removeOfflineTrack('member-b', 'a');
     expect(lastOfflineOwner()).toBe('member-b');
     await removeOfflineTrack('member-b', 'b');

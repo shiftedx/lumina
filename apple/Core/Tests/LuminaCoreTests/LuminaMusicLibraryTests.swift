@@ -262,6 +262,32 @@ final class LuminaMusicLibraryTests: XCTestCase {
         XCTAssertNil(library.errorMessage)
     }
 
+    func testRestoreKeepsDuplicateCursorAndWaitWhenSpeakerMappingIsInvalid() throws {
+        var saved = snapshotJSON(revision: 3, position: 7)
+        saved["entries"] = [
+            ["kind": "track", "item_id": musicTrackID],
+            ["kind": "track", "item_id": musicTrackTwoID,
+             "provenance": ["source": "contextual_mix", "reason": "same_artist"]],
+            ["kind": "track", "item_id": musicTrackID],
+            ["kind": "acquisition", "request_id": "pending", "state": "requested"]
+        ] as [[String: Any]]
+        saved["unavailable_policy"] = "wait"
+        saved["entry_index"] = 2
+        for mapping in [[], [2, 2], [2, 0], [0, 3], [0, 2]] {
+            saved["active_output"] = ["kind": "sonos", "ticket_id": "cast", "speaker_id": "room",
+                                      "queue_indices": mapping] as [String: Any]
+            let restored = try JSONDecoder().decode(MusicListeningSnapshot.self, from: musicJSON(saved))
+            XCTAssertEqual(restored.activeOutput.kind, mapping == [0, 2] ? "sonos" : "browser")
+            XCTAssertEqual(restored.queue.map(\.id), [musicTrackID, musicTrackTwoID, musicTrackID])
+            XCTAssertEqual(restored.currentIndex, 2)
+            XCTAssertEqual(restored.entryIndex, 2)
+            XCTAssertEqual(restored.positionSeconds, 7)
+            XCTAssertEqual(restored.entries[1].provenance?.reason, .sameArtist)
+            XCTAssertEqual(restored.entries.last?.state, "requested")
+            XCTAssertEqual(restored.unavailablePolicy, "wait")
+        }
+    }
+
     func testSessionWritesPreserveDuplicateOrderIntentionalRewindAndConflictSnapshot() async throws {
         let requests = MusicRequests()
         let library = library()

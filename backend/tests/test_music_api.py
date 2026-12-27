@@ -722,6 +722,10 @@ def test_album_file_quality_is_visible_track_weighted_and_batched(music_world) -
     quality = data["audio_quality"]
     assert quality == {"track_count": 3, "codecs": ["aac", "alac", "flac"], "bit_depths": [16, 24], "sample_rates": [44100, 96000], "bitrate_kbps": 728, "formats_complete": True}
     assert data["tracks"][0]["audio_quality"] == {"codec": "flac", "bitrate_kbps": 1800, "bit_depth": 24, "sample_rate": 96000}
+    queue = client.post("/api/music/queue", json={"item_ids": list(TRACKS)}).json()
+    for track, row in zip(queue, data["tracks"], strict=True):
+        for key in ("codec", "bit_depth", "sample_rate"):
+            assert track[key] == row["audio_quality"][key]
     assert data["tracks"][2]["audio_quality"]["bit_depth"] is None, "A decoder's float precision is not a lossy file's bit depth"
     artist = client.get(f"/api/titles/{ARTIST}").json()
     assert next(row for row in artist["children"] if row["id"] == ALBUM)["audio_quality"] == quality
@@ -751,6 +755,8 @@ def test_album_file_quality_is_visible_track_weighted_and_batched(music_world) -
         artifact.probe = {"audio_codec": "flac", "streams": [{"type": "audio", "codec": "flac", "sample_rate": "invalid", "bit_depth": True, "bit_rate": -1}]}
         artifact.size = None
         db.commit()
+    malformed = client.post("/api/music/queue", json={"item_ids": [TRACKS[0]]}).json()[0]
+    assert malformed["bit_depth"] is None and malformed["sample_rate"] is None
     partial = client.get(f"/api/titles/{ALBUM}").json()["audio_quality"]
     assert partial["bitrate_kbps"] is None, "Do not average only the known tracks and imply full album coverage"
     assert partial["formats_complete"] is False

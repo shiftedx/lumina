@@ -198,7 +198,16 @@ public struct MusicListeningSnapshot: Codable, Sendable {
         positionSeconds = try values.decode(Double.self, forKey: .positionSeconds)
         repeatMode = try values.decode(String.self, forKey: .repeatMode)
         shuffle = try values.decode(Bool.self, forKey: .shuffle)
-        activeOutput = try values.decode(MusicOutput.self, forKey: .activeOutput)
+        // A malformed remote descriptor must not prevent local queue recovery.
+        if let output = try? values.decode(MusicOutput.self, forKey: .activeOutput),
+           output.kind == "sonos", output.ticketID?.isEmpty == false, output.speakerID?.isEmpty == false,
+           let indices = output.queueIndices, !indices.isEmpty,
+           indices.allSatisfy(queue.indices.contains),
+           zip(indices, indices.dropFirst()).allSatisfy({ $0.0 < $0.1 }) {
+            activeOutput = output
+        } else {
+            activeOutput = MusicOutput()
+        }
         updatedAt = try values.decodeIfPresent(String.self, forKey: .updatedAt)
         removedCount = try values.decodeIfPresent(Int.self, forKey: .removedCount) ?? 0
         entries = try values.decodeIfPresent([MusicQueueEntry].self, forKey: .entries) ?? []

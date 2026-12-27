@@ -1,3 +1,45 @@
+import type { MusicEvidence, MusicFormat } from './musicTypes';
+
+// Replace the entire route observation on each change. A controller acknowledgment
+// identifies a route, but does not establish the final receiver format.
+export function withMusicRoute(
+  playback: Pick<MusicEvidence, 'source' | 'mode' | 'delivered' | 'processing' | 'gainLinear'>,
+  systemRoute: MusicEvidence['systemRoute'] = { state: 'unknown', origin: 'system' },
+  receiver?: MusicEvidence['receiver'],
+): MusicEvidence {
+  const { source, mode, delivered, processing, gainLinear } = playback;
+  return {
+    source, mode, delivered, processing, gainLinear, systemRoute,
+    receiver: systemRoute.state === 'observed' && receiver ? receiver : { state: 'unknown', origin: 'receiver' },
+  };
+}
+
+type AudioLoader = (source: MusicSource, signal: AbortSignal, report?: (input: 'saved' | Headers) => void) => Promise<ArrayBuffer>;
+
+export function playbackEvidence(
+  path: 'decoded' | 'progressive' | 'streaming', saved: boolean, compatible: boolean,
+  source: MusicFormat, delivered: MusicEvidence['delivered'], processing?: MusicFormat, gain?: number,
+): MusicEvidence {
+  return withMusicRoute({
+    mode: { state: 'observed', origin: 'transport', value: saved ? 'saved' : compatible ? 'compatible' : path },
+    source: Object.keys(source).length ? { state: 'observed', origin: 'manifest', value: source }
+      : { state: 'unknown', origin: 'manifest' },
+    delivered,
+    processing: processing ? { state: 'observed', origin: 'engine', value: processing } : { state: 'unknown', origin: 'engine' },
+    gainLinear: gain !== undefined && Number.isFinite(gain)
+      ? { state: 'observed', origin: 'engine', value: gain } : { state: 'unknown', origin: 'engine' },
+  });
+}
+
+export function manifestFormat({ sampleRate, channels, codec, bitDepth }: MusicSource): MusicFormat {
+  const source: MusicFormat = {};
+  if (codec && codec !== 'Audio') source.codec = codec;
+  if (bitDepth && Number.isInteger(bitDepth) && bitDepth > 0) source.bitDepth = bitDepth;
+  if (sampleRate && Number.isFinite(sampleRate) && sampleRate > 0) source.sampleRate = sampleRate;
+  if (channels && Number.isInteger(channels) && channels > 0) source.channels = channels;
+  return source;
+}
+
 export type MusicSource = {
   id: string;
   url: string;
@@ -5,6 +47,8 @@ export type MusicSource = {
   /** Buffered playback needs a size estimate; native streaming also accepts unknown facts. */
   expectedDecodedBytes?: number;
   duration?: number;
+  codec?: string;
+  bitDepth?: number;
   sampleRate?: number;
   channels?: number;
 };
@@ -27,7 +71,7 @@ export type MusicRepeatMode = 'off' | 'all' | 'one';
 export type MusicEngineOptions = {
   onChange: (state: MusicEngineState) => void;
   onNaturalEnd?: () => void;
-  getAudio?: (source: MusicSource, signal: AbortSignal) => Promise<ArrayBuffer>;
+  getAudio?: AudioLoader;
   createContext?: () => AudioContext;
 };
 
@@ -260,15 +304,34 @@ async function readResponse(response: Response, source: MusicSource, signal: Abo
   return bytes.buffer as ArrayBuffer;
 }
 
-async function defaultGetAudio(source: MusicSource, signal: AbortSignal): Promise<ArrayBuffer> {
-  const response = await fetch(source.url, { credentials: 'same-origin', signal });
-  return readResponse(response, source, signal);
+function deliveryFact(headers: Headers): MusicEvidence['delivered'] {
+  const raw = headers?.get('X-Lumina-Music-Delivery');
+  if (!raw || raw.length > 512) return { state: 'unavailable', origin: 'asset' };
+  try {
+    const fact = JSON.parse(raw);
+    if (fact?.origin === 'asset' && fact.state === 'observed' && fact.value) {
+      const { codec, sampleRate, channels, bitDepth } = fact.value;
+      if (['PCM', 'PCM Float', 'FLAC'].includes(codec)
+        && [sampleRate, channels, bitDepth].every(value => Number.isSafeInteger(value) && value > 0)) {
+        return { state: 'observed', origin: 'asset', value: { codec, sampleRate, channels, bitDepth } };
+      }
+    }
+  } catch { /* Optional delivery evidence must never prevent playback. */ }
+  return { state: 'unknown', origin: 'asset' };
 }
+
+const defaultGetAudio: AudioLoader = async (source, signal, report) => {
+  const response = await fetch(source.url, { credentials: 'same-origin', signal });
+  report?.(response.headers);
+  return readResponse(response, source, signal);
+};
 
 export class MusicEngine {
   private readonly onChange: (state: MusicEngineState) => void;
   private readonly onNaturalEnd?: () => void;
-  private readonly getAudio: (source: MusicSource, signal: AbortSignal) => Promise<ArrayBuffer>;
+  private readonly deliveries = new WeakMap<AudioBuffer, MusicEvidence['delivered']>();
+  private readonly savedBuffers = new WeakSet<AudioBuffer>();
+  private readonly getAudio: AudioLoader;
   private readonly createContext: () => AudioContext;
 
   private context: AudioContext | null = null;
@@ -479,6 +542,22 @@ export class MusicEngine {
     if (this.currentPlayback) this.prefetchNext(this.currentPlayback.generation, this.successorRevision);
   }
 
+  // Read on demand, outside playback scheduling and position notifications.
+  public getEvidence(): MusicEvidence | null {
+    const active = this.currentPlayback;
+    if (!active) return null;
+    const buffer = active.buffer;
+    const gain = this.gainNode?.gain.value;
+    const pcm: MusicFormat = { codec: 'PCM Float', bitDepth: 32 };
+    if (buffer.sampleRate > 0 && Number.isFinite(buffer.sampleRate)) pcm.sampleRate = buffer.sampleRate;
+    if (buffer.numberOfChannels > 0) pcm.channels = buffer.numberOfChannels;
+    const saved = this.savedBuffers.has(buffer);
+    // Saved manifests describe the stored rendition. decodeAudioData exposes only resampled PCM.
+    return playbackEvidence('decoded', saved, active.mode === 'fallback',
+      saved ? {} : manifestFormat(this.queue[active.index]),
+      this.deliveries.get(buffer) ?? { state: 'unavailable', origin: 'asset' }, pcm, gain);
+  }
+
   public getState(): MusicEngineState {
     return { ...this.state };
   }
@@ -612,8 +691,9 @@ export class MusicEngine {
     if (expected === null) throw new Error('Audio size is not known yet. Choose streaming playback.');
     if (expected > sourceBudget) throw new DecodedMemoryError(source, sourceBudget);
     let bytes: ArrayBuffer;
+    let saved = false;
     try {
-      const loaded = await this.getAudio(source, signal);
+      const loaded = await this.getAudio(source, signal, input => { saved = input === 'saved'; });
       if (signal.aborted || !this.isActive(generation)) throw abortError();
       if (!isArrayBuffer(loaded)) throw new Error('The audio loader did not return an ArrayBuffer.');
       bytes = loaded;
@@ -633,6 +713,7 @@ export class MusicEngine {
       buffer = await context.decodeAudioData(bytes);
       if (signal.aborted || !this.isActive(generation)) throw abortError();
       validDuration(buffer, source);
+      if (saved) this.savedBuffers.add(buffer);
       return { buffer, mode: 'native', decodedBytes: checkDecodedBudget(buffer, source, sourceBudget) };
     } catch (error) {
       if (isAbortError(error, signal)) throw error;
@@ -648,7 +729,10 @@ export class MusicEngine {
 
     try {
       const fallbackSource = { ...source, url: fallbackUrl };
-      const loadedFallback = await this.getAudio(fallbackSource, signal);
+      let delivered: MusicEvidence['delivered'] | undefined;
+      const loadedFallback = await this.getAudio(fallbackSource, signal, input => {
+        if (input !== 'saved') delivered = deliveryFact(input);
+      });
       if (signal.aborted || !this.isActive(generation)) throw abortError();
       if (!isArrayBuffer(loadedFallback)) throw new Error('The audio loader did not return an ArrayBuffer.');
       if (loadedFallback.byteLength > MAX_AUDIO_BYTES) {
@@ -658,6 +742,7 @@ export class MusicEngine {
       const fallbackBuffer = await context.decodeAudioData(fallbackBytes);
       if (signal.aborted || !this.isActive(generation)) throw abortError();
       validDuration(fallbackBuffer, fallbackSource);
+      if (delivered) this.deliveries.set(fallbackBuffer, delivered);
       return { buffer: fallbackBuffer, mode: 'fallback', decodedBytes: checkDecodedBudget(fallbackBuffer, fallbackSource, sourceBudget) };
     } catch (error) {
       if (isAbortError(error, signal)) throw error;

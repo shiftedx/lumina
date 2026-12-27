@@ -47,7 +47,7 @@ class FakeController {
   public readonly replaceUpcoming = vi.fn((queue: MusicSource[]) => { this.queue = queue; });
   public readonly dispose = vi.fn();
 
-  public constructor(public readonly options: { onChange: (state: MusicEngineState) => void; onNaturalEnd?: () => void; getAudio?: (source: MusicSource, signal: AbortSignal) => Promise<ArrayBuffer> }) {}
+  public constructor(public readonly options: { onChange: (state: MusicEngineState) => void; onNaturalEnd?: () => void; getAudio?: (source: MusicSource, signal: AbortSignal, report?: (input: 'saved' | Headers) => void) => Promise<ArrayBuffer> }) {}
   public getState() { return { ...this.state }; }
   public emit(patch: Partial<MusicEngineState>) { this.state = { ...this.state, ...patch }; this.options.onChange({ ...this.state }); }
 }
@@ -68,6 +68,7 @@ class FakeAudioContext {
 
 vi.mock('../../api', () => ({
   ApiRequestError: FakeApiRequestError,
+  requestJson: mocks.getShared,
   getMusicQueue: mocks.getQueue,
   getContextualMusicMix: mocks.preview,
   updatePlaybackProgress: mocks.progress,
@@ -76,7 +77,9 @@ vi.mock('../../api', () => ({
 }));
 vi.mock('./musicOffline', () => ({ offlineTrack: mocks.offline }));
 vi.mock('./musicCastSession', () => ({ stopMusicCast: mocks.stopCast, forgetMusicCast: mocks.forgetCast, restoreSharedMusicCast: mocks.restoreCast, musicCast: mocks.cast }));
-vi.mock('./musicSharedSession', () => ({ getMusicSharedSession: mocks.getShared, putMusicSharedSession: mocks.putShared }));
+vi.mock('./musicSharedSession', async (importOriginal) => ({
+  ...await importOriginal<typeof import('./musicSharedSession')>(), putMusicSharedSession: mocks.putShared,
+}));
 vi.mock('./musicEngine', () => ({ MusicEngine: FakeEngine, MAX_AUDIO_BYTES: 8, MAX_DECODED_AUDIO_BYTES: 128 * 1024 * 1024 }));
 vi.mock('./musicStream', () => ({ MusicStream: FakeStream }));
 
@@ -309,6 +312,32 @@ describe('musicSession', () => {
     expect(mocks.putShared).not.toHaveBeenCalled();
     session.pauseMusic();
     await vi.waitFor(() => expect(mocks.progress).toHaveBeenCalledWith('server', expect.objectContaining({ position_seconds: 4, playing: false }), { keepalive: true }));
+  });
+
+  it('restores the paused duplicate occurrence without malformed speaker controls', async () => {
+    mocks.getShared.mockResolvedValue({ revision: 3, queue: [track('a'), track('a')], current_index: 1,
+      position_seconds: 7, repeat: 'off', shuffle: false, active_output: { kind: 'sonos', ticket_id: 'old', speaker_id: 'room' } });
+    const session = await loadSession();
+    session.setMusicOwner('member');
+    await vi.waitFor(() => expect(session.musicSession().sharedRevision).toBe(3));
+    expect(session.musicSession().playback).toMatchObject({ index: 1, position: 7, playing: false });
+    expect(mocks.restoreCast).not.toHaveBeenCalled();
+  });
+
+  it('ignores a late speaker restore after sign-out and re-entry as the same member', async () => {
+    const session = await loadSession();
+    session.setMusicOwner('member');
+    await vi.waitFor(() => expect(session.musicSession().sharedRevision).toBe(0));
+    let finish!: (value: MusicSharedSnapshot) => void;
+    mocks.getShared.mockReturnValueOnce(new Promise<MusicSharedSnapshot>((resolve) => { finish = resolve; }));
+    const pending = session.restoreMusicSharedSession('member');
+    session.setMusicOwner(null);
+    session.setMusicOwner('member');
+    finish({ revision: 5, queue: [track('stale')], current_index: 0, position_seconds: 4, repeat: 'off', shuffle: false,
+      active_output: { kind: 'sonos', ticket_id: 'old', speaker_id: 'room', queue_indices: [0] }, updated_at: null, removed_count: 0 });
+    await pending;
+    expect(session.musicSession().queue).toEqual([]);
+    expect(mocks.restoreCast).not.toHaveBeenCalled();
   });
 
   it('restores Sonos only from the authenticated shared session and keeps its ticket out of queue storage', async () => {
@@ -697,6 +726,8 @@ it('resumes and replays established browser music offline using cached audio wit
   expect(session.musicSession().playback.playing).toBe(true);
   await session.playMusicQueue(queue);
   expect(engine.play).toHaveBeenCalledTimes(2);
-  expect(await engine.options.getAudio!(engine.queue[0], new AbortController().signal)).toBe(cached);
+  const report = vi.fn();
+  expect(await engine.options.getAudio!(engine.queue[0], new AbortController().signal, report)).toBe(cached);
+  expect(report).toHaveBeenCalledWith('saved');
   expect(mocks.castControl).not.toHaveBeenCalled();
 });

@@ -15,6 +15,15 @@ import Vision
 #endif
 
 extension NativeProofJourney {
+    private func assertMusicControlFrame(_ control: XCUIElement, matches expected: CGRect) {
+        XCTAssertTrue(hasVisibleFrame(control), "Expected visible control \(control.identifier)")
+        let actual = control.frame
+        XCTAssertEqual(actual.midX, expected.midX, accuracy: 2, control.identifier)
+        XCTAssertEqual(actual.midY, expected.midY, accuracy: 2, control.identifier)
+        XCTAssertEqual(actual.width, expected.width, accuracy: 2, control.identifier)
+        XCTAssertEqual(actual.height, expected.height, accuracy: 2, control.identifier)
+    }
+
     #if os(iOS)
     private func seekOnVisibleTimeline() throws {
         let slider = application!.sliders["Track position"]
@@ -144,6 +153,7 @@ extension NativeProofJourney {
         XCTAssertLessThan(transport.frame.midY, repeatButton.frame.midY)
         XCTAssertLessThan(repeatButton.frame.midY, stop.frame.midY,
                           "TV controls must read Queue, Play/Pause, Repeat, Stop.")
+        let focusedQueueFrame = queue.frame
         try activate(queue)
         try waitForExistence(element("audioQueueScreen"), timeout: 15, named: "TV play queue")
         XCUIRemote.shared.press(.menu)
@@ -152,6 +162,8 @@ extension NativeProofJourney {
               waitUntil(timeout: 10, condition: { queue.hasFocus }) else {
             throw ProofFailure.ui("Back from the TV queue must keep the player open and restore Queue focus.")
         }
+        assertMusicControlFrame(queue, matches: focusedQueueFrame)
+        try attachFrame(named: "TV Queue focus restored after Menu")
         XCUIRemote.shared.press(.up)
         XCTAssertTrue(waitUntil(timeout: 5) { artwork.hasFocus },
                       "Up from Queue must return to the artwork-owned listening surface.")
@@ -260,6 +272,8 @@ extension NativeProofJourney {
                                  "The utility row should use the bottom of the phone viewport.")
             XCTAssertTrue(waitUntil(timeout: 10) { (quality.value as? String)?.contains("kbps") == true },
                           "Playback quality must come from the active native stream.")
+            let qualityFrame = quality.frame
+            XCTAssertEqual(quality.label, "Playback quality")
             try activateMediaControl(quality)
             try waitForExistence(element("audioPlaybackFormat"), timeout: 10, named: "active playback format")
             XCTAssertTrue(element("audioSourceQuality").exists)
@@ -268,10 +282,13 @@ extension NativeProofJourney {
             XCTAssertTrue(hasVisibleFrame(timeline), "Phone track progress must remain visible while idle.")
             try activateMediaControl(transport)
             XCTAssertTrue(waitUntil(timeout: 8) { transport.label == "Play" })
+            assertMusicControlFrame(quality, matches: qualityFrame)
+            let pausedFrame = transport.frame
             try seekOnVisibleTimeline()
             _ = try waitForPlaybackValue(element("playbackTime"), timeout: 10) { $0 >= 45 }
             try activateMediaControl(transport)
             XCTAssertTrue(waitUntil(timeout: 8) { transport.label == "Pause" })
+            assertMusicControlFrame(transport, matches: pausedFrame)
             try activateMediaControl(next)
             XCTAssertTrue(waitUntil(timeout: 20) { self.currentAudioTitle() == fixture.audioSecondTrackTitle })
             try activateMediaControl(previous)
@@ -809,11 +826,17 @@ extension NativeProofJourney {
             XCTAssertGreaterThan(lyricCue.frame.minX, primaryRight,
                                  "The prominent fixture lyric must occupy the right companion pane beside the primary controls.")
 
+            let queueFrame = queue.frame
+            let transportFrame = transport.frame
+            XCTAssertEqual(lyrics.label, "Lyrics")
+            XCTAssertEqual(queue.label, "Queue")
             let beforePaneSwitch = try waitForPlaybackValue(time, timeout: 5) { _ in true }
             try activateMediaControl(queue)
             let queueScreen = element("audioQueueScreen")
             try waitForExistence(queueScreen, timeout: 15, named: "inline wide audio queue")
             XCTAssertTrue(hasVisibleFrame(queueScreen))
+            XCTAssertTrue(queue.isSelected && !lyrics.isSelected)
+            assertMusicControlFrame(transport, matches: transportFrame)
             XCTAssertGreaterThan(queueScreen.frame.midX, primaryRight,
                                  "Wide Queue must replace the right companion content inline.")
             XCTAssertFalse(hasVisibleFrame(element("audioOptionsSheet")),
@@ -823,6 +846,9 @@ extension NativeProofJourney {
             try waitForExistence(lyricCue, timeout: 15, named: "fixture lyric after returning from Queue")
             XCTAssertGreaterThan(lyricCue.frame.minX, primaryRight,
                                  "Lyrics must return to the right companion pane after closing the inline queue.")
+            XCTAssertTrue(lyrics.isSelected && !queue.isSelected)
+            assertMusicControlFrame(queue, matches: queueFrame)
+            assertMusicControlFrame(transport, matches: transportFrame)
             let afterPaneSwitch = try waitForPlaybackValue(time, timeout: 5) { _ in true }
             XCTAssertGreaterThanOrEqual(afterPaneSwitch, beforePaneSwitch,
                                         "Changing wide companion content must not rewind playback.")

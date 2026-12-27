@@ -1,0 +1,277 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lumina · C3 interaction review</title>
+<style>
+* { box-sizing:border-box; min-width:0 }
+body { margin:0; background:#151517; color:white; font:16px/1.35 system-ui; --brand:#DBB688 }
+header, main { margin:auto; padding:12px }
+header, .row { display:flex; flex-wrap:wrap; gap:8px; align-items:center }
+header { background:#28282b }
+button,select,input { font:inherit; min-height:44px; cursor:pointer }
+button { border:none; border-radius:12px; background:transparent; color:inherit; font-weight:600 }
+.row button { flex:1 1 6em }
+button:hover { background:#ffffff14 }
+.primary { background:#efe9dd; color:#0f0e0c }
+.primary:hover { background:white }
+:focus-visible { outline:3px solid white; outline-offset:2px }
+[aria-pressed=true] { box-shadow:inset 0 -3px var(--brand) }
+main { display:grid; gap:16px; max-width:1180px; align-items:start; overflow-wrap:anywhere }
+section { padding:12px; background:#202023; border-radius:18px }
+#sleeve { width:min(100%, 264px); aspect-ratio:1; display:grid; place-items:center; margin:auto;
+  background:#34343a; font:bold 44px system-ui; border-radius:10px }
+#sleeve[data-art=Bright] { background:radial-gradient(circle at 30% 72%,white 22%,transparent 23%),linear-gradient(35deg,#95bcdf,#fff);color:#151517 }
+#sleeve[data-art=Dark] { background:radial-gradient(circle at 30% 72%,#384562 22%,transparent 23%),linear-gradient(35deg,#12131c,#060606) }
+h1 { font-size:1.25em; height:2.7em; overflow:auto; margin:.4em 0 }
+p { margin:.4em 0 }
+#seek { width:100%; margin:0; accent-color:var(--brand) }
+#time, #status, #detail { display:block; overflow:auto; font-variant-numeric:tabular-nums }
+#time, #summary { height:4.05em; overflow:auto }
+#heading { height:2.7em; overflow:auto }
+#detail button { display:block; width:100% }
+#repeat::before { content:"✓ "; visibility:hidden }
+#repeat[aria-pressed=true]::before { visibility:visible }
+#status { height:4.05em; color:var(--brand) }
+#detail { height:9em }
+#tracks button { display:block; width:100%; text-align:left }
+main[data-device=iPhone] { max-width:390px }
+main[data-device=iPad] { max-width:1024px }
+main[data-device=TV] { font-size:1.35em; max-width:1440px }
+[data-device=TV] .primary { background:#ffffff38; color:white }
+[data-device=TV] button:focus { background:white; color:#151517; outline:none }
+[data-device=TV] button { min-height:60px }
+@media(min-width:760px) {
+ main:not([data-device=iPhone]) { grid-template-columns:1fr 1fr }
+ [data-device=Web] #album, [data-device=TV] #album { grid-row:span 2 }
+ [data-device=iPad] #player { grid-row:span 2 }
+}
+@media(prefers-contrast:more) { section { background:black } .primary { background:white;color:black } }
+</style>
+<header>
+<strong>C3 · Draft only</strong>
+<label>Surface <select id="surface"><option>iPhone<option>iPad<option>Web<option>TV</select></label>
+<label>Art <select id="art"><option>Bright<option>Dark<option>Absent<option>Delayed</select></label>
+<button id="resolve">Deliver delayed art</button>
+<label><input type="checkbox" id="large"> 200% text</label>
+<label><input type="checkbox" id="long"> Long title</label>
+<label>Output <select id="route"><option>Unknown<option>Loading<option>Failed<option>Connected</select></label>
+</header>
+<details>
+<summary>Review instructions · all four decisions pending</summary>
+<p>Use the same synthetic album on each surface. Try all four sleeves with long title and 200% text.
+Deliver delayed art during preview. Check the sleeve, title, output, seek line and control rows stay put
+at each width. Scroll inside long titles and panes. Switch Output through all states. Motion stays off.</p>
+<p>Use Tab in reading order. TV starts on Play album. Down and Up scroll focused text before stepping through controls,
+Left and Right adjust time on the slider. Escape cancels preview first or closes the active pane.
+Try Next at the pending request, then compare Play next with canceling or confirming replacement.
+Reload to reset. No audio or persistent changes.</p>
+</details>
+<main>
+<section id="album">
+<strong>Low Orbit · Studio edition</strong>
+<p id="saved"></p>
+<div class="row"><button class="primary" id="play">Play album</button><button id="next">Play next</button></div>
+<div id="tracks"><button>01 · Meridian</button><button>02 · Apogee</button></div>
+</section>
+<section id="player">
+<div id="sleeve" aria-label="Low Orbit" role="img">LO</div>
+<h1 tabindex="0">Meridian</h1>
+<p>Vale Trio · Low Orbit · Studio edition</p>
+<p id="summary"></p>
+<input id="seek" type="range" min="0" max="240" value="62" aria-label="Seek">
+<output id="time"></output>
+<div class="row"><button id="apply">Seek here</button><button id="cancel">Cancel seek</button></div>
+<div class="row"><button id="previous">Previous</button><button class="primary" id="toggle">Pause</button><button id="forward">Next</button></div>
+<div id="status" role="status"></div>
+</section>
+<section id="pane">
+<div class="row" id="tabs"></div>
+<h2 id="heading"></h2>
+<div id="detail" role="region" aria-labelledby="heading" tabindex="0"></div>
+<button id="back">Back</button>
+</section>
+</main>
+<script>
+const $ = selector => document.querySelector(selector);
+const board = $('main'), slider = $('#seek'), pane = $('#pane');
+const songs = ['Meridian', 'Apogee'];
+const pending = 'Pending request · Wait';
+let queue = [songs[0], pending, songs[1]], index = 0, position = 62;
+let origin, panel, preview = false, repeatAll = false;
+function status(text) { $('#status').textContent = text }
+function clock(t) { return Math.floor(t/60) + ':' + String(t%60).padStart(2,'0') }
+function timeline() {
+  const t = Number(slider.value);
+  const text = clock(t) + ' elapsed · ' + clock(240-t) + ' remaining';
+  $('#time').textContent = (preview ? 'Preview · ' : '') + text;
+  slider.setAttribute('aria-valuetext', $('#time').textContent);
+  $('#apply').disabled = $('#cancel').disabled = !preview;
+}
+function resetSeek() {
+  preview = false;
+  slider.value = position;
+  timeline();
+}
+slider.oninput = () => { preview = true; timeline() };
+$('#apply').onclick = () => {
+  position = Number(slider.value);
+  status('Seek committed at ' + clock(position));
+  resetSeek();
+  if (!panel) closePane();
+  slider.focus();
+};
+$('#cancel').onclick = () => { resetSeek(); slider.focus() };
+function title() {
+  $('h1').textContent = queue[index] + ($('#long').checked ?
+    ' — A field recording from the far side of the observatory before the last train home' : '');
+}
+$('#long').onchange = title;
+$('#large').onchange = () => document.body.style.fontSize = $('#large').checked ? '32px' : '';
+$('#art').onchange = () => {
+  $('#sleeve').dataset.art = $('#art').value;
+  $('#sleeve').textContent = $('#art').value === 'Delayed' ? '…' : 'LO';
+};
+$('#resolve').onclick = () => {
+  if ($('#art').value === 'Delayed') {
+    $('#art').value = 'Bright';
+    $('#art').onchange();
+  }
+};
+function button(label, action) {
+  const control = document.createElement('button');
+  control.textContent = label;
+  control.onclick = action;
+  return control;
+}
+function closePane() {
+  for (const node of [$('#album'),$('#player'),$('#tabs')]) node.removeAttribute("inert");
+  $('#detail').replaceChildren();
+  $('#heading').textContent = 'Now playing';
+  $('#detail').textContent = queue[index] + ' · ' + clock(position);
+  for (const tab of $('#tabs').children) tab.setAttribute('aria-pressed','false');
+  $('#back').disabled = true;
+  panel = null;
+}
+function back() {
+  if (preview && panel !== 'Replace queue?') { resetSeek(); slider.focus() }
+  else if (panel) { closePane(); origin.focus() }
+}
+$('#back').onclick = back;
+document.onkeydown = event => {
+  if (!board.contains(event.target)) return;
+  if (event.key === 'Escape') back();
+  if (board.dataset.device !== 'TV' || (event.target === slider && ['ArrowLeft','ArrowRight'].includes(event.key)) ||
+      !['ArrowDown','ArrowUp','ArrowRight','ArrowLeft'].includes(event.key)) return;
+  event.preventDefault();
+  const step = ['ArrowDown','ArrowRight'].includes(event.key) ? 1 : -1;
+  const target = event.target;
+  if (target.matches('[tabindex="0"]') && ['ArrowUp','ArrowDown'].includes(event.key)) {
+    const before = target.scrollTop;
+    const page = Math.max(1, Math.floor(target.clientHeight * 0.8));
+    target.scrollTop = Math.max(0, Math.min(target.scrollHeight - target.clientHeight, before + step * page));
+    if (target.scrollTop !== before) return;
+  }
+  if (target === $('#detail') && step < 0 && panel && !origin.closest('[inert]')) {
+    origin.focus();
+    return;
+  }
+  const stops = [...board.querySelectorAll('button,input,[tabindex="0"]')]
+    .filter(node => !node.disabled && !node.closest('[inert]'));
+  const current = stops.indexOf(target);
+  if (current >= 0) stops[current + step]?.focus();
+};
+function start(order, at) {
+  queue = order;
+  index = at;
+  position = 0;
+  resetSeek();
+  title();
+  $('#toggle').textContent = 'Pause';
+  closePane();
+  status('Playing ' + queue[index]);
+}
+function inspect(name, trigger) {
+  origin = trigger;
+  panel = name;
+  for (const tab of $('#tabs').children) tab.setAttribute('aria-pressed', String(trigger === tab));
+  $('#heading').textContent = name;
+  $('#back').disabled = false;
+  const detail = $('#detail');
+  detail.replaceChildren();
+  if (name === 'Replace queue?') {
+    for (const node of [$('#album'),$('#player'),$('#tabs')]) node.setAttribute("inert","");
+    detail.append('Play Low Orbit now? This removes your manual picks and pending entries from the queue.',
+      button('Keep queue', back), button('Replace and play', () => {
+        start([...songs], 0);
+        trigger.focus();
+      }));
+  } else if (name === 'Queue') {
+    queue.forEach((song,i) => {
+      const line = document.createElement('p');
+      line.textContent = (i === index ? 'Playing · ' : '') + song;
+      detail.append(line);
+    });
+    const repeat = button('Repeat all', () => {
+      repeatAll = !repeatAll;
+      repeat.setAttribute('aria-pressed', String(repeatAll));
+    });
+    repeat.id = 'repeat';
+    repeat.setAttribute('aria-pressed', String(repeatAll));
+    detail.append(repeat);
+  } else if (name === 'Track actions') {
+    const song = songs[[...$('#tracks').children].indexOf(trigger)];
+    detail.append(song, button('Play next', () => { insert([song]); back() }));
+  } else {
+    detail.textContent = {
+      Credits:'Vale Trio · Performers / Jules Gray · Producer',
+      Info:'Source file · FLAC / 44.1 kHz · Vale Trio · Performers / Jules Gray · Producer',
+      Lyrics:'No lyrics available for this track.',
+      Output:'Source · FLAC / 44.1 kHz. Delivered format unknown. ' + $('#summary').textContent
+    }[name];
+  }
+  detail.scrollTop = 0;
+  (detail.querySelector('button') || detail).focus();
+}
+function insert(picks) {
+  queue.splice(index+1, 0, ...picks);
+  status('Added to play next. Existing picks kept.');
+}
+$('#play').onclick = event => inspect('Replace queue?',event.currentTarget);
+$('#next').onclick = () => { insert(songs); closePane() };
+for (const track of $('#tracks').children) track.onclick = () => inspect('Track actions',track);
+$('#toggle').onclick = event => {
+  event.target.textContent = event.target.textContent === 'Pause' ? 'Play' : 'Pause';
+};
+function step(delta) {
+  const target = repeatAll ? (index + delta + queue.length) % queue.length : index + delta;
+  if (queue[target] === pending) return status('Waiting for a request. Open Queue to review.');
+  if (!queue[target]) return status('No track in that direction.');
+  start(queue,target);
+}
+$('#previous').onclick = () => step(-1);
+$('#forward').onclick = () => step(1);
+$('#route').onchange = () => {
+  $('#summary').textContent = 'Output · ' + ({
+    Unknown:'Unknown', Loading:'Checking…', Failed:'Unavailable. Check the connection.', Connected:'Headphones'
+  })[$('#route').value];
+  if (panel === 'Output') inspect(panel,origin);
+};
+$('#surface').onchange = () => {
+  const device = $('#surface').value;
+  resetSeek();
+  board.dataset.device = device;
+  $('#saved').textContent = device === 'TV' ? '1 of 2 saved in this room' : '1 of 2 saved here';
+  if (device === 'TV' || device === 'Web') board.prepend($('#album'));
+  else board.append($('#album'));
+  const tabs = ['Lyrics','Queue',device === 'TV' ? 'Info' : 'Credits','Output'];
+  $('#tabs').replaceChildren(...tabs.map(name => button(name,event => inspect(name,event.currentTarget))));
+  closePane();
+  if (device === 'TV') $('#play').focus();
+};
+$('#art').onchange();
+$('#route').onchange();
+$('#surface').onchange();
+resetSeek();
+</script>
+</html>

@@ -69,8 +69,11 @@ describe('memory-only music cast controller', () => {
     expect(cast.musicCast()).toBeNull();
     await cast.restoreSharedMusicCast(session());
     expect(cast.musicCast()).toMatchObject({ playing: true, index: 3 });
+    expect(cast.sonosEvidence()?.systemRoute.value).toBe('sonos');
+    expect(cast.sonosEvidence()?.receiver.state).toBe('unknown');
     api.status.mockRejectedValueOnce(new Error('Offline'));
     await cast.restoreMusicCast('member-a');
+    expect(cast.sonosEvidence()).toBeNull();
     expect(cast.musicCast()).toMatchObject({ playing: true, index: 3 });
     expect(cast.handleMusicCastStatusError('ticket_123', { status: 502 })).toBe(false);
   });

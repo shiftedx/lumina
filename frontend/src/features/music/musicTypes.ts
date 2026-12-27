@@ -73,3 +73,24 @@ export interface SonosSpeaker { id: string; name: string; model: string; coordin
 export interface MusicPlaylistRules { genres: string[]; artist_id?: string | null; year_from?: number | null; year_to?: number | null; favorites: boolean; unplayed: boolean }
 export interface MusicPlaylistSave { name: string; shared: boolean; item_ids: string[]; rules?: MusicPlaylistRules | null; revision?: number }
 export interface MusicPlaylist extends MusicPlaylistSave { id: string; count: number | null; can_edit: boolean; revision: number }
+
+export type MusicFact<T> = {
+  origin: 'manifest' | 'transport' | 'asset' | 'engine' | 'system' | 'receiver' | 'user';
+} & (
+  | { state: 'observed' | 'requested'; value: T }
+  | { state: 'pending' | 'unknown' | 'unavailable'; value?: never }
+);
+
+// Missing components are unmeasured. Precision belongs only to the named stage.
+export type MusicFormat = { codec?: string; sampleRate?: number; channels?: number; bitDepth?: number };
+export type MusicRoute = 'sonos' | 'cast' | 'airplay' | 'tv' | 'local';
+export type MusicEvidence = {
+  mode: MusicFact<'decoded' | 'progressive' | 'streaming' | 'compatible' | 'saved'>;
+  source: MusicFact<MusicFormat>;
+  delivered: MusicFact<MusicFormat>;
+  processing: MusicFact<MusicFormat>;
+  /** Gain stage only, excluding volume and the fade envelope. */
+  gainLinear: MusicFact<number>;
+  systemRoute: MusicFact<MusicRoute>;
+  receiver: MusicFact<MusicFormat>;
+};

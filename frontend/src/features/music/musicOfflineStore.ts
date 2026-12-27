@@ -106,8 +106,17 @@ export function lastOfflineOwner(): string | null {
 }
 
 export async function offlineOwners(): Promise<string[]> {
-  const entries = await read<OfflineTrack[]>((store) => store.getAll());
-  return [...new Set(entries.map((entry) => entry.owner).filter((owner) => typeof owner === 'string' && owner.length > 0))].sort();
+  return transact<string[]>('readonly', (store, _, resolve, fail) => {
+    const owners: string[] = [];
+    const request = store.index('owner').openKeyCursor(null, 'nextunique');
+    request.onerror = () => fail(request.error);
+    request.onsuccess = () => {
+      const cursor = request.result;
+      if (!cursor) return resolve(owners);
+      if (typeof cursor.key === 'string' && cursor.key.trim()) owners.push(cursor.key);
+      cursor.continue();
+    };
+  });
 }
 
 export async function offlineTrackCount(owner: string): Promise<number> {
@@ -115,14 +124,22 @@ export async function offlineTrackCount(owner: string): Promise<number> {
   return read((store) => store.index('owner').count(owner));
 }
 
+function usableCopy(entry: OfflineTrack, owner: string): boolean {
+  return entry.owner === owner && typeof entry.track?.id === 'string' && entry.track.id.length > 0
+    && entry.key === `${owner}:${entry.track.id}` && entry.audio instanceof ArrayBuffer
+    && entry.audio.byteLength > 0 && entry.audio.byteLength <= 128 * 1024 * 1024;
+}
+
 export async function offlineTracks(owner: string): Promise<OfflineTrack[]> {
   requireOwner(owner);
-  return (await read<OfflineTrack[]>((store) => store.index('owner').getAll(owner))).sort((a, b) => b.savedAt - a.savedAt);
+  return (await read<OfflineTrack[]>((store) => store.index('owner').getAll(owner)))
+    .filter((entry) => usableCopy(entry, owner)).sort((a, b) => b.savedAt - a.savedAt);
 }
 
 export const offlineTrack = (owner: string, id: string): Promise<OfflineTrack | undefined> => {
   requireOwner(owner);
-  return read((store) => store.get(`${owner}:${id}`));
+  return read<OfflineTrack | undefined>((store) => store.get(`${owner}:${id}`))
+    .then((entry) => entry && usableCopy(entry, owner) && entry.track.id === id ? entry : undefined);
 };
 
 export async function removeOfflineTrack(owner: string, id: string): Promise<void> {

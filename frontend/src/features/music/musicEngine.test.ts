@@ -1,6 +1,36 @@
 import { describe, expect, it, vi } from 'vitest';
+import evidenceFixtures from './musicEvidence.fixture.json';
+import type { MusicEvidence } from './musicTypes';
 import type { MusicEngineState, MusicSource } from './musicEngine';
-import { MAX_AUDIO_BYTES, MAX_DECODED_AUDIO_BYTES, MusicEngine } from './musicEngine';
+import { MAX_AUDIO_BYTES, MAX_DECODED_AUDIO_BYTES, MusicEngine, playbackEvidence, withMusicRoute } from './musicEngine';
+
+it('shares native playback facts and drops both route observations on loss or transfer', () => {
+  const assets: Record<string, MusicEvidence['delivered']> = {
+    flac: { state: 'observed', origin: 'asset', value: { codec: 'FLAC', bitDepth: 24, sampleRate: 96000, channels: 2 } },
+    aac: { state: 'observed', origin: 'asset', value: { codec: 'AAC', sampleRate: 48000, channels: 2 } },
+    pending: { state: 'pending', origin: 'asset' }, unavailable: { state: 'unavailable', origin: 'asset' },
+    unknown: { state: 'unknown', origin: 'asset' },
+  };
+  for (const { input, expected: fixture } of evidenceFixtures) {
+    const { path, route } = input;
+    if (path !== 'decoded' && path !== 'progressive' && path !== 'streaming') throw Error(path);
+    const snapshot = playbackEvidence(path, input.saved, input.compatible, { sampleRate: 96000, channels: 2 },
+      assets[input.asset], input.engine ? { codec: 'PCM Float', bitDepth: 32, sampleRate: 48000, channels: 2 } : undefined,
+      input.engine ? 1 : undefined);
+    if (route && !['tv', 'airplay', 'local', 'cast', 'sonos', 'requestCast'].includes(route)) throw Error(route);
+    const active = withMusicRoute(snapshot, route === 'requestCast' ? { state: 'requested', origin: 'user', value: 'cast' }
+      : route === 'tv' || route === 'airplay' || route === 'local' ? { state: 'observed', origin: 'system', value: route }
+      : route === 'cast' || route === 'sonos' ? { state: 'observed', origin: 'receiver', value: route } : undefined,
+    input.receiver === 'cd' ? { state: 'observed', origin: 'receiver', value: { sampleRate: 44100 } }
+      : input.receiver === 'unavailable' ? { state: 'unavailable', origin: 'receiver' } : undefined);
+    expect(active).toStrictEqual(fixture);
+    expect(withMusicRoute(active)).toEqual({
+      ...fixture, systemRoute: { state: 'unknown', origin: 'system' }, receiver: { state: 'unknown', origin: 'receiver' },
+    });
+    const pending = withMusicRoute(active, { state: 'pending', origin: 'system' }, active.receiver);
+    expect(pending.receiver).toEqual({ state: 'unknown', origin: 'receiver' });
+  }
+});
 
 type FakeSource = {
   buffer: AudioBuffer | null;
@@ -73,6 +103,17 @@ async function settle(): Promise<void> {
 }
 
 describe('MusicEngine', () => {
+  it('keeps cached rendition metadata out of source evidence across seeks', async () => {
+    const fake = fakeAudio();
+    const engine = new MusicEngine({ createContext: () => fake.context, onChange: () => undefined,
+      getAudio: async (source, signal, report) => { report?.('saved'); return loader()(source, signal); } });
+    await engine.play([track('a')]);
+    expect(engine.getEvidence()?.mode.value).toBe('saved');
+    await engine.seek(1);
+    expect(engine.getEvidence()).toMatchObject({ mode: { value: 'saved' }, source: { state: 'unknown' } });
+    engine.dispose();
+  });
+
   it('reports only a natural queue end', async () => {
     const fake = fakeAudio();
     const onNaturalEnd = vi.fn();
@@ -281,6 +322,10 @@ describe('MusicEngine', () => {
     await engine.play([track('a')]);
     expect(fake.gains[0].gain.value).toBe(1.75);
     expect(fake.gains[1].gain.value).toBe(0.35);
+    expect(engine.getEvidence()?.gainLinear).toEqual({ state: 'observed', origin: 'engine', value: 1.75 });
+    engine.setGain(0);
+    expect(engine.getEvidence()?.gainLinear.value).toBe(0);
+    engine.dispose();
   });
 
   it('emits bounded position updates only while playing', async () => {
@@ -427,13 +472,15 @@ describe('MusicEngine', () => {
     fake.context.decodeAudioData = vi.fn(async (bytes: ArrayBuffer) => {
       const id = new TextDecoder().decode(bytes);
       if (id === 'native') throw new Error('native codec not supported');
-      return { duration: 6 } as AudioBuffer;
+      return { duration: 6, sampleRate: 48000, numberOfChannels: 2 } as AudioBuffer;
     }) as unknown as AudioContext['decodeAudioData'];
+    const delivered = { state: 'observed', origin: 'asset', value: { codec: 'PCM', channels: 2, sampleRate: 96000, bitDepth: 24 } };
+    const headers = new Headers({ 'content-length': '8' });
     const fetchMock = vi.fn(async (url: string) => {
       return {
         ok: true,
         status: 200,
-        headers: new Headers({ 'content-length': '8' }),
+        headers,
         body: null,
         arrayBuffer: async () => new TextEncoder().encode(url.endsWith('compatible.wav') ? 'fallback' : 'native').buffer as ArrayBuffer,
       };
@@ -445,11 +492,21 @@ describe('MusicEngine', () => {
         createContext: () => fake.context,
       });
 
-      await engine.play([track('a', '/audio/a-compatible.wav')]);
+      await engine.play([{ ...track('a', '/audio/a-compatible.wav'), sampleRate: 96000 }]);
       expect(fetchMock).toHaveBeenNthCalledWith(1, '/audio/a.bin', expect.objectContaining({ credentials: 'same-origin', signal: expect.any(AbortSignal) }));
       expect(fetchMock).toHaveBeenCalledWith('/audio/a-compatible.wav', expect.objectContaining({ credentials: 'same-origin', signal: expect.any(AbortSignal) }));
       expect(engine.getState()).toMatchObject({ playing: true, playbackMode: 'fallback' });
+      expect(engine.getEvidence()).toEqual(evidenceFixtures.find(row => row.input.compatible && row.input.engine)?.expected);
+      headers.set('X-Lumina-Music-Delivery', JSON.stringify(delivered));
+      await engine.play([track('b', '/audio/b-compatible.wav')]);
+      expect(engine.getEvidence()?.delivered).toEqual(delivered);
+      expect(engine.getEvidence()?.processing.value?.sampleRate).toBe(48000);
+      headers.set('X-Lumina-Music-Delivery', '{');
+      await engine.play([track('c', '/audio/c-compatible.wav')]);
+      expect(engine.getState().playing).toBe(true);
+      expect(engine.getEvidence()?.delivered.state).toBe('unknown');
       engine.dispose();
+      expect(engine.getEvidence()).toBeNull();
     } finally {
       vi.unstubAllGlobals();
     }

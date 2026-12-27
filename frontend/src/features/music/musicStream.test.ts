@@ -53,6 +53,8 @@ describe('MusicStream', () => {
     expect(fetchMock).toHaveBeenCalledWith(source('a').url, expect.objectContaining({ method: 'HEAD', credentials: 'same-origin', signal: expect.any(AbortSignal) }));
     expect(body.cancel).toHaveBeenCalledOnce();
     expect(fake.audio.src).toMatch(/\/api\/music\/tracks\/a\/audio$/);
+    expect(stream.getEvidence()?.mode.value).toBe('streaming');
+    expect(stream.getEvidence()?.processing.state).toBe('unknown');
     expect(fake.audio.preload).toBe('metadata');
     expect(fake.play).toHaveBeenCalledOnce();
     expect(states.at(-1)).toMatchObject({ index: 0, position: 12, duration: 180, playing: true, playbackMode: 'native' });
@@ -75,6 +77,7 @@ describe('MusicStream', () => {
     expect(probes).toEqual([source('a').url, source('a').fallbackUrl]);
     expect(fake.play).toHaveBeenCalledTimes(2);
     expect(stream.getState()).toMatchObject({ playing: true, playbackMode: 'fallback', error: null });
+    expect(stream.getEvidence()?.mode.value).toBe('compatible');
     expect(fake.audio.src).toContain('format=wav');
   });
 

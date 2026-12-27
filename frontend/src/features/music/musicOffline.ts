@@ -4,9 +4,10 @@ import { MAX_OFFLINE_AUDIO_BYTES, lastOfflineOwner, recognizableAudio, offlineDo
 export {
   OFFLINE_DATABASE_NAME, OFFLINE_STORE_NAME, OFFLINE_SHELL_MESSAGE, OFFLINE_SHELL_READY, OFFLINE_SHELL_ERROR,
   clearOfflineMusic, enableOfflineShell, lastOfflineOwner, offlineOwners, offlineTrack, offlineTrackCount,
-  offlineInventory, type OfflineInventoryItem, offlineTracks, removeOfflineTrack, type OfflineTrack,
+  type OfflineInventoryItem, offlineTracks, type OfflineTrack,
 } from './musicOfflineStore';
 
+export { offlineInventory, removeOfflineTrack } from './musicOfflineInventory';
 export { MAX_OFFLINE_AUDIO_BYTES } from './musicOfflineStore';
 export const MAX_OFFLINE_ARTWORK_BYTES = 2 * 1024 * 1024;
 

@@ -27,14 +27,14 @@ beforeEach(() => {
 
 describe('memory-only music cast controller', () => {
   it('keeps tickets out of browser storage and reloads only through a validated server descriptor', async () => {
-    const first = await import('./musicCastSession');
+    const first = await import('./musicCastControls');
     first.setMusicCast(session());
     first.updateMusicCastStatus('ticket_123', { transport_state: 'PLAYING' });
     expect(localStorage.length).toBe(0);
     expect(sessionStorage.length).toBe(0);
 
     vi.resetModules();
-    const reloaded = await import('./musicCastSession');
+    const reloaded = await import('./musicCastControls');
     await reloaded.restoreMusicCast('member-a');
     expect(reloaded.musicCast()).toBeNull();
     expect(api.status).not.toHaveBeenCalled();
@@ -52,7 +52,7 @@ describe('memory-only music cast controller', () => {
   });
 
   it('does not install a deferred shared descriptor after its owner is invalidated', async () => {
-    const cast = await import('./musicCastSession');
+    const cast = await import('./musicCastControls');
     let resolve: ((value: object) => void) | undefined;
     api.status.mockImplementationOnce(() => new Promise((done) => { resolve = done; }));
     const restoring = cast.restoreSharedMusicCast(session());
@@ -63,7 +63,7 @@ describe('memory-only music cast controller', () => {
   });
 
   it('invalidates pending status before a different member restores without a controller', async () => {
-    const cast = await import('./musicCastSession');
+    const cast = await import('./musicCastControls');
     const pending = cast.restoreSharedMusicCast(session());
     await cast.restoreMusicCast('member-b');
     await pending;
@@ -71,7 +71,7 @@ describe('memory-only music cast controller', () => {
   });
 
   it('does not manufacture a controller on a transient restore failure and supports retry', async () => {
-    const cast = await import('./musicCastSession');
+    const cast = await import('./musicCastControls');
     api.status.mockRejectedValueOnce(Object.assign(new Error('Gateway'), { status: 502 }));
     await cast.restoreSharedMusicCast(session());
     expect(cast.musicCast()).toBeNull();
@@ -87,7 +87,7 @@ describe('memory-only music cast controller', () => {
   });
 
   it.each([401, 403, 404])('clears a rejected in-memory ticket after HTTP %s', async (status) => {
-    const cast = await import('./musicCastSession');
+    const cast = await import('./musicCastControls');
     cast.setMusicCast(session());
     api.status.mockRejectedValueOnce(Object.assign(new Error('Rejected'), { status }));
     await cast.restoreMusicCast('member-a');
@@ -95,14 +95,14 @@ describe('memory-only music cast controller', () => {
   });
 
   it('rejects URL-shaped server tickets without a status request', async () => {
-    const cast = await import('./musicCastSession');
+    const cast = await import('./musicCastControls');
     await cast.restoreSharedMusicCast({ ...session(), ticket: 'https://example.com/ticket' });
     expect(cast.musicCast()).toBeNull();
     expect(api.status).not.toHaveBeenCalled();
   });
 
   it('clears memory after Stop even when the speaker request fails', async () => {
-    const cast = await import('./musicCastSession');
+    const cast = await import('./musicCastControls');
     cast.setMusicCast(session());
     api.control.mockRejectedValueOnce(new Error('Speaker unreachable'));
     await expect(cast.stopMusicCast()).rejects.toThrow('Speaker unreachable');
@@ -111,7 +111,7 @@ describe('memory-only music cast controller', () => {
 
   it('stops a cold-reload controller through authenticated server state', async () => {
     api.shared.mockResolvedValueOnce({ active_output: { kind: 'sonos', ticket_id: 'server_ticket' } });
-    const cast = await import('./musicCastSession');
+    const cast = await import('./musicCastControls');
     await cast.stopMusicCast('member-a');
     expect(api.shared).toHaveBeenCalledOnce();
     expect(api.control).toHaveBeenCalledWith('server_ticket', 'stop');
@@ -120,14 +120,14 @@ describe('memory-only music cast controller', () => {
 
   it('does not send a speaker stop for authenticated browser output after cold reload', async () => {
     api.shared.mockResolvedValueOnce({ active_output: { kind: 'browser' } });
-    const cast = await import('./musicCastSession');
+    const cast = await import('./musicCastControls');
     await cast.stopMusicCast('member-a');
     expect(api.shared).toHaveBeenCalledOnce();
     expect(api.control).not.toHaveBeenCalled();
   });
 
   it('stops only the requested owner and forgets an account-switch controller', async () => {
-    const cast = await import('./musicCastSession');
+    const cast = await import('./musicCastControls');
     cast.setMusicCast(session('member-b'));
     await cast.stopMusicCast('member-a');
     expect(api.control).not.toHaveBeenCalled();
@@ -138,7 +138,7 @@ describe('memory-only music cast controller', () => {
   });
 
   it('still stops a cold-reload speaker when shared status restoration runs concurrently', async () => {
-    const cast = await import('./musicCastSession');
+    const cast = await import('./musicCastControls');
     let resolveShared: ((value: object) => void) | undefined;
     let resolveStatus: ((value: object) => void) | undefined;
     api.shared.mockImplementationOnce(() => new Promise((done) => { resolveShared = done; }));
@@ -154,7 +154,7 @@ describe('memory-only music cast controller', () => {
   });
 
   it('does not resurrect a cold-reload stop after an owner transition', async () => {
-    const cast = await import('./musicCastSession');
+    const cast = await import('./musicCastControls');
     let resolve: ((value: object) => void) | undefined;
     api.shared.mockImplementationOnce(() => new Promise((done) => { resolve = done; }));
     const stopping = cast.stopMusicCast('member-a');
@@ -166,7 +166,7 @@ describe('memory-only music cast controller', () => {
 
   it('supports playback, validated restore and stop when browser storage is denied', async () => {
     const writes = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('Denied'); });
-    const cast = await import('./musicCastSession');
+    const cast = await import('./musicCastControls');
     cast.setMusicCast(session());
     await cast.restoreSharedMusicCast(session());
     expect(cast.musicCast()?.playing).toBe(true);
@@ -179,7 +179,7 @@ describe('memory-only music cast controller', () => {
 
 
 it.each(['forget', 'clear', 'invalid restore', 'rejected restore', 'other owner'])('requires authenticated output lookup after %s invalidates known browser output', async (transition) => {
-  const cast = await import('./musicCastSession');
+  const cast = await import('./musicCastControls');
   await cast.stopMusicCast('member-a');
   if (transition === 'forget') cast.forgetMusicCast('member-a');
   if (transition === 'clear') cast.setMusicCast(null);
@@ -196,7 +196,7 @@ it.each(['forget', 'clear', 'invalid restore', 'rejected restore', 'other owner'
 });
 
 it('fails closed on an unknown offline cold reload and observes canonical Sonos transitions while online', async () => {
-  const cast = await import('./musicCastSession');
+  const cast = await import('./musicCastControls');
   Object.defineProperty(navigator, 'onLine', { configurable: true, value: false });
   api.shared.mockRejectedValueOnce(new TypeError('Offline'));
   await expect(cast.stopMusicCast('member-a')).rejects.toThrow('Offline');
@@ -211,7 +211,7 @@ it('fails closed on an unknown offline cold reload and observes canonical Sonos 
 });
 
 it('does not let an older browser lookup override a concurrent Sonos restore or a newly set cast', async () => {
-  const cast = await import('./musicCastSession');
+  const cast = await import('./musicCastControls');
   let resolve: ((value: object) => void) | undefined;
   api.shared.mockImplementationOnce(() => new Promise((done) => { resolve = done; }));
   const stopping = cast.stopMusicCast('member-a');
@@ -228,7 +228,7 @@ it('does not let an older browser lookup override a concurrent Sonos restore or 
 });
 
 it('requires a paused receiver at the exact filtered occurrence before returning', async () => {
-  const cast = await import('./musicCastSession');
+  const cast = await import('./musicCastControls');
   cast.setMusicCast({ ...session(), queueIndices: [2, 5, 7] });
   const paused = { transport_state: 'PAUSED_PLAYBACK', track: { track_number: 2, position_seconds: 42.125 } };
   for (const status of [ { ...paused, transport_state: 'PLAYING' }, { ...paused, track: { track_number: 1 } },
@@ -244,7 +244,7 @@ it('requires a paused receiver at the exact filtered occurrence before returning
 });
 
 it('ignores late acknowledgements after owner loss and preserves the last confirmed occurrence on invalid status', async () => {
-  const cast = await import('./musicCastSession');
+  const cast = await import('./musicCastControls');
   cast.setMusicCast(session());
   cast.updateMusicCastStatus('ticket_123', { transport_state: 'PLAYING', track: { track_number: 99, position_seconds: 99 } });
   expect(cast.musicCast()).toMatchObject({ playing: false, index: 2, position: 12 });
@@ -256,8 +256,8 @@ it('ignores late acknowledgements after owner loss and preserves the last confir
 });
 
 it('cancels browser startup on manual pause while waiting for the receiver', async () => {
-  const cast = await import('./musicCastSession');
-  const music = await import('./musicSession');
+  const cast = await import('./musicCastControls');
+  const music = await import('./musicPlayerSession');
   music.setMusicOwner('member-a');
   const queue = Array.from({ length: 5 }, (_, i) => ({ id: String(i) } as import('./musicTypes').MusicTrack));
   music.applyMusicSharedSnapshot({ revision: 3, queue, current_index: 2, position_seconds: 12,
@@ -273,8 +273,8 @@ it('cancels browser startup on manual pause while waiting for the receiver', asy
 });
 
 it('keeps a lost speaker paused at the confirmed duplicate occurrence until explicit recovery', async () => {
-  const cast = await import('./musicCastSession');
-  const music = await import('./musicSession');
+  const cast = await import('./musicCastControls');
+  const music = await import('./musicPlayerSession');
   music.setMusicOwner('member-a');
   const queue = ['a', 'b', 'a'].map((id) => ({ id } as import('./musicTypes').MusicTrack));
   music.applyMusicSharedSnapshot({ revision: 4, queue, current_index: 0, position_seconds: 1,
@@ -292,8 +292,8 @@ it('keeps a lost speaker paused at the confirmed duplicate occurrence until expl
 });
 
 it('rejects reordered or repeated queue occurrences before publishing restored controls', async () => {
-  const cast = await import('./musicCastSession');
-  const music = await import('./musicSession');
+  const cast = await import('./musicCastControls');
+  const music = await import('./musicPlayerSession');
   const previous = music.musicSession();
   const queue = Array.from({ length: 8 }, (_, i) => ({ id: String(i) } as import('./musicTypes').MusicTrack));
   for (const queueIndices of [[2, 7, 5], [2, 5, 5]]) {

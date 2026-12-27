@@ -1,3 +1,4 @@
+import { EMPTY_PLAYBACK, createMusicContext, predictedDecodedBytes, readAudioBuffer } from './musicBuffer';
 import type { MusicEvidence, MusicFormat } from './musicTypes';
 
 // Replace the entire route observation on each change. A controller acknowledgment
@@ -20,7 +21,9 @@ export function playbackEvidence(
   path: 'decoded' | 'progressive' | 'streaming', saved: boolean, compatible: boolean,
   source: MusicFormat, delivered: MusicEvidence['delivered'], processing?: MusicFormat, gain?: number,
 ): MusicEvidence {
-  return withMusicRoute({
+  return {
+    systemRoute: { state: 'unknown', origin: 'system' },
+    receiver: { state: 'unknown', origin: 'receiver' },
     mode: { state: 'observed', origin: 'transport', value: saved ? 'saved' : compatible ? 'compatible' : path },
     source: Object.keys(source).length ? { state: 'observed', origin: 'manifest', value: source }
       : { state: 'unknown', origin: 'manifest' },
@@ -28,7 +31,7 @@ export function playbackEvidence(
     processing: processing ? { state: 'observed', origin: 'engine', value: processing } : { state: 'unknown', origin: 'engine' },
     gainLinear: gain !== undefined && Number.isFinite(gain)
       ? { state: 'observed', origin: 'engine', value: gain } : { state: 'unknown', origin: 'engine' },
-  });
+  };
 }
 
 export function manifestFormat({ sampleRate, channels, codec, bitDepth }: MusicSource): MusicFormat {
@@ -79,21 +82,7 @@ function flacInputRate(bytes: ArrayBuffer) {
   return view.getUint32(18) >>> 12;
 }
 
-export function musicOutput(playback: MusicEngineState, remote: boolean, streaming: boolean, clock: number | null) {
-  const mode = !remote && !playback.loading && !playback.error && playback.playbackMode;
-  const delivery = remote ? 'Sonos · format unknown'
-    : playback.loading ? 'Pending' : !mode ? 'Unknown'
-    : mode === 'fallback' ? 'Automatic PCM fallback · WAV' : 'Original audio';
-  const rate = playback.bufferRate;
-  const input = playback.inputRate;
-  const processing = !mode ? 'Unknown' : streaming ? 'Browser streaming · no crossfade'
-    : !rate || !Number.isFinite(rate) || rate <= 0 ? 'Gapless buffer'
-    : mode === 'native' && input && input !== rate ? `${input / 1000} kHz FLAC → ${rate / 1000} kHz PCM buffer`
-    : `Gapless buffer · ${rate / 1000} kHz PCM`;
-  const system = mode && !streaming && clock && Number.isFinite(clock) && clock > 0
-    ? `${clock / 1000} kHz browser clock · system rate unknown` : 'Unknown';
-  return { delivery, processing, system, receiver: 'Unknown' };
-}
+export { musicOutput } from './musicOutput';
 
 export type MusicRepeatMode = 'off' | 'all' | 'one';
 
@@ -147,19 +136,11 @@ type PendingLoad = {
   source: MusicSource;
 };
 
-const INITIAL_STATE: MusicEngineState = {
-  index: -1,
-  position: 0,
-  duration: 0,
-  playing: false,
-  loading: false,
-  error: null,
-};
 
 function defaultContext(): AudioContext {
-  const Context = globalThis.AudioContext ?? (globalThis as typeof globalThis & { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
-  if (!Context) throw new Error('Web Audio is unavailable in this browser.');
-  return new Context();
+  const context = createMusicContext();
+  if (!context) throw new Error('Web Audio is unavailable in this browser.');
+  return context;
 }
 
 function errorMessage(error: unknown): string {
@@ -187,7 +168,6 @@ class DecodedMemoryError extends Error {
 }
 
 function errorStatus(error: unknown): number | undefined {
-  if (error instanceof AudioSourceLoadError) return error.status;
   if (!error || typeof error !== 'object') return undefined;
   const status = (error as { status?: unknown }).status;
   return typeof status === 'number' ? status : undefined;
@@ -235,10 +215,7 @@ function expectedDecodedBytes(source: MusicSource): number | null {
   if (typeof source.expectedDecodedBytes === 'number' && Number.isFinite(source.expectedDecodedBytes) && source.expectedDecodedBytes > 0) {
     return source.expectedDecodedBytes;
   }
-  const { duration, sampleRate, channels } = source;
-  if (![duration, sampleRate, channels].every((value) => typeof value === 'number' && Number.isFinite(value) && value > 0)) return null;
-  const bytes = duration! * sampleRate! * channels! * Float32Array.BYTES_PER_ELEMENT;
-  return Number.isFinite(bytes) && bytes > 0 ? bytes : null;
+  return predictedDecodedBytes(source.duration, source.sampleRate, source.channels);
 }
 
 function measuredDecodedBytes(buffer: AudioBuffer): number | null {
@@ -273,68 +250,8 @@ async function readResponse(response: Response, source: MusicSource, signal: Abo
     throw new AudioSourceLoadError(`Unable to load audio source "${source.id}" (HTTP ${response.status}).`, response.status);
   }
 
-  const contentLength = Number(response.headers?.get('content-length'));
-  if (Number.isFinite(contentLength) && contentLength > MAX_AUDIO_BYTES) {
-    try {
-      await response.body?.cancel();
-    } catch {
-      // The size error is the useful failure even if the body is already closing.
-    }
-    throw new Error(`Audio source "${source.id}" exceeds the ${MAX_AUDIO_BYTES} byte input limit.`);
-  }
-
-  if (!response.body) {
-    const bytes = await response.arrayBuffer();
-    if (signal.aborted) throw abortError();
-    if (bytes.byteLength > MAX_AUDIO_BYTES) {
-      throw new Error(`Audio source "${source.id}" exceeds the ${MAX_AUDIO_BYTES} byte input limit.`);
-    }
-    return bytes;
-  }
-
-  const reader = response.body.getReader();
-  const chunks: Uint8Array[] = [];
-  let total = 0;
-  let completed = false;
-  let cancellation: Promise<void> | null = null;
-  const cancel = (): Promise<void> => {
-    if (!cancellation) cancellation = reader.cancel().catch(() => undefined);
-    return cancellation;
-  };
-  const cancelReader = () => {
-    void cancel();
-  };
-  signal.addEventListener('abort', cancelReader, { once: true });
-  try {
-    while (true) {
-      if (signal.aborted) throw abortError();
-      const result = await reader.read();
-      if (signal.aborted) throw abortError();
-      if (result.done) break;
-      const chunk = result.value;
-      if (!chunk) continue;
-      total += chunk.byteLength;
-      if (total > MAX_AUDIO_BYTES) {
-        throw new Error(`Audio source "${source.id}" exceeds the ${MAX_AUDIO_BYTES} byte input limit.`);
-      }
-      chunks.push(chunk.slice());
-    }
-    completed = true;
-  } finally {
-    signal.removeEventListener('abort', cancelReader);
-    if (!completed) {
-      await cancel();
-    }
-    reader.releaseLock();
-  }
-
-  const bytes = new Uint8Array(total);
-  let offset = 0;
-  for (const chunk of chunks) {
-    bytes.set(chunk, offset);
-    offset += chunk.byteLength;
-  }
-  return bytes.buffer as ArrayBuffer;
+  return readAudioBuffer(response, signal, MAX_AUDIO_BYTES, () =>
+    new Error(`Audio source "${source.id}" exceeds the ${MAX_AUDIO_BYTES} byte input limit.`), () => { if (signal.aborted) throw abortError(); });
 }
 
 function deliveryFact(headers: Headers): MusicEvidence['delivered'] {
@@ -359,7 +276,8 @@ const defaultGetAudio: AudioLoader = async (source, signal, report) => {
   return readResponse(response, source, signal);
 };
 
-export class MusicEngine {
+// Member and offline playback must supply their own authorized source loader.
+export class MusicPlaybackEngine {
   private readonly onChange: (state: MusicEngineState) => void;
   private readonly onNaturalEnd?: () => void;
   private readonly deliveries = new WeakMap<AudioBuffer, MusicEvidence['delivered']>();
@@ -375,7 +293,7 @@ export class MusicEngine {
   private crossfadeSeconds = 0;
 
   private queue: readonly MusicSource[] = [];
-  private state: MusicEngineState = { ...INITIAL_STATE };
+  private state: MusicEngineState = { ...EMPTY_PLAYBACK };
   private repeat: MusicRepeatMode = 'off';
   private generation = 0;
   private successorRevision = 0;
@@ -390,11 +308,11 @@ export class MusicEngine {
 
   private readonly gainFor: MusicEngineOptions['gainFor'];
 
-  public constructor(options: MusicEngineOptions) {
+  public constructor(options: MusicEngineOptions & { getAudio: AudioLoader }) {
     this.gainFor = options.gainFor;
     this.onChange = options.onChange;
     this.onNaturalEnd = options.onNaturalEnd;
-    this.getAudio = options.getAudio ?? defaultGetAudio;
+    this.getAudio = options.getAudio;
     this.createContext = options.createContext ?? defaultContext;
   }
 
@@ -416,20 +334,7 @@ export class MusicEngine {
     this.setState({ position: requestedPosition, duration: 0, playing: false, loading: true, error: null });
     if (!this.isActive(generation)) return;
 
-    try {
-      // Keep context creation and resume before the first network await: this is the play-gesture boundary.
-      const context = this.ensureContext();
-      await this.resumeContext(context);
-      if (!this.isActive(generation)) return;
-      const audio = await this.loadBuffer(index, generation);
-      if (!this.isActive(generation)) return;
-      this.startCurrent(index, audio, requestedPosition, generation);
-    } catch (error) {
-      if (!this.isActive(generation)) return;
-      const message = errorMessage(error);
-      this.setState({ playing: false, loading: false, error: message });
-      throw error instanceof Error ? error : new Error(message);
-    }
+    return this.startPlayback(index, requestedPosition, generation, null);
   }
 
   public pause(): void {
@@ -448,21 +353,7 @@ export class MusicEngine {
     const position = this.state.position;
     this.setState({ loading: true, error: null });
     if (!this.isActive(generation)) return;
-    try {
-      const context = this.ensureContext();
-      await this.resumeContext(context);
-      if (!this.isActive(generation)) return;
-      const audio = this.currentBuffer
-        ? { buffer: this.currentBuffer, inputRate: this.state.inputRate, mode: this.state.playbackMode ?? 'native', decodedBytes: measuredDecodedBytes(this.currentBuffer) }
-        : await this.loadBuffer(this.state.index, generation);
-      if (!this.isActive(generation)) return;
-      this.startCurrent(this.state.index, audio, position, generation);
-    } catch (error) {
-      if (!this.isActive(generation)) return;
-      const message = errorMessage(error);
-      this.setState({ playing: false, loading: false, error: message });
-      throw error instanceof Error ? error : new Error(message);
-    }
+    return this.startPlayback(this.state.index, position, generation);
   }
 
   public async seek(position: number): Promise<void> {
@@ -477,21 +368,7 @@ export class MusicEngine {
     if (!this.isActive(generation)) return;
     if (!wasPlaying) return;
 
-    try {
-      const context = this.ensureContext();
-      await this.resumeContext(context);
-      if (!this.isActive(generation)) return;
-      const audio = this.currentBuffer
-        ? { buffer: this.currentBuffer, inputRate: this.state.inputRate, mode: this.state.playbackMode ?? 'native', decodedBytes: measuredDecodedBytes(this.currentBuffer) }
-        : await this.loadBuffer(this.state.index, generation);
-      if (!this.isActive(generation)) return;
-      this.startCurrent(this.state.index, audio, wanted, generation);
-    } catch (error) {
-      if (!this.isActive(generation)) return;
-      const message = errorMessage(error);
-      this.setState({ playing: false, loading: false, error: message });
-      throw error instanceof Error ? error : new Error(message);
-    }
+    return this.startPlayback(this.state.index, wanted, generation);
   }
 
   public async next(): Promise<void> {
@@ -636,10 +513,6 @@ export class MusicEngine {
     if (context && typeof context.close === 'function') void Promise.resolve(context.close()).catch(() => undefined);
   }
 
-  private get index(): number {
-    return this.state.index;
-  }
-
   private assertUsable(): void {
     if (this.disposed) throw new Error('MusicEngine has been disposed.');
   }
@@ -659,15 +532,11 @@ export class MusicEngine {
 
   private replaceQueue(queue: readonly MusicSource[], index: number): number {
     const generation = this.invalidatePlayback(true);
-    this.queue = queue.map((source) => this.copySource(source));
+    this.queue = queue;
     this.state = {
       ...this.state,
+      ...EMPTY_PLAYBACK,
       index,
-      position: 0,
-      duration: 0,
-      playing: false,
-      loading: false,
-      error: null,
       playbackMode: undefined,
       inputRate: undefined, bufferRate: undefined,
     };
@@ -979,7 +848,7 @@ export class MusicEngine {
     const promise = this.loadBuffer(nextIndex, generation);
     void promise.then(
       (audio) => {
-        if (!this.isActive(generation) || successorRevision !== this.successorRevision || this.currentPlayback || this.index !== current.index) return;
+        if (!this.isActive(generation) || successorRevision !== this.successorRevision || this.currentPlayback || this.state.index !== current.index) return;
         this.startCurrent(nextIndex, audio, 0, generation);
       },
       (error) => {
@@ -1009,11 +878,20 @@ export class MusicEngine {
     const generation = this.invalidatePlayback(true);
     this.setState({ index, position, duration: 0, playing: false, loading: true, error: null, playbackMode: undefined, inputRate: undefined, bufferRate: undefined });
     if (!this.isActive(generation)) return;
+    return this.startPlayback(index, position, generation, reusable);
+  }
+
+  private async startPlayback(index: number, position: number, generation: number, reusable?: DecodedAudio | null): Promise<void> {
+    // Keep context creation and resume before the first network await.
     try {
       const context = this.ensureContext();
       await this.resumeContext(context);
       if (!this.isActive(generation)) return;
-      const audio = reusable ?? await this.loadBuffer(index, generation);
+      // Only resume and seek can reuse the current decoded buffer.
+      const cached: DecodedAudio | null | undefined = reusable === undefined && this.currentBuffer
+        ? { buffer: this.currentBuffer, inputRate: this.state.inputRate, mode: this.state.playbackMode ?? 'native', decodedBytes: measuredDecodedBytes(this.currentBuffer) }
+        : reusable;
+      const audio = cached ?? await this.loadBuffer(index, generation);
       if (!this.isActive(generation)) return;
       this.startCurrent(index, audio, position, generation);
     } catch (error) {
@@ -1143,19 +1021,20 @@ export class MusicEngine {
       : this.crossfadeSeconds > 0 ? 'crossfade' : undefined;
     next.boundary = !next.playing ? undefined : next.boundaryReason ? 'ineligible'
       : this.scheduledNext ? 'ready' : 'preparing';
-    if (
-      next.index === this.state.index &&
-      next.position === this.state.position &&
-      next.duration === this.state.duration &&
-      next.playing === this.state.playing &&
-      next.loading === this.state.loading &&
-      next.error === this.state.error &&
-      next.boundary === this.state.boundary && next.boundaryReason === this.state.boundaryReason &&
-      next.playbackMode === this.state.playbackMode &&
-      next.inputRate === this.state.inputRate &&
-      next.bufferRate === this.state.bufferRate
-    ) return;
-    this.state = next;
-    this.onChange({ ...next });
+    // The spread above retains every prior key, even when its value is cleared.
+    for (const key in next) {
+      const field = key as keyof MusicEngineState;
+      if (next[field] === this.state[field]) continue;
+      this.state = next;
+      this.onChange({ ...next });
+      return;
+    }
+  }
+}
+
+// Standalone playback can use the default same-origin HTTP loader.
+export class MusicEngine extends MusicPlaybackEngine {
+  public constructor(options: MusicEngineOptions) {
+    super({ ...options, getAudio: options.getAudio ?? defaultGetAudio });
   }
 }

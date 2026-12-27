@@ -1,3 +1,4 @@
+import { EMPTY_PLAYBACK, createMusicContext, messageForStatus } from './musicBuffer';
 import { manifestFormat, playbackEvidence } from './musicEngine';
 import type { MusicEngineState, MusicRepeatMode, MusicSource } from './musicEngine';
 
@@ -12,14 +13,6 @@ export interface MusicStreamOptions {
 
 type StreamMode = 'native' | 'fallback';
 
-const INITIAL_STATE: MusicEngineState = {
-  index: -1,
-  position: 0,
-  duration: 0,
-  playing: false,
-  loading: false,
-  error: null,
-};
 
 class MusicStreamError extends Error {
   public constructor(message: string, public readonly status?: number) {
@@ -32,10 +25,6 @@ const finitePosition = (value: number): number => Number.isFinite(value) && valu
 const clamp = (value: number): number => Math.max(0, Math.min(1, value));
 const isAbort = (error: unknown): boolean => error instanceof Error && error.name === 'AbortError';
 const isUnsupported = (error: unknown): boolean => error instanceof Error && error.name === 'NotSupportedError';
-const messageForStatus = (status: number): string => status === 401
-  ? 'Sign in again to continue listening.'
-  : status === 403 ? 'Listening access is currently unavailable.' : 'This track is unavailable.';
-
 async function defaultProbe(url: string, signal: AbortSignal): Promise<void> {
   const response = await fetch(url, { method: 'HEAD', credentials: 'same-origin', signal });
   await response.body?.cancel().catch(() => undefined);
@@ -44,11 +33,6 @@ async function defaultProbe(url: string, signal: AbortSignal): Promise<void> {
 
 function defaultAudio(): HTMLAudioElement {
   return new Audio();
-}
-
-function defaultContext(): AudioContext | null {
-  const Context = globalThis.AudioContext ?? (globalThis as typeof globalThis & { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
-  return Context ? new Context() : null;
 }
 
 /**
@@ -64,7 +48,7 @@ export class MusicStream {
   private readonly onAccessDenied?: MusicStreamOptions['onAccessDenied'];
   private readonly probe: NonNullable<MusicStreamOptions['probe']>;
   private readonly createContext: NonNullable<MusicStreamOptions['createContext']>;
-  private state: MusicEngineState = { ...INITIAL_STATE };
+  private state: MusicEngineState = { ...EMPTY_PLAYBACK };
   private queue: MusicSource[] = [];
   private repeat: MusicRepeatMode = 'off';
   private generation = 0;
@@ -86,17 +70,21 @@ export class MusicStream {
     this.onNaturalEnd = options.onNaturalEnd;
     this.onAccessDenied = options.onAccessDenied;
     this.probe = options.probe ?? defaultProbe;
-    this.createContext = options.createContext ?? defaultContext;
+    this.createContext = options.createContext ?? createMusicContext;
     this.audio.preload = 'metadata';
-    this.audio.addEventListener('loadedmetadata', this.metadata);
-    this.audio.addEventListener('durationchange', this.metadata);
-    this.audio.addEventListener('timeupdate', this.timeupdate);
-    this.audio.addEventListener('playing', this.playing);
-    this.audio.addEventListener('pause', this.paused);
-    this.audio.addEventListener('waiting', this.waiting);
-    this.audio.addEventListener('ended', this.ended);
-    this.audio.addEventListener('error', this.failed);
+    this.bindEvents('addEventListener');
     this.applyLevels();
+  }
+
+  private bindEvents(action: 'addEventListener' | 'removeEventListener'): void {
+    this.audio[action]('loadedmetadata', this.metadata);
+    this.audio[action]('durationchange', this.metadata);
+    this.audio[action]('timeupdate', this.timeupdate);
+    this.audio[action]('playing', this.playing);
+    this.audio[action]('pause', this.paused);
+    this.audio[action]('waiting', this.waiting);
+    this.audio[action]('ended', this.ended);
+    this.audio[action]('error', this.failed);
   }
 
   public async play(queue: readonly MusicSource[], index = 0, position = 0): Promise<void> {
@@ -201,14 +189,7 @@ export class MusicStream {
     this.disposed = true;
     this.invalidate();
     this.audio.pause();
-    this.audio.removeEventListener('loadedmetadata', this.metadata);
-    this.audio.removeEventListener('durationchange', this.metadata);
-    this.audio.removeEventListener('timeupdate', this.timeupdate);
-    this.audio.removeEventListener('playing', this.playing);
-    this.audio.removeEventListener('pause', this.paused);
-    this.audio.removeEventListener('waiting', this.waiting);
-    this.audio.removeEventListener('ended', this.ended);
-    this.audio.removeEventListener('error', this.failed);
+    this.bindEvents('removeEventListener');
     this.audio.removeAttribute('src');
     this.audio.load();
     try { this.sourceNode?.disconnect(); } catch { /* best effort */ }

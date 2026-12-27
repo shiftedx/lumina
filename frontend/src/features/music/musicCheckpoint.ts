@@ -55,13 +55,3 @@ export function readMusicCheckpoint(owner: string): StoredQueue | null {
 export function storeMusicCheckpoint(owner: string, value: StoredQueue): void {
   try { localStorage.setItem(key(owner), JSON.stringify({ ...value, owner, origin: location.origin })); } catch { /* storage may be full or unavailable */ }
 }
-
-export function saveOfflineResumePosition(owner: string, snapshot: NonNullable<ReturnType<typeof readMusicCheckpoint>>, position: number): void {
-  const latest = readMusicCheckpoint(owner);
-  if (!latest || latest.revision !== snapshot.revision || latest.index !== snapshot.index
-      || latest.entryIndex !== snapshot.entryIndex || latest.localOutput === false
-      || latest.queue.length !== snapshot.queue.length
-      || latest.queue.some((track, index) => track.id !== snapshot.queue[index].id)
-      || !Number.isFinite(position) || position < 0 || latest.position === position) return;
-  storeMusicCheckpoint(owner, { ...latest, position, dirty: true });
-}

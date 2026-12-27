@@ -28,7 +28,7 @@ vi.mock('./musicOffline', () => ({
 
 vi.mock('./musicEngine', () => ({
   MAX_DECODED_AUDIO_BYTES: 128 * 1024 * 1024,
-  MusicEngine: class {
+  MusicPlaybackEngine: class {
     public constructor(private readonly options: { onChange: (state: MusicEngineState) => void }) {}
     public play = mocks.enginePlay.mockImplementation(async (_queue: unknown, index: number) => {
       this.options.onChange({ index, position: 0, duration: 180, playing: true, loading: false, error: null });

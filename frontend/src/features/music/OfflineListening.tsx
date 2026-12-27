@@ -1,16 +1,17 @@
+import { EMPTY_PLAYBACK, predictedDecodedBytes } from './musicBuffer';
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { ArrowLeft, Download, ListMusic, Pause, Play, SkipBack, SkipForward, Trash2, Volume2, WifiOff } from '../../luminaIcons';
 
 import '../../styles/app.css';
-import { MAX_DECODED_AUDIO_BYTES, MusicEngine, type MusicEngineState } from './musicEngine';
+import { MAX_DECODED_AUDIO_BYTES, MusicPlaybackEngine as MusicEngine, type MusicEngineState } from './musicEngine';
 import {
   clearOfflineMusic, enableOfflineShell, lastOfflineOwner, offlineTrack, offlineInventory, removeOfflineTrack,
   type OfflineInventoryItem,
 } from './musicOffline';
 import './offline.css';
-import { readMusicCheckpoint, saveOfflineResumePosition } from './musicCheckpoint';
+import { readMusicCheckpoint } from './musicCheckpoint';
+import { saveOfflineResumePosition } from './musicOfflineInventory';
 
-const EMPTY_PLAYBACK: MusicEngineState = { index: -1, position: 0, duration: 0, playing: false, loading: false, error: null };
 type NativeOfflinePlayback = { audio: HTMLAudioElement; url: string; index: number };
 
 function formatTime(value: number | null | undefined): string {
@@ -20,11 +21,6 @@ function formatTime(value: number | null | undefined): string {
 
 function messageFor(error: unknown, fallback: string): string {
   return error instanceof Error && error.message ? error.message : fallback;
-}
-
-function predictedDecodedBytes(track: OfflineInventoryItem['track']): number | null {
-  if (![track.duration, track.sample_rate, track.channels].every((value) => typeof value === 'number' && Number.isFinite(value) && value > 0)) return null;
-  return track.duration! * track.sample_rate! * track.channels! * Float32Array.BYTES_PER_ELEMENT;
 }
 
 function offlineMime(track: OfflineInventoryItem['track']): string {
@@ -254,7 +250,7 @@ function OfflinePlayer({ owner }: { owner: string | null }) {
     setNotice(null);
     setError(null);
     try {
-      const predicted = predictedDecodedBytes(entry.track);
+      const predicted = predictedDecodedBytes(entry.track.duration, entry.track.sample_rate, entry.track.channels);
       if (predicted === null || predicted > MAX_DECODED_AUDIO_BYTES) {
         await playNative(index, position, fromCheckpoint);
         return;

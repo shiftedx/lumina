@@ -208,21 +208,18 @@ export const MAX_OFFLINE_AUDIO_BYTES = 128 * 1024 * 1024;
 
 export function recognizableAudio(bytes: ArrayBuffer): boolean {
   if (bytes.byteLength < 32) return false;
-  const data = new Uint8Array(bytes, 0, 16);
-  const ascii = (start: number, length: number) => String.fromCharCode(...data.slice(start, start + length));
-  if (ascii(0, 4) === 'RIFF' && ascii(8, 4) === 'WAVE') {
-    const declared = new DataView(bytes).getUint32(4, true);
+  const view = new DataView(bytes);
+  const header = view.getUint32(0);
+  if (header === 0x52494646 && view.getUint32(8) === 0x57415645) { // RIFF WAVE
+    const declared = view.getUint32(4, true);
     return bytes.byteLength > 44 && (declared === 0xffffffff || declared + 8 <= bytes.byteLength);
   }
-  if (ascii(0, 4) === 'fLaC') {
-    // STREAMINFO is mandatory and must be followed by audio.
-    return bytes.byteLength > 42 && (data[4] & 0x7f) === 0 && data[5] === 0 && data[6] === 0 && data[7] === 34;
+  if (header === 0x664c6143) { // FLAC STREAMINFO must be followed by audio.
+    return bytes.byteLength > 42 && (view.getUint32(4) & 0x7fffffff) === 34;
   }
-  if (ascii(0, 4) === 'OggS') return true;
-  if (data[0] === 0x1a && data[1] === 0x45 && data[2] === 0xdf && data[3] === 0xa3) return true;
-  if (ascii(4, 4) === 'ftyp') return true;
-  if (ascii(0, 3) === 'ID3') return true;
-  return data[0] === 0xff && (data[1] & 0xe0) === 0xe0;
+  return header === 0x4f676753 || header === 0x1a45dfa3 // OggS or EBML
+    || view.getUint32(4) === 0x66747970 // ftyp
+    || (header >>> 8) === 0x494433 || (header >>> 21) === 0x7ff; // ID3 or MPEG sync
 }
 
 function validAudio(entry: OfflineTrack): boolean {
@@ -250,44 +247,10 @@ function visitTracks(owner: string, visit: (entry: OfflineTrack) => void): Promi
   });
 }
 
-export async function offlineInventory(owner: string): Promise<OfflineInventoryItem[]> {
-  requireOwner(owner);
-  const rows: OfflineInventoryItem[] = [];
-  await visitTracks(owner, (entry) => {
-    const { audio, ...metadata } = entry;
-    rows.push({ ...metadata, bytes: validAudio(entry) ? audio.byteLength : 0 });
-  });
-  return rows.sort((a, b) => b.savedAt - a.savedAt);
-}
-
 export async function offlineTrack(owner: string, id: string): Promise<OfflineTrack | undefined> {
   requireOwner(owner);
   const entry = await read<OfflineTrack | undefined>((store) => store.get(`${owner}:${id}`));
   return entry && matchesOwner(entry, owner) && entry.track.id === id && validAudio(entry) ? entry : undefined;
-}
-
-export async function removeOfflineTrack(owner: string, id: string): Promise<void> {
-  requireOwner(owner);
-  await write((store) => {
-    const request = store.get(`${owner}:${id}`);
-    request.onsuccess = () => {
-      const removed: OfflineTrack | undefined = request.result;
-      if (removed?.owner !== owner || removed.track?.id !== id) return;
-      store.delete(removed.key);
-      const album = removed.track.album_id;
-      if (!album) return;
-      // Carry known gaps on one sibling in the same transaction. The last removal forgets the album.
-      const siblings = store.index('owner').openCursor(owner);
-      siblings.onsuccess = () => {
-        const cursor = siblings.result;
-        if (!cursor) return;
-        const row: OfflineTrack = cursor.value;
-        if (row.track?.album_id !== album) return cursor.continue();
-        store.put({ ...row, removedIds: [...new Set([...(row.removedIds ?? []), ...(removed.removedIds ?? []), id])] });
-      };
-    };
-  });
-  if (!(await read((store) => store.index('owner').count(owner)))) clearLastOfflineOwner(owner);
 }
 
 export async function clearOfflineMusic(owner: string): Promise<void> {
@@ -341,3 +304,5 @@ export async function enableOfflineShell(): Promise<void> {
   if (!worker) throw new Error('The offline listening service is not active yet. Reload this page and try again.');
   return awaitShellAck(worker);
 }
+
+export { clearLastOfflineOwner, read, validAudio, visitTracks };

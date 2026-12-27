@@ -2,9 +2,9 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import type { MusicSession } from './musicSession';
+import type { MusicSession } from './musicPlayerSession';
 import type { MusicTrack } from './musicTypes';
-import { forgetMusicCast, musicCast, setMusicCast } from './musicCastSession';
+import { forgetMusicCast, musicCast, setMusicCast } from './musicCastControls';
 import { MusicPlayer } from './MusicPlayer';
 
 const mocks = vi.hoisted(() => ({
@@ -19,7 +19,7 @@ let music: MusicSession;
 
 vi.mock('../../api', async (original) => ({ ...(await original<typeof import('../../api')>()), castMusic: mocks.cast, controlMusicCast: mocks.control, discoverSonos: mocks.speakers, getMusicCastStatus: mocks.status, getMusicLyrics: mocks.lyrics }));
 vi.mock('./musicOffline', () => ({ enableOfflineShell: mocks.shell, offlineTrack: mocks.cached, saveOfflineTrack: mocks.save }));
-vi.mock('./musicSession', () => ({
+vi.mock('./musicPlayerSession', () => ({
   useMusicSession: () => music, currentMusicSampleRate: () => 48000, setMusicOwner: mocks.owner, closeMusic: mocks.close,
   normalizeMusic: vi.fn(), pauseMusic: mocks.pause, playMusicQueue: mocks.playQueue, reorderMusic: mocks.reorder, repeatMusic: mocks.repeat,
   cancelMusicContinuation: vi.fn(), setMusicContinuation: vi.fn(), removeUpcomingMusicRecommendations: vi.fn(),

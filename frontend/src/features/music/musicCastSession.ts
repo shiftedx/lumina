@@ -1,5 +1,4 @@
 import type { MusicEvidence } from './musicTypes';
-import { useSyncExternalStore } from 'react';
 
 import { ApiRequestError, controlMusicCast, getMusicCastStatus } from '../../api';
 import { getMusicSharedSession } from './musicSharedSession';
@@ -37,18 +36,22 @@ const listeners = new Set<() => void>();
 const subscribe = (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; };
 const notify = () => listeners.forEach((listener) => listener());
 
-function validSession(value: unknown, owner?: string): value is MusicCastSession {
+function validLevel(value: unknown, maximum: number): boolean {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= maximum;
+}
+
+function validSession(value: unknown): value is MusicCastSession {
   if (!value || typeof value !== 'object') return false;
   const cast = value as Partial<MusicCastSession>;
-  return typeof cast.owner === 'string' && OWNER.test(cast.owner) && (!owner || cast.owner === owner)
+  return typeof cast.owner === 'string' && OWNER.test(cast.owner)
     && typeof cast.ticket === 'string' && TICKET.test(cast.ticket)
     && typeof cast.name === 'string' && cast.name.length > 0 && cast.name.length <= 120
     && typeof cast.playing === 'boolean'
     && boundedInteger(cast.baseIndex, 0, 5000)
     && boundedInteger(cast.index, 0, 5000)
-    && typeof cast.position === 'number' && Number.isFinite(cast.position) && cast.position >= 0 && cast.position <= 7 * 24 * 60 * 60
-    && typeof cast.duration === 'number' && Number.isFinite(cast.duration) && cast.duration >= 0 && cast.duration <= 7 * 24 * 60 * 60
-    && (cast.volume === null || typeof cast.volume === 'number' && Number.isFinite(cast.volume) && cast.volume >= 0 && cast.volume <= 1)
+    && validLevel(cast.position, 7 * 24 * 60 * 60)
+    && validLevel(cast.duration, 7 * 24 * 60 * 60)
+    && (cast.volume === null || validLevel(cast.volume, 1))
     && boundedInteger(cast.queued, 1, 100)
     && (!cast.queueIndices || Array.isArray(cast.queueIndices) && cast.queueIndices.length === cast.queued && cast.queueIndices.every((value, i, indices) =>
       boundedInteger(value, 0, 5000) && (i === 0 || value > indices[i - 1])) && cast.queueIndices.includes(cast.index));
@@ -110,46 +113,22 @@ function statusSession(session: MusicCastSession, raw: unknown): MusicCastSessio
 }
 
 export const musicCast = (): MusicCastSession | null => current;
-export const useMusicCast = (): MusicCastSession | null => useSyncExternalStore(subscribe, musicCast);
-
-export function captureCastLifecycle(): () => boolean {
-  const generation = lifecycleGeneration;
-  return () => generation === lifecycleGeneration;
-}
-
-export function setMusicCast(value: MusicCastSession | null): void {
+export function invalidateCast(): void {
   browserOwner = null;
   lifecycleGeneration += 1;
-  restoreGeneration += 1;
-  restoringOwner = null;
-  if (!value) return replaceCurrent(null);
-  if (!validSession(value)) return;
-  replaceCurrent(value);
+  cancelCastRestore();
 }
 
 export function forgetMusicCast(owner: string): void {
-  browserOwner = null;
-  lifecycleGeneration += 1;
-  restoreGeneration += 1;
-  restoringOwner = null;
+  invalidateCast();
   if (current?.owner === owner) replaceCurrent(null);
-}
-
-export function updateMusicCastStatus(ticket: string, raw: unknown): void {
-  if (!current || current.ticket !== ticket) return;
-  restoreGeneration += 1;
-  restoringOwner = null;
-  const confirmed = statusSession(current, raw);
-  if (confirmed) replaceCurrent(confirmed, true);
-  else replaceCurrent({ ...current, playing: false });
 }
 
 /** Returns true when an expired or forbidden ticket was cleared. Transient failures retain the controller. */
 export function handleMusicCastStatusError(ticket: string, error: unknown): boolean {
   if (current?.ticket !== ticket) return false;
   if (!terminalStatusError(error)) {
-    restoreGeneration += 1;
-    restoringOwner = null;
+    cancelCastRestore();
     if (current.playing) replaceCurrent({ ...current, playing: false });
     return false;
   }
@@ -192,45 +171,24 @@ export async function restoreMusicCast(owner: string): Promise<void> {
     if (browserOwner !== owner) browserOwner = null;
     if (!current && restoringOwner === owner) return;
     lifecycleGeneration += 1;
-    restoreGeneration += 1;
-    restoringOwner = null;
+    cancelCastRestore();
     if (current) replaceCurrent(null);
     return;
   }
   await restoreSharedMusicCast(current);
 }
 
-/** Keep the grant until local playback succeeds, but never start over a live speaker. */
-export async function pauseMusicCastForReturn(owner: string, index: number): Promise<MusicCastSession> {
-  const source = current;
-  const generation = lifecycleGeneration;
-  const stale = () => generation !== lifecycleGeneration || current?.owner !== owner || current.ticket !== source?.ticket || current.index !== index;
-  if (!source || stale()) throw new Error('The speaker changed. Refresh its status before returning here.');
-  let status: Record<string, unknown>;
-  try {
-    await controlMusicCast(source.ticket, 'pause');
-    if (stale()) throw new Error('The speaker changed during transfer.');
-    status = await getMusicCastStatus(source.ticket);
-  } catch (error) {
-    if (!stale()) handleMusicCastStatusError(source.ticket, error);
-    throw error;
-  }
-  const confirmed = statusSession(source, status);
-  if (stale() || !confirmed || confirmed.playing || (status.transport_state ?? status.state) !== 'PAUSED_PLAYBACK' || status.playing === true) {
-    throw new Error('The speaker has not confirmed Pause. Retry before returning here.');
-  }
+export function cancelCastRestore(): void {
   restoreGeneration += 1;
   restoringOwner = null;
-  replaceCurrent(confirmed, true);
-  if (confirmed.index !== index) throw new Error('The speaker changed tracks. Check the track and try again.');
-  return confirmed;
 }
+
+export { lifecycleGeneration, subscribe, validSession, statusSession, replaceCurrent };
 
 export async function stopMusicCast(owner?: string): Promise<void> {
   const generation = lifecycleGeneration;
   if (owner && current && current.owner !== owner) return;
-  restoreGeneration += 1;
-  restoringOwner = null;
+  cancelCastRestore();
   const leaving = current;
   let ticket = leaving?.ticket;
   if (!ticket && owner && OWNER.test(owner)) {

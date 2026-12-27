@@ -88,7 +88,7 @@ vi.mock('./musicCastSession', () => ({ stopMusicCast: mocks.stopCast, forgetMusi
 vi.mock('./musicSharedSession', async (importOriginal) => ({
   ...await importOriginal<typeof import('./musicSharedSession')>(), putMusicSharedSession: mocks.putShared,
 }));
-vi.mock('./musicEngine', () => ({ MusicEngine: FakeEngine, MAX_AUDIO_BYTES: 8, MAX_DECODED_AUDIO_BYTES: 128 * 1024 * 1024 }));
+vi.mock('./musicEngine', () => ({ MusicPlaybackEngine: FakeEngine, MAX_AUDIO_BYTES: 8, MAX_DECODED_AUDIO_BYTES: 128 * 1024 * 1024 }));
 vi.mock('./musicStream', () => ({ MusicStream: FakeStream }));
 
 const track = (id: string, fields: Partial<MusicTrack> = {}): MusicTrack => ({
@@ -115,7 +115,7 @@ const track = (id: string, fields: Partial<MusicTrack> = {}): MusicTrack => ({
 });
 
 async function loadSession() {
-  return import('./musicSession');
+  return import('./musicPlayerSession');
 }
 
 beforeEach(() => {

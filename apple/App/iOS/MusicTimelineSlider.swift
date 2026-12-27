@@ -6,6 +6,7 @@ struct MusicTimeline: View {
     let elapsed: Double
     let duration: Double
     let waveform: MusicWaveform?
+    var waveformHeight: CGFloat = 52
     let onEditing: (Bool) -> Void
     let seek: (Double) -> Void
     @State private var preview: Double?
@@ -29,11 +30,11 @@ struct MusicTimeline: View {
                 if !editing { preview = nil }
                 onEditing(editing)
             })
-            .frame(height: 52)
+            .frame(height: waveformHeight)
             .background {
                 if let waveform {
                     MusicWaveformView(waveform: waveform, progress: duration > 0 ? (preview ?? elapsed) / duration : 0)
-                        .frame(height: 52)
+                        .frame(height: waveformHeight)
                         .accessibilityHidden(true)
                         .allowsHitTesting(false)
                 }

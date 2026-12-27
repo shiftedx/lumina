@@ -144,6 +144,7 @@ extension PlaybackScreen {
                 compactAudioStage
             }
         }
+        .ignoresSafeArea(.container, edges: usesListeningRoom ? .bottom : [])
         .environment(\.colorScheme, .dark)
         .onGeometryChange(for: CGSize.self) { $0.size } action: { audioStageSize = $0 }
     }
@@ -280,6 +281,10 @@ extension PlaybackScreen {
         .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
     }
 
+    private var transportDiameter: CGFloat {
+        usesListeningRoom ? min(88, max(56, audioStageSize.width * 0.0545)) : 68
+    }
+
     private var phoneAudioTransport: some View {
         HStack(spacing: 0) {
             Button { audioSession.shuffleUpcoming() } label: {
@@ -295,7 +300,7 @@ extension PlaybackScreen {
             audioRepeatButton.labelStyle(.iconOnly).frame(width: 44, height: 44)
                 .foregroundStyle(playback.repeatMode == .off ? .white.opacity(0.75) : LuminaTheme.brand)
         }
-        .frame(height: 68)
+        .frame(height: transportDiameter)
     }
 
     private var phoneAudioUtilities: some View {
@@ -423,7 +428,7 @@ extension PlaybackScreen {
                 .padding(.trailing, -10)
                 .overlay { Text("Now playing").font(.system(size: max(12, 10 * scale), weight: .medium))
                         .foregroundStyle(.white.opacity(0.82)) }
-                .frame(height: max(52, height * 0.11))
+                .frame(height: max(52, 64 * scale))
                 Spacer(minLength: 0)
                 if let error = displayedError ?? playback.syncError {
                     Text(error).font(.callout).lineLimit(2)
@@ -433,7 +438,7 @@ extension PlaybackScreen {
                     Spacer()
                     HStack(spacing: 12) {
                         Image(systemName: "speaker.wave.2").font(.subheadline)
-                        SystemMusicVolume().frame(width: max(78, width * 0.075), height: 44)
+                        musicOutputVolume.frame(width: max(78, width * 0.075), height: 44)
                     }
                 }
                 .overlay {
@@ -451,13 +456,14 @@ extension PlaybackScreen {
                     .font(.system(size: max(13, 11 * scale), weight: .medium))
                 }
                 .foregroundStyle(.white.opacity(0.86))
-                .frame(height: max(52, height * 0.11))
+                .frame(height: max(52, 64 * scale))
                 .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("audioUtilityRow")
             }
             .padding(.horizontal, margin)
         }
         .frame(width: width, height: height)
+        .clipped()
         .background(Color(red: 0.051, green: 0.082, blue: 0.082).ignoresSafeArea())
         .foregroundStyle(.white)
         .buttonStyle(.plain)
@@ -489,6 +495,24 @@ extension PlaybackScreen {
         }
     }
 
+    @ViewBuilder private var musicOutputVolume: some View {
+        if audioSession.isRemoteOutput || audioSession.isSonos {
+            Slider(value: Binding(get: {
+                audioSession.isSonos
+                    ? audioSession.remoteVolumeDraft ?? Float(audioSession.outputStatus?.volume ?? 50) / 100
+                    : Float(audioSession.casting.volume)
+            }, set: { value in Task { await audioSession.setOutputVolume(value) } }))
+            .accessibilityLabel("Receiver volume").tint(.white)
+        } else {
+            #if targetEnvironment(simulator)
+            // The simulator has no hardware volume control. Adjust the actual player gain.
+            Slider(value: Binding(get: { audioSession.volume }, set: { audioSession.volume = $0 })).accessibilityLabel("Player volume").tint(.white)
+            #else
+            SystemMusicVolume()
+            #endif
+        }
+    }
+
     private func listeningRoomCover(side: CGFloat, size: CGSize) -> some View {
         CachedArtworkImage(url: store.imageURL(for: playback.request.item, maxWidth: 1_600)) { image in
             image.resizable().scaledToFit()
@@ -499,7 +523,7 @@ extension PlaybackScreen {
                     image.resizable().scaledToFill().frame(width: 144, height: 112)
                         .clipped().saturation(0.75).blur(radius: 16)
                         .scaleEffect(max(size.width / 100, size.height / 78))
-                        .opacity(0.46)
+                        .opacity(0.47)
                         .frame(width: size.width, height: size.height)
                         .overlay {
                             LinearGradient(colors: [.clear, Color(red: 0.04, green: 0.08, blue: 0.09).opacity(0.65)],
@@ -513,18 +537,22 @@ extension PlaybackScreen {
                 }
         } placeholder: { audioSleevePlaceholder }
         .frame(width: side, height: side)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Album artwork for \(playback.request.item.album ?? playback.request.item.name)")
-        .accessibilityValue(playback.request.item.name)
-        .accessibilityIdentifier("audioAlbumArtwork")
-        .accessibilityAction(named: "Next track") { skipAudioTrack(offset: 1) }
-        .accessibilityAction(named: "Previous track") { skipAudioTrack(offset: -1) }
-        .gesture(AudioArtworkSwipe(onSkip: skipAudioTrack))
+        .accessibilityHidden(true)
+        .overlay {
+            Color.clear.frame(width: side, height: side).contentShape(.rect)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("Album artwork for \(playback.request.item.album ?? playback.request.item.name)")
+                .accessibilityValue(playback.request.item.name)
+                .accessibilityIdentifier("audioAlbumArtwork")
+                .accessibilityAction(named: "Next track") { skipAudioTrack(offset: 1) }
+                .accessibilityAction(named: "Previous track") { skipAudioTrack(offset: -1) }
+                .gesture(AudioArtworkSwipe(onSkip: skipAudioTrack))
+        }
     }
 
     private func listeningRoomDeck(width: CGFloat, scale: CGFloat) -> some View {
         let item = playback.request.item
-        let titleSize = min(width * 0.149, 51 * scale)
+        let titleSize = min(width * 0.139, 48 * scale)
         return VStack(alignment: .leading, spacing: 0) {
             audioQualityReadout.lineLimit(1).minimumScaleFactor(0.75)
             HStack(spacing: 6) {
@@ -547,7 +575,7 @@ extension PlaybackScreen {
             .font(.system(size: max(14, scale * 15))).lineLimit(1)
             .padding(.top, 3 * scale)
             audioTimeline.padding(.top, 31 * scale)
-            phoneAudioTransport.padding(.top, max(10, 15 * scale))
+            phoneAudioTransport.padding(.top, max(12, 20 * scale))
         }
         .frame(width: width)
     }
@@ -750,8 +778,8 @@ extension PlaybackScreen {
                 LuminaIcon(glyph: playback.hasFinished || playback.errorMessage != nil ? .sync : playback.isPlaying ? .pause : .play,
                            variant: .solid, size: 32)
                     .foregroundStyle(LuminaTheme.theater)
-                    .frame(width: distributed ? 68 : 64, height: distributed ? 68 : 64)
-                    .background(Color(white: 0.97), in: .circle)
+                    .frame(width: distributed ? transportDiameter : 64, height: distributed ? transportDiameter : 64)
+                    .background(Color(red: 0.98, green: 0.965, blue: 0.93), in: .circle)
                     .contentShape(.rect)
             }
             .accessibilityLabel(playback.hasFinished ? "Replay" : playback.errorMessage != nil ? "Retry" : playback.isPlaying ? "Pause" : "Play")

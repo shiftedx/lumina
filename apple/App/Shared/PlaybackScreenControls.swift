@@ -121,6 +121,7 @@ extension PlaybackScreen {
         VStack(spacing: 8) {
             MusicTimeline(elapsed: playback.elapsedSeconds, duration: playback.request.item.durationSeconds,
                           waveform: displayedAudioWaveform,
+                          waveformHeight: usesListeningRoom ? min(84, max(48, audioStageSize.width * 0.05)) : 52,
                           onEditing: { editing in
                 if editing {
                     audioIsScrubbing = true
@@ -345,10 +346,13 @@ private final class MusicWaveformPathCache {
         if let cached = paths.object(forKey: key) { return cached.path }
         guard width > 0, height > 0 else { return Path() }
         var path = Path()
-        // 336 pt is the phone listening-room rail: about 150 slender bars leave
-        // enough air between them. Wider rails retain more of the server's 256
-        // samples without ever inventing visual energy.
-        let barCount = min(waveform.peaks.count, max(1, Int((width / 2.24).rounded())))
+        // Preserve the same visual density as the web player on wide displays.
+        #if os(iOS)
+        let maxBars = 150
+        #else
+        let maxBars = waveform.peaks.count
+        #endif
+        let barCount = min(maxBars, waveform.peaks.count, max(1, Int((width / 2.24).rounded())))
         let step = width / CGFloat(barCount)
         let barWidth = min(2, max(0.8, step * 0.5))
         for index in 0..<barCount {

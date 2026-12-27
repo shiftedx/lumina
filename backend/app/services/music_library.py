@@ -9,7 +9,7 @@ from typing import Any
 
 from fastapi import HTTPException
 from sqlalchemy import func, select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, aliased
 
 from app.models import LibraryItem, LibraryItemArtifact, MediaArtifact, MediaTitle, MemberFavorite, MusicEditBatch, MusicTrackOverride, PlaybackProgress, User, utcnow
 from app.media_schemas import TitleSummary
@@ -123,9 +123,13 @@ def manifests(
     )))
     fields = {item.id: track_fields(item, overrides.get(item.id)) for item in items}
     album_ids = {entry["album_id"] for entry in fields.values() if entry["album_id"]}
-    albums = list(db.scalars(select(MediaTitle).where(MediaTitle.id.in_(album_ids), MediaTitle.type == "album")))
-    artists = list(db.scalars(select(MediaTitle).where(MediaTitle.id.in_({a.parent_id for a in albums if a.parent_id}), MediaTitle.type == "artist")))
-    titles = {title.id: title for title in [*albums, *artists]}
+    # Fetch the optional parent with the album so favorite state costs no extra round trip.
+    parent = aliased(MediaTitle)
+    releases = {album.id: (album, artist) for album, artist in db.execute(
+        select(MediaTitle, parent)
+        .outerjoin(parent, (parent.id == MediaTitle.parent_id) & (parent.type == "artist"))
+        .where(MediaTitle.id.in_(album_ids), MediaTitle.type == "album")
+    )}
     facts = {item_id: probe or {} for item_id, probe in db.execute(
         select(LibraryItemArtifact.library_item_id, MediaArtifact.probe)
         .join(MediaArtifact, MediaArtifact.id == LibraryItemArtifact.artifact_id)
@@ -134,8 +138,7 @@ def manifests(
     tracks = []
     for item in items:
         value, probe = fields[item.id], facts.get(item.id, {})
-        album = titles.get(value["album_id"])
-        artist = titles.get(album.parent_id) if album else None
+        album, artist = releases.get(value["album_id"], (None, None))
         stream, codec, depth, sample_rate = source_format(probe)
         gain = value["gain_db"] if value["gain_db"] is not None else loudness_gain_db(probe.get("loudness"))
         genres = value["genres"] if isinstance(value["genres"], list) else []

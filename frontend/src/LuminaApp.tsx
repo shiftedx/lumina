@@ -140,8 +140,10 @@ export function useShellErrorToast(error: string | null, clear?: () => void, ide
   }, [error, identity, toast]);
 }
 
+const dedicatedLibrary = /^\/(audio|books|photos)(?:\/|$)/;
+
 export function preloadLikelySurfaces(pathname = window.location.pathname): void {
-  if (pathname.startsWith('/books') || pathname.startsWith('/photos')) return;
+  if (dedicatedLibrary.test(pathname)) return;
   WatchSurface.preload();
   SettingsSurface.preload();
   TitleDetailPage.preload();
@@ -274,9 +276,9 @@ export default function LuminaApp() {
   const signedInRole = state.currentUser?.role;
   useEffect(() => {
     if (!signedInRole) return undefined;
-    // A direct reader already overlaps its own route chunks with session startup. Keep unrelated
+    // A direct library visit already loads route chunks alongside session startup. Keep unrelated
     // surfaces off that critical network path; their first deliberate navigation still imports them.
-    if (window.location.pathname.startsWith('/books') || window.location.pathname.startsWith('/photos')) return undefined;
+    if (dedicatedLibrary.test(window.location.pathname)) return undefined;
     // After the landing surface settles, fetch the next likely surfaces so opening them never waits on a chunk.
     // The Watch chunk goes at once: a Play inside the first second or two used to wait on it and then on React's ~300 ms fallback hold.
     WatchSurface.preload();

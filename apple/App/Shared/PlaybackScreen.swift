@@ -66,6 +66,7 @@ struct PlaybackScreen: View {
     @State var audioOptionsPresented = false
     @State var audioQualityPresented = false
     @State var phoneLyricsPresented = false
+    @State var audioArtworkPresented = false
     @State var audioStageSize = CGSize.zero
     @State var audioTimelineVisible = true
     @State var audioIsScrubbing = false
@@ -218,8 +219,8 @@ struct PlaybackScreen: View {
         .toolbarBackground(.hidden, for: .navigationBar)
         .toolbarVisibility(requestedPlayback.request.item.isAudio && !usesExpandedAudioLayout && !usesStandardPhonePushedChrome ? .visible : .hidden, for: .navigationBar)
         .toolbarVisibility(.hidden, for: .tabBar)
-        .statusBarHidden(!requestedPlayback.request.item.isAudio && !videoSystemOverlaysVisible)
-        .persistentSystemOverlays(requestedPlayback.request.item.isAudio || videoSystemOverlaysVisible ? .visible : .hidden)
+        .statusBarHidden(requestedPlayback.request.item.isAudio ? usesListeningRoom : !videoSystemOverlaysVisible)
+        .persistentSystemOverlays((requestedPlayback.request.item.isAudio ? !usesListeningRoom : videoSystemOverlaysVisible) ? .visible : .hidden)
         #endif
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("playbackScreen")

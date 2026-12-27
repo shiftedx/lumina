@@ -126,6 +126,67 @@ final class NativeBookTextLimitsTests: NativeProofJourney {
 @MainActor
 final class NativeAudioAlbumTrackPlaybackReportsProgressTests: NativeProofJourney {
     func testAudioAlbumTrackPlaybackReportsProgress() async throws { try await journeyAudioAlbumTrackPlaybackReportsProgress() }
+    #if os(iOS)
+    func testListeningRoomWide() async throws {
+        let fixture = try loadFixture()
+        try launchAndResetSession()
+        try signIn(using: fixture)
+        try selectDestination("Audio", screen: "audioScreen")
+        try activateMediaControl(revealMusicAlbum(fixture, named: "album"), in: "audioScreen")
+        try waitForExistence(element("musicCollectionScreen"), timeout: 25, named: "album tracks")
+        try startMusicCollectionPlayback()
+        try waitForExistence(element("audioPlayerStage"), timeout: 20, named: "album player")
+        let device = XCUIDevice.shared
+        let original = device.orientation
+        defer { device.orientation = original }
+        func verifyRoom(_ name: String) throws {
+            let window = try applicationViewport()
+            let cover = element("audioAlbumArtwork")
+            let title = element("nowPlayingTitle")
+            let waveform = element("audioTimeline")
+            let play = element("audioPlayPauseButton")
+            let output = element("audioOutputButton")
+            let lyrics = element("audioLyricsButton")
+            let queue = element("audioQueueButton")
+            try waitForExistence(lyrics, timeout: 12, named: "listening room footer")
+            try attachFrame(named: name)
+            for control in [cover, title, waveform, play, output, lyrics, queue, element("audioFavoriteButton"),
+                            element("audioExpandArtwork"), element("audioOptionsButton")] {
+                XCTAssertTrue(hasVisibleFrame(control), "Missing wide control: \(control.identifier)")
+            }
+            XCTAssertEqual(cover.frame.width, cover.frame.height, accuracy: 2)
+            XCTAssertEqual(cover.frame.midY, window.midY, accuracy: window.height * 0.04)
+            XCTAssertLessThan(cover.frame.maxX, title.frame.minX)
+            XCTAssertLessThan(title.frame.maxY, waveform.frame.minY)
+            XCTAssertLessThan(waveform.frame.maxY, play.frame.minY)
+            XCTAssertEqual(waveform.frame.midX, play.frame.midX, accuracy: 3)
+            XCTAssertEqual(lyrics.frame.midY, queue.frame.midY, accuracy: 2)
+            XCTAssertEqual(output.frame.midY, queue.frame.midY, accuracy: 2)
+            XCTAssertGreaterThan(queue.frame.midY, window.maxY - window.height * 0.13)
+        }
+        _ = try waitForPlaybackValue(element("playbackTime"), timeout: 25) { $0 >= 2 }
+        if UIDevice.current.userInterfaceIdiom == .phone {
+            guard try applicationViewport().width >= 600 else { throw XCTSkip("Requires an open Duo or iPad.") }
+            try verifyRoom("Open Duo portrait")
+        }
+        device.orientation = .landscapeLeft
+        XCTAssertTrue(waitUntil(timeout: 10) {
+            guard let frame = try? self.applicationViewport() else { return false }
+            return frame.width > frame.height
+        })
+        let slider = application!.sliders["Track position"]
+        try waitForExistence(slider, timeout: 10, named: "track position")
+        slider.coordinate(withNormalizedOffset: CGVector(dx: 0.36, dy: 0.5)).tap()
+        _ = try waitForPlaybackValue(element("playbackTime"), timeout: 20) { $0 >= 25 }
+        try verifyRoom("Landscape listening room")
+        try activateMediaControl(element("audioQueueButton"))
+        try waitForExistence(element("audioQueueScreen"), timeout: 10, named: "queue sheet")
+        try activate(element("audioQueueDoneButton"))
+        try activateMediaControl(element("audioLyricsButton"))
+        try waitForExistence(element("audioLyrics"), timeout: 10, named: "lyrics sheet")
+    }
+    #endif
+
     func testListeningRoomSeek() async throws {
         let fixture = try loadFixture()
         try launchAndResetSession()

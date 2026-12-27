@@ -134,7 +134,9 @@ extension PlaybackScreen {
     #else
     var audioStage: some View {
         GeometryReader { geometry in
-            if expandedAudioFits(geometry.size) {
+            if listeningRoomFits(geometry.size) {
+                listeningRoom(in: geometry)
+            } else if expandedAudioFits(geometry.size) {
                 expandedAudioStage(in: geometry)
             } else if usesStandardPhonePushedChrome {
                 phoneAudioStage(in: geometry)
@@ -150,7 +152,13 @@ extension PlaybackScreen {
         size.width >= 640 && size.height >= 560 && !dynamicTypeSize.isAccessibilitySize
     }
 
-    var usesExpandedAudioLayout: Bool { expandedAudioFits(audioStageSize) }
+    private func listeningRoomFits(_ size: CGSize) -> Bool {
+        guard size.width >= 600, size.height >= 520, !dynamicTypeSize.isAccessibilitySize else { return false }
+        return UIDevice.current.userInterfaceIdiom == .phone || size.width > size.height
+    }
+
+    var usesListeningRoom: Bool { listeningRoomFits(audioStageSize) }
+    var usesExpandedAudioLayout: Bool { usesListeningRoom || expandedAudioFits(audioStageSize) }
 
     private func phoneAudioStage(in geometry: GeometryProxy) -> some View {
         let inset = (geometry.size.width * 0.069).rounded()
@@ -374,6 +382,174 @@ extension PlaybackScreen {
         .preferredColorScheme(.dark)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("audioOptionsSheet")
+    }
+
+    private func listeningRoom(in geometry: GeometryProxy) -> some View {
+        let width = geometry.size.width
+        let height = geometry.size.height
+        let scale = min(width / 920, height / 575)
+        let side = min(width * 0.386, height * 0.62)
+        let margin = width * 0.051
+        let rail = width * 0.371
+        let artworkX = width * 0.27
+        let deckX = width * 0.723
+        return ZStack {
+            listeningRoomCover(side: side, size: geometry.size)
+                .position(x: artworkX, y: height / 2)
+            listeningRoomDeck(width: rail, scale: scale)
+                .position(x: deckX, y: height / 2)
+            VStack(spacing: 0) {
+                HStack(spacing: 0) {
+                    Button { finish() } label: {
+                        HStack(alignment: .firstTextBaseline, spacing: 8 * scale) {
+                            LuminaBrandMark().frame(width: 20 * scale, height: 12 * scale)
+                                .luminaBrandMarkBaseline()
+                            Text("Lumina").font(.system(size: max(15, 15 * scale), weight: .semibold))
+                                .tracking(-0.55 * scale)
+                        }.frame(minHeight: 44).contentShape(.rect)
+                    }
+                    .accessibilityLabel("Close player")
+                    .accessibilityIdentifier("closePlayerButton")
+                    Spacer()
+                    Button { audioArtworkPresented = true } label: {
+                        Image(systemName: "arrow.down.left.and.arrow.up.right")
+                            .font(.system(size: max(14, 14 * scale)))
+                            .frame(width: 44, height: 44).contentShape(.rect)
+                    }
+                    .accessibilityLabel("Expand artwork")
+                    .accessibilityIdentifier("audioExpandArtwork")
+                    audioOptionsMenu
+                }
+                .padding(.trailing, -10)
+                .overlay { Text("Now playing").font(.system(size: max(12, 10 * scale), weight: .medium))
+                        .foregroundStyle(.white.opacity(0.82)) }
+                .frame(height: max(52, height * 0.11))
+                Spacer(minLength: 0)
+                if let error = displayedError ?? playback.syncError {
+                    Text(error).font(.callout).lineLimit(2)
+                }
+                HStack {
+                    PhoneAudioOutput(session: audioSession)
+                    Spacer()
+                    HStack(spacing: 12) {
+                        Image(systemName: "speaker.wave.2").font(.subheadline)
+                        SystemMusicVolume().frame(width: max(78, width * 0.075), height: 44)
+                    }
+                }
+                .overlay {
+                    HStack(spacing: max(18, 26 * scale)) {
+                        Button { phoneLyricsPresented = true } label: {
+                            Label("Lyrics", systemImage: "microphone").frame(minHeight: 44)
+                        }
+                        .accessibilityIdentifier("audioLyricsButton")
+                        Button { queuePresented = true } label: {
+                            Label("Queue", glyph: .queue).frame(minHeight: 44)
+                        }
+                        .accessibilityValue("\(playback.queueIndex + 1) of \(playback.queue.count)")
+                        .accessibilityIdentifier("audioQueueButton")
+                    }
+                    .font(.system(size: max(13, 11 * scale), weight: .medium))
+                }
+                .foregroundStyle(.white.opacity(0.86))
+                .frame(height: max(52, height * 0.11))
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier("audioUtilityRow")
+            }
+            .padding(.horizontal, margin)
+        }
+        .frame(width: width, height: height)
+        .background(Color(red: 0.051, green: 0.082, blue: 0.082).ignoresSafeArea())
+        .foregroundStyle(.white)
+        .buttonStyle(.plain)
+        .accessibilityAction(.escape) { finish() }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("audioPlayerStage")
+        .sheet(isPresented: $audioOptionsPresented) { audioOptionsSheet }
+        .sheet(isPresented: $audioQualityPresented) { audioQualitySheet }
+        .sheet(isPresented: $phoneLyricsPresented) {
+            NavigationStack {
+                NativeAudioLyrics(session: audioSession, playback: playback, prominent: true)
+                    .padding(24).navigationTitle("Lyrics").accessibilityIdentifier("audioLyrics")
+                    .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { phoneLyricsPresented = false } } }
+            }
+            .preferredColorScheme(.dark)
+        }
+        .fullScreenCover(isPresented: $audioArtworkPresented) {
+            GeometryReader { canvas in
+                ZStack(alignment: .topTrailing) {
+                    Color.black.ignoresSafeArea()
+                    expandedAudioArtwork(side: min(canvas.size.width, canvas.size.height))
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    Button { audioArtworkPresented = false } label: {
+                        Image(systemName: "arrow.up.right.and.arrow.down.left").frame(width: 44, height: 44)
+                            .background(.ultraThinMaterial, in: .circle)
+                    }.accessibilityLabel("Collapse artwork").padding()
+                }
+            }
+        }
+    }
+
+    private func listeningRoomCover(side: CGFloat, size: CGSize) -> some View {
+        CachedArtworkImage(url: store.imageURL(for: playback.request.item, maxWidth: 1_600)) { image in
+            image.resizable().scaledToFit()
+                .clipShape(.rect(cornerRadius: side * 0.018))
+                .shadow(color: .black.opacity(0.34), radius: side * 0.075, y: side * 0.05)
+                .background {
+                    // Blur a small copy of the decoded cover once, before scaling it to the window.
+                    image.resizable().scaledToFill().frame(width: 144, height: 112)
+                        .clipped().saturation(0.75).blur(radius: 16)
+                        .scaleEffect(max(size.width / 100, size.height / 78))
+                        .opacity(0.46)
+                        .frame(width: size.width, height: size.height)
+                        .overlay {
+                            LinearGradient(colors: [.clear, Color(red: 0.04, green: 0.08, blue: 0.09).opacity(0.65)],
+                                           startPoint: .leading, endPoint: .trailing)
+                            LinearGradient(stops: [.init(color: .clear, location: 0.25),
+                                                   .init(color: Color(red: 0.03, green: 0.055, blue: 0.06).opacity(0.97), location: 1)],
+                                           startPoint: .top, endPoint: .bottom)
+                        }
+                        .offset(x: size.width * 0.23)
+                        .allowsHitTesting(false).accessibilityHidden(true)
+                }
+        } placeholder: { audioSleevePlaceholder }
+        .frame(width: side, height: side)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Album artwork for \(playback.request.item.album ?? playback.request.item.name)")
+        .accessibilityValue(playback.request.item.name)
+        .accessibilityIdentifier("audioAlbumArtwork")
+        .accessibilityAction(named: "Next track") { skipAudioTrack(offset: 1) }
+        .accessibilityAction(named: "Previous track") { skipAudioTrack(offset: -1) }
+        .gesture(AudioArtworkSwipe(onSkip: skipAudioTrack))
+    }
+
+    private func listeningRoomDeck(width: CGFloat, scale: CGFloat) -> some View {
+        let item = playback.request.item
+        let titleSize = min(width * 0.149, 51 * scale)
+        return VStack(alignment: .leading, spacing: 0) {
+            audioQualityReadout.lineLimit(1).minimumScaleFactor(0.75)
+            HStack(spacing: 6) {
+                Text(item.name)
+                    .font(.system(size: titleSize, weight: .bold))
+                    .tracking(-titleSize * 0.053)
+                    .lineLimit(2).minimumScaleFactor(0.7)
+                    .accessibilityIdentifier("nowPlayingTitle")
+                Spacer(minLength: 0)
+                PhoneTrackFavorite(store: store, item: item).id(item.id).padding(.trailing, -10)
+            }
+            .padding(.top, 4 * scale)
+            HStack(spacing: 6) {
+                Text(item.artists?.joined(separator: ", ") ?? item.albumArtist ?? "").fontWeight(.medium)
+                if let album = item.album, !album.isEmpty {
+                    Text("·").opacity(0.6)
+                    Text(album).foregroundStyle(.white.opacity(0.76))
+                }
+            }
+            .font(.system(size: max(14, scale * 15))).lineLimit(1)
+            .padding(.top, 3 * scale)
+            audioTimeline.padding(.top, 31 * scale)
+            phoneAudioTransport.padding(.top, max(10, 15 * scale))
+        }
+        .frame(width: width)
     }
 
     private func expandedAudioStage(in geometry: GeometryProxy) -> some View {
@@ -713,6 +889,18 @@ extension PlaybackScreen {
 }
 
 #if os(iOS)
+private struct SystemMusicVolume: UIViewRepresentable {
+    func makeUIView(context: Context) -> MPVolumeView {
+        let volume = MPVolumeView()
+        volume.showsRouteButton = false
+        volume.tintColor = .white
+        volume.accessibilityIdentifier = "audioSystemVolume"
+        return volume
+    }
+
+    func updateUIView(_ view: MPVolumeView, context: Context) {}
+}
+
 private struct PhoneTrackFavorite: View {
     let store: LuminaStore
     let item: MediaItem

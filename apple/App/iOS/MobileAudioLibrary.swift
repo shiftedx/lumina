@@ -479,7 +479,7 @@ struct MusicCollectionView: View {
         .alert("Replace your queue?", isPresented: Binding(get: { replacement != nil }, set: { if !$0 { replacement = nil } }), presenting: replacement) { action in
             Button("Replace queue", role: .destructive) { action() }
             Button("Cancel", role: .cancel) {}
-        } message: { _ in Text("Playing this album will discard queue edits.") }
+        } message: { _ in Text("Playing this album removes edits and pending requests from the queue.") }
         .nativeAudioPlayer(playback: $albumPlayback, store: store) {
             Task { await store.refresh() }
         }

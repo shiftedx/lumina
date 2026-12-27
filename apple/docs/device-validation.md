@@ -11,6 +11,12 @@ Record the commit, Apple TV model, tvOS version, TV model/firmware, HDMI path (d
 - [ ] Confirm the connected app appears in Lumina **Settings → Connected apps**.
 - [ ] On Apple TV, enable **Settings → Video and Audio → Match Content → Match Dynamic Range / Match Frame Rate** for the matching tests. Note the base output mode and TV processing settings.
 
+## Siri Remote video scrubbing
+
+- [ ] On a physical Apple TV with touch enabled, play a direct file and an HLS stream. With controls hidden, slide left and right without pressing. Confirm the time preview follows direction, playback continues, and lifting commits one seek. Check the player log for repeated seeks during a drag.
+- [ ] Reverse to the starting point and lift. Confirm no jump. Try both timeline ends and a moving seek window where available. Check rapid swipes and interruption by Back or a change of episode for stale previews or jumps.
+- [ ] Confirm short touches, vertical movement, menus, visible controls, paused wheel scrubbing, click skips, and VoiceOver keep their native behavior.
+
 ## Library and Siri Remote
 
 - [ ] Browse posters and open a title; title, year/episode text, and overview match Lumina.

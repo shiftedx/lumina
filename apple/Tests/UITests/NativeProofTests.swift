@@ -165,20 +165,30 @@ final class NativeAudioAlbumTrackPlaybackReportsProgressTests: NativeProofJourne
             XCTAssertGreaterThan(queue.frame.midY, window.maxY - window.height * 0.13)
         }
         _ = try waitForPlaybackValue(element("playbackTime"), timeout: 25) { $0 >= 2 }
-        if UIDevice.current.userInterfaceIdiom == .phone {
+        let isDuo = UIDevice.current.userInterfaceIdiom == .phone
+        if isDuo {
             guard try applicationViewport().width >= 600 else { throw XCTSkip("Requires an open Duo or iPad.") }
-            try verifyRoom("Open Duo portrait")
+        } else {
+            device.orientation = .landscapeLeft
+            XCTAssertTrue(waitUntil(timeout: 10) {
+                guard let frame = try? self.applicationViewport() else { return false }
+                return frame.width > frame.height
+            })
         }
-        device.orientation = .landscapeLeft
-        XCTAssertTrue(waitUntil(timeout: 10) {
-            guard let frame = try? self.applicationViewport() else { return false }
-            return frame.width > frame.height
-        })
         let slider = application!.sliders["Track position"]
         try waitForExistence(slider, timeout: 10, named: "track position")
         slider.coordinate(withNormalizedOffset: CGVector(dx: 0.36, dy: 0.5)).tap()
         _ = try waitForPlaybackValue(element("playbackTime"), timeout: 20) { $0 >= 25 }
-        try verifyRoom("Landscape listening room")
+        try verifyRoom(isDuo ? "Open Duo upright" : "Landscape listening room")
+        if isDuo {
+            let upright = try applicationViewport()
+            device.orientation = original.isLandscape ? .portrait : .landscapeLeft
+            XCTAssertTrue(waitUntil(timeout: 10) {
+                guard let frame = try? self.applicationViewport() else { return false }
+                return abs(frame.width - upright.height) < 2 && abs(frame.height - upright.width) < 2
+            })
+            try verifyRoom("Open Duo rotated")
+        }
         try activateMediaControl(element("audioQueueButton"))
         try waitForExistence(element("audioQueueScreen"), timeout: 10, named: "queue sheet")
         try activate(element("audioQueueDoneButton"))

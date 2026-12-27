@@ -178,3 +178,35 @@ struct MusicTimelineSlider: UIViewRepresentable {
         }
     }
 }
+
+/// Keep a full-height native drag target even when the listening room uses a small knob.
+struct MusicVolumeControl: UIViewRepresentable {
+    @Binding var value: Float
+
+    static let thumb = UIGraphicsImageRenderer(size: CGSize(width: 10, height: 10)).image { context in
+        UIColor.white.setFill()
+        context.cgContext.fillEllipse(in: CGRect(x: 0, y: 0, width: 10, height: 10))
+    }
+
+    func makeUIView(context: Context) -> UISlider {
+        let slider = UISlider()
+        slider.setThumbImage(Self.thumb, for: .normal)
+        slider.minimumTrackTintColor = .white
+        slider.maximumTrackTintColor = .white.withAlphaComponent(0.22)
+        slider.addTarget(context.coordinator, action: #selector(Coordinator.change(_:)), for: .valueChanged)
+        return slider
+    }
+
+    func updateUIView(_ slider: UISlider, context: Context) {
+        context.coordinator.value = $value
+        if !slider.isTracking { slider.value = value }
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator(value: $value) }
+
+    @MainActor final class Coordinator {
+        var value: Binding<Float>
+        init(value: Binding<Float>) { self.value = value }
+        @objc func change(_ slider: UISlider) { value.wrappedValue = slider.value }
+    }
+}

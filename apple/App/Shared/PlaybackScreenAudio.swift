@@ -497,7 +497,7 @@ extension PlaybackScreen {
 
     @ViewBuilder private var musicOutputVolume: some View {
         if audioSession.isRemoteOutput || audioSession.isSonos {
-            Slider(value: Binding(get: {
+            MusicVolumeControl(value: Binding(get: {
                 audioSession.isSonos
                     ? audioSession.remoteVolumeDraft ?? Float(audioSession.outputStatus?.volume ?? 50) / 100
                     : Float(audioSession.casting.volume)
@@ -506,7 +506,7 @@ extension PlaybackScreen {
         } else {
             #if targetEnvironment(simulator)
             // The simulator has no hardware volume control. Adjust the actual player gain.
-            Slider(value: Binding(get: { audioSession.volume }, set: { audioSession.volume = $0 })).accessibilityLabel("Player volume").tint(.white)
+            MusicVolumeControl(value: Binding(get: { audioSession.volume }, set: { audioSession.volume = $0 })).accessibilityLabel("Player volume").tint(.white)
             #else
             SystemMusicVolume()
             #endif
@@ -562,7 +562,7 @@ extension PlaybackScreen {
                     .lineLimit(2).minimumScaleFactor(0.7)
                     .accessibilityIdentifier("nowPlayingTitle")
                 Spacer(minLength: 0)
-                PhoneTrackFavorite(store: store, item: item).id(item.id).padding(.trailing, -10)
+                PhoneTrackFavorite(store: store, item: item, iconSize: max(18, 16 * scale)).id(item.id).padding(.trailing, -10)
             }
             .padding(.top, 4 * scale)
             HStack(spacing: 6) {
@@ -574,8 +574,8 @@ extension PlaybackScreen {
             }
             .font(.system(size: max(14, scale * 15))).lineLimit(1)
             .padding(.top, 3 * scale)
-            audioTimeline.padding(.top, 31 * scale)
-            phoneAudioTransport.padding(.top, max(12, 20 * scale))
+            audioTimeline.padding(.top, 36 * scale)
+            phoneAudioTransport.padding(.top, max(12, 23 * scale))
         }
         .frame(width: width)
     }
@@ -921,6 +921,7 @@ private struct SystemMusicVolume: UIViewRepresentable {
     func makeUIView(context: Context) -> MPVolumeView {
         let volume = MPVolumeView()
         volume.showsRouteButton = false
+        volume.setVolumeThumbImage(MusicVolumeControl.thumb, for: .normal)
         volume.tintColor = .white
         volume.accessibilityIdentifier = "audioSystemVolume"
         return volume
@@ -932,6 +933,7 @@ private struct SystemMusicVolume: UIViewRepresentable {
 private struct PhoneTrackFavorite: View {
     let store: LuminaStore
     let item: MediaItem
+    var iconSize: CGFloat = 21
     @State private var favorite: Bool?
     @State private var saving = false
     @State private var failed = false
@@ -948,7 +950,7 @@ private struct PhoneTrackFavorite: View {
             }
         } label: {
             Image(systemName: favorite == true ? "heart.fill" : "heart")
-                .font(.system(size: 21, weight: .regular))
+                .font(.system(size: iconSize, weight: .regular))
                 .foregroundStyle(favorite == true ? LuminaTheme.brand : .white)
                 .frame(width: 44, height: 44).contentShape(.rect)
         }

@@ -760,7 +760,34 @@ extension NativeProofJourney {
         let viewport = try applicationViewport()
         let usesWideAudioLayout = !UIApplication.shared.preferredContentSizeCategory.isAccessibilityCategory
             && viewport.width >= 640 && viewport.height >= 560
-        if usesWideAudioLayout {
+        let usesListeningRoom = !UIApplication.shared.preferredContentSizeCategory.isAccessibilityCategory
+            && viewport.width >= 600 && viewport.height >= 520
+            && (UIDevice.current.userInterfaceIdiom == .phone || viewport.width > viewport.height)
+        if usesListeningRoom {
+            let queue = element("audioQueueButton")
+            let lyrics = element("audioLyricsButton")
+            let transport = element("audioPlayPauseButton")
+            let title = currentAudioTitle()
+            let ordinal = try XCTUnwrap(queue.value as? String)
+            let frame = transport.frame
+            let start = Date()
+            let before = try waitForPlaybackValue(time, timeout: 5) { _ in true }
+            try activateMediaControl(queue)
+            try waitForExistence(element("audioQueueScreen"), timeout: 15, named: "listening room queue")
+            try activate(element("audioQueueDoneButton"))
+            try activateMediaControl(lyrics)
+            let cue = menuAction(try XCTUnwrap(fixture.audioLyric))
+            try waitForExistence(cue, timeout: 15, named: "listening room lyric")
+            XCTAssertTrue(hasVisibleFrame(cue))
+            try activate(application!.buttons["Done"].firstMatch)
+            try waitForExistence(transport, timeout: 10, named: "transport after closing lyrics")
+            assertMusicControlFrame(transport, matches: frame)
+            XCTAssertEqual(currentAudioTitle(), title)
+            XCTAssertEqual(queue.value as? String, ordinal)
+            let after = try waitForPlaybackValue(time, timeout: 5) { _ in true }
+            XCTAssertGreaterThanOrEqual(after, before)
+            XCTAssertLessThanOrEqual(after, before + Date().timeIntervalSince(start) + 2)
+        } else if usesWideAudioLayout {
             let artwork = element("audioAlbumArtwork")
             let title = element("nowPlayingTitle")
             let timeline = element("audioTimeline")

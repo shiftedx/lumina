@@ -152,7 +152,7 @@ if (process.env.LUMINA_C3_STORYBOARD === '1') {
 }
 
 test.describe('listening room timeline', () => {
-  test.use({ hasTouch: true, reducedMotion: 'reduce' });
+  test.use({ hasTouch: true, contextOptions: { reducedMotion: 'reduce' } });
 
   test('keeps a narrow room usable and cancels a browser touch without seeking', async ({ page, browserName }) => {
     await page.setViewportSize({ width: 320, height: 640 });

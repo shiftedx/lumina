@@ -198,6 +198,47 @@ test('phone: the Library menu scrolls through its full set of destinations', asy
   expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(0);
 });
 
+test('a large YouTube wall keeps cards bounded through resize, keyboard navigation and menu dismissal', async ({ page }) => {
+  await openLibrary(page, '/library/youtube', DESKTOP, 'light', { videos: 600 });
+  const cards = page.getByRole('button', { name: /^Video \d+, /, includeHidden: true });
+  const video = (index: number) => page.getByRole('button', { name: new RegExp(`^Video ${index}, `) });
+  const end = async () => {
+    // Each new page moves the bottom of the document.
+    await expect(async () => {
+      await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+      await expect(video(599)).toBeInViewport({ timeout: 250 });
+    }).toPass({ intervals: [100], timeout: 15_000 });
+    await expect.poll(() => cards.count()).toBeLessThan(100);
+  };
+
+  await expect(video(0)).toBeVisible();
+  await page.getByRole('combobox', { name: 'Source' }).focus();
+  await end();
+  await page.keyboard.press('Tab');
+  await expect(video(0)).toBeFocused();
+  await expect(video(0)).toBeInViewport();
+  await page.setViewportSize(PHONE);
+  await end();
+  await video(599).focus();
+  for (let index = 598; index >= 588; index--) {
+    await page.keyboard.press('ArrowUp');
+    await expect(video(index)).toBeFocused();
+  }
+  await expect(video(588)).toBeInViewport();
+  const more = page.getByRole('button', { name: 'More options for Video 588', exact: true });
+  await more.press('Enter');
+  await expect(page.getByRole('menuitem').and(page.locator(':focus'))).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(more).toBeFocused();
+
+  await page.evaluate(() => window.scrollTo(0, 0));
+  await expect(video(0)).toBeVisible();
+  await video(0).focus();
+  await expect(video(0)).toBeFocused();
+  await expect(video(0)).toBeInViewport();
+  await expect.poll(() => cards.count()).toBeLessThan(100);
+});
+
 test('arrow keys walk the YouTube wall', async ({ page }) => {
   await openLibrary(page, '/library/youtube');
   const first = page.getByRole('button', { name: /^Video 0, / });

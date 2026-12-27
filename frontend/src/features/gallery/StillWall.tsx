@@ -5,7 +5,7 @@
  * reports every changed item.
  */
 import { Disc3, MonitorPlay, Radio, Search } from '../../luminaIcons';
-import { type FormEvent, type ReactNode, type RefObject, memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { type FormEvent, type ReactNode, type RefObject, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 
 import { deleteLibraryFile, type LibraryPageQuery, listLibrary, restoreLibraryFile } from '../../api';
 import { ContextualSearch } from '../../app/ContextualSearch';
@@ -20,6 +20,7 @@ import { GalleryArt } from './GalleryArt';
 import { countNoun, fallbackColour } from './galleryModel';
 import { HeroFrame } from './HeroFrame';
 import { StillCard, type StillKind } from './StillCard';
+import { useStillWindow } from './useStillWindow';
 import { useMediaQuery } from './WallGrid';
 import '../library/youtubeBrowse.css';
 
@@ -126,7 +127,6 @@ function useElementWidth(ref: RefObject<HTMLElement | null>): number {
   return width;
 }
 
-// non-virtualised DOM; virtualise (reuse WallGrid with an item store) when any member's tab exceeds 2,000 items.
 export function StillWall({ kind, embedded = false, shape, wall, onWallChange, lenses, header, viewSwitch, count, onPlay, canDelete, onItemChanged }: StillWallProps) {
   const query = parseStillQuery(kind, wall);
   const paged = usePagedLibrary({ kind, sort: query.sort, search: kind === 'video' ? query.search : undefined, source: kind === 'video' ? query.source || 'saved' : undefined, status: kind === 'video' ? 'available' : undefined, group: query.channel, limit: STILL_PAGE });
@@ -145,7 +145,13 @@ export function StillWall({ kind, embedded = false, shape, wall, onWallChange, l
   const columns = narrow && still ? 1 : phone ? minColumns : Math.max(minColumns, Math.floor((width + gap) / (minWidth + gap)));
   const grid = { gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))` };
   const toast = useToast();
-  const visible = paged.items.filter((item) => item.status !== 'missing');
+  const visible = useMemo(() => paged.items.filter((item) => item.status !== 'missing'), [paged.items]);
+
+  // Two title lines (42px), caption padding/gap (14px) and one metadata line (15px).
+  const cardWidth = (width - (columns - 1) * gap) / columns;
+  const rowHeight = Math.ceil(cardWidth * (still ? 9 / 16 : 1)) + 71;
+  const windowed = visible.length > STILL_PAGE && cardWidth > 0;
+  const cards = useStillWindow(visible.length, columns, rowHeight, gap, windowed, measure);
 
   const loadMore = useRef(paged.loadMore);
   loadMore.current = paged.loadMore;
@@ -211,21 +217,39 @@ export function StillWall({ kind, embedded = false, shape, wall, onWallChange, l
   } else {
     body = (
       <>
-        <div className="g-still-grid" style={grid}>
-          {visible.map((item, index) => (
-            <WallCard
-              item={item}
-              key={item.id}
-              kind={kind}
-              onDelete={canDelete(item) ? remove : undefined}
-              onQueue={queue}
-              onPlay={onPlay}
-              position={Math.floor(index / columns) * 1000 + (index % columns)}
-              priority={index < 2 * columns ? 1 : 2}
-              shape={shape}
-              sizes={`${Math.ceil(width / columns)}px`}
-            />
-          ))}
+        <div
+          className={windowed ? 'g-still-grid is-windowed' : 'g-still-grid'}
+          data-loaded-count={paged.items.length}
+          ref={cards.ref}
+          role="list"
+          style={{ ...grid, gridTemplateRows: cards.gridTemplateRows }}
+          onBlurCapture={() => cards.setFocused(null)}
+        >
+          {cards.indices.map((index) => {
+            const item = visible[index];
+            return (
+              <div
+                aria-posinset={index + 1}
+                aria-setsize={paged.cursor ? -1 : visible.length}
+                key={item.id}
+                onFocusCapture={() => cards.setFocused(index)}
+                role="listitem"
+                style={windowed ? { gridRow: Math.floor(index / columns) + 1, gridColumn: index % columns + 1 } : undefined}
+              >
+                <WallCard
+                  item={item}
+                  kind={kind}
+                  onDelete={canDelete(item) ? remove : undefined}
+                  onQueue={queue}
+                  onPlay={onPlay}
+                  position={Math.floor(index / columns) * 1000 + (index % columns)}
+                  priority={index < 2 * columns ? 1 : 2}
+                  shape={shape}
+                  sizes={`${Math.ceil(width / columns)}px`}
+                />
+              </div>
+            );
+          })}
         </div>
         {paged.error ? <div className="g-inline-error" role="alert"><p>Lumina could not load more.</p><button className="g-button g-button-text" onClick={paged.loadMore} type="button">Try again</button></div> : null}
       </>

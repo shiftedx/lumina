@@ -109,6 +109,40 @@ describe('StillWall', () => {
     expect(list).toHaveBeenLastCalledWith(expect.objectContaining({ cursor: 'next' }));
   });
 
+  it('windows loaded rows while keeping an open menu and restoring earlier cards on scroll back', async () => {
+    const items = Array.from({ length: 1800 }, (_, i) => stillItem(String(i), { title: `Clip ${i}` }));
+    vi.spyOn(api, 'listLibrary').mockResolvedValueOnce(page(items.slice(0, 60), 'next')).mockResolvedValueOnce(page(items.slice(60)));
+    let top = 0;
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      return { top: this.matches('.g-still-grid') ? top : 0 } as DOMRect;
+    });
+    vi.stubGlobal('innerWidth', 1024);
+    vi.stubGlobal('innerHeight', 768);
+    const { container } = wall();
+    const grid = await screen.findByRole('list');
+    expect(grid.children).toHaveLength(60);
+    act(() => observers.at(-1)!.callback([{ isIntersecting: true } as IntersectionObserverEntry], {} as IntersectionObserver));
+    await waitFor(() => expect(grid.dataset.loadedCount).toBe('1800'));
+    expect(grid.children.length).toBeLessThan(60);
+    await userEvent.click(screen.getByRole('button', { name: 'More options for Clip 0' }));
+    const menu = screen.getByRole('menuitem', { name: 'Add to queue' });
+    const scroll = (offset: number) => {
+      top = -offset;
+      act(() => { window.dispatchEvent(new Event('scroll')); });
+    };
+    // 1024px fits three columns, 254px per row plus a 24px gap.
+    scroll(600 * 278 - 768);
+    expect(container.querySelector('[aria-posinset="1800"]')?.getAttribute('aria-setsize')).toBe('1800');
+    expect(container.querySelector('[aria-posinset="1796"]')).toBeTruthy();
+    expect(document.activeElement).toBe(menu);
+    expect(grid.children.length).toBeLessThan(60);
+    await userEvent.keyboard('{Escape}');
+    expect(document.activeElement?.getAttribute('aria-label')).toBe('More options for Clip 0');
+    scroll(0);
+    expect(screen.getByRole('button', { name: /^Clip 10, / })).toBeTruthy();
+    expect(container.querySelector('[aria-posinset="1796"]')).toBeNull();
+  });
+
   it('deletes from the More menu with Undo, and reports each change', async () => {
     const item = stillItem();
     vi.spyOn(api, 'listLibrary').mockResolvedValue(page([item]));

@@ -67,6 +67,17 @@ describe('WallGrid', () => {
     expect(list.mock.calls.map(([query]) => query.cursor ?? null)).toEqual([null, 'c60']);
   });
 
+  it('promotes queued posters entering view ahead of rows left behind during a fling', async () => {
+    const { store } = await loadedStore(byName);
+    const { container } = grid(store);
+    const first = container.querySelector<HTMLImageElement>('.g-art-image')!;
+    const entering = container.querySelector('[data-index="30"]')!;
+    expect(entering.querySelector('.g-art-image')).toBeNull();
+    act(() => { window.scrollY = 100 + 338 * 5; window.dispatchEvent(new Event('scroll')); });
+    fireEvent.load(first);
+    await waitFor(() => expect(entering.querySelector('.g-art-image')?.getAttribute('fetchpriority')).toBe('high'));
+  });
+
   it('shows hairline frames, never grey boxes, until a page arrives', async () => {
     const list = vi.fn(() => new Promise<never>(() => undefined));
     const store = new WallStore({ type: 'movie' }, list);

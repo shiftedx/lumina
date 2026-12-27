@@ -110,18 +110,34 @@ try {
   const sentinel = page.locator('.g-sentinel');
   const cards = () => page.locator('.g-still-card').count();
   await page.locator('.g-still-card').first().waitFor({ state: 'visible', timeout: 30_000 });
+  const loaded = async () => Number(await page.locator('.g-still-grid[data-loaded-count]').getAttribute('data-loaded-count'));
+  let peakCards = await cards();
+  let peakNodes = await domNodes();
   const before = await renderMs();
   const t1 = Date.now();
+  let priorLoaded;
   for (let step = 0; step < 30; step += 1) {
-    const priorCards = await cards();
+    priorLoaded = await loaded();
     await sentinel.scrollIntoViewIfNeeded();
-    await page.waitForFunction((previous) => document.querySelectorAll('.g-still-card').length > previous, priorCards, { timeout: 30_000 });
+    await page.waitForFunction((previous) => Number(document.querySelector('.g-still-grid')?.dataset.loadedCount) > previous, priorLoaded, { timeout: 30_000 });
+    peakCards = Math.max(peakCards, await cards());
+    peakNodes = Math.max(peakNodes, await domNodes());
   }
   const spent = Date.now() - t1;
+  const depth = await loaded();
+  // The previous sentinel is now the first row of page 31. Scrolling to the
+  // new sentinel would prefetch a 32nd page and invalidate the comparison.
+  const cardAt = (position) => page.locator(`.g-still-grid [aria-posinset="${position}"] .g-still-card`);
+  await cardAt(priorLoaded + 1).waitFor({ state: 'visible' });
+  if (depth < 1860 || peakCards > 240 || peakNodes > 6000) {
+    console.error(`Library window out of bounds: ${depth} loaded, ${peakCards} mounted, ${peakNodes} nodes`);
+    throw new Error('Library depth or window bound failed');
+  }
   const scrollStart = Date.now();
-  await page.evaluate(async () => { for (let y = document.scrollingElement.scrollTop; y > 0; y -= 600) { window.scrollTo(0, y); await new Promise(requestAnimationFrame); } });
-  result.library_scroll = { surface: '/library/youtube', cards: await cards(), dom_nodes: await domNodes(), heap_mb: await heapMb(), average_page_ready_ms: Number((spent / 30).toFixed(1)), main_thread_ms: Number((await renderMs() - before).toFixed(1)), scroll_to_top_ms: Date.now() - scrollStart };
-  console.log(`library scrolled 30 pages: ${result.library_scroll.cards} cards, ${result.library_scroll.dom_nodes} DOM nodes, heap ${result.library_scroll.heap_mb}MB, ${result.library_scroll.average_page_ready_ms.toFixed(0)}ms per page, main-thread ${result.library_scroll.main_thread_ms.toFixed(0)}ms, scroll-to-top ${result.library_scroll.scroll_to_top_ms}ms`);
+  await page.evaluate(async () => { for (let y = document.scrollingElement.scrollTop; y > 0; y -= 600) { window.scrollTo(0, y); await new Promise(requestAnimationFrame); } window.scrollTo(0, 0); });
+  await cardAt(1).waitFor({ state: 'visible' });
+  result.library_scroll = { loaded: depth, peak_cards: peakCards, peak_dom_nodes: peakNodes, surface: '/library/youtube', cards: await cards(), dom_nodes: await domNodes(), heap_mb: await heapMb(), average_page_ready_ms: Number((spent / 30).toFixed(1)), main_thread_ms: Number((await renderMs() - before).toFixed(1)), scroll_to_top_ms: Date.now() - scrollStart };
+  console.log(`library scrolled 30 pages: ${depth} loaded, peak ${peakCards} cards / ${peakNodes} nodes, ${result.library_scroll.cards} cards, ${result.library_scroll.dom_nodes} DOM nodes, heap ${result.library_scroll.heap_mb}MB, ${result.library_scroll.average_page_ready_ms.toFixed(0)}ms per page, main-thread ${result.library_scroll.main_thread_ms.toFixed(0)}ms, scroll-to-top ${result.library_scroll.scroll_to_top_ms}ms`);
   result.ok = result.errors.length === 0;
 } catch (error) {
   result.ok = false;

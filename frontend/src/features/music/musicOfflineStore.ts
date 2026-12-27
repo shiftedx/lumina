@@ -1,0 +1,184 @@
+import type { MusicLyrics, MusicTrack } from './musicTypes';
+
+export interface OfflineTrack {
+  key: string;
+  owner: string;
+  track: MusicTrack;
+  audio: ArrayBuffer;
+  artwork: string | null;
+  lyrics?: MusicLyrics | null;
+  savedAt: number;
+}
+
+export const OFFLINE_DATABASE_NAME = 'lumina-music-offline';
+export const OFFLINE_STORE_NAME = 'tracks';
+export const OFFLINE_SHELL_MESSAGE = 'CACHE_OFFLINE_SHELL';
+export const OFFLINE_SHELL_READY = 'OFFLINE_SHELL_READY';
+export const OFFLINE_SHELL_ERROR = 'OFFLINE_SHELL_ERROR';
+
+const LAST_OWNER_KEY = 'lumina:music:offline-owner';
+const SHELL_ACK_TIMEOUT_MS = 20_000;
+
+function storageError(error: unknown, fallback: string): Error {
+  const name = typeof DOMException !== 'undefined' && error instanceof DOMException ? error.name : error instanceof Error ? error.name : '';
+  if (name === 'QuotaExceededError') return new Error('Offline storage quota exceeded. Free browser storage and try again.');
+  if (error instanceof Error && error.message) return new Error(error.message);
+  return new Error(fallback);
+}
+
+function database(): Promise<IDBDatabase> {
+  return new Promise((resolve, reject) => {
+    let request: IDBOpenDBRequest;
+    try {
+      request = indexedDB.open(OFFLINE_DATABASE_NAME, 1);
+    } catch (error) {
+      reject(storageError(error, 'Offline storage is unavailable.'));
+      return;
+    }
+    request.onupgradeneeded = () => {
+      const db = request.result;
+      const transaction = request.transaction;
+      const store = db.objectStoreNames.contains(OFFLINE_STORE_NAME)
+        ? transaction?.objectStore(OFFLINE_STORE_NAME)
+        : db.createObjectStore(OFFLINE_STORE_NAME, { keyPath: 'key' });
+      if (store && !store.indexNames.contains('owner')) store.createIndex('owner', 'owner');
+    };
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(storageError(request.error, 'Offline storage is unavailable.'));
+    request.onblocked = () => reject(new Error('Offline storage is busy. Close another Lumina tab and try again.'));
+  });
+}
+
+async function transact<T>(
+  mode: 'readonly' | 'readwrite',
+  run: (store: IDBObjectStore, transaction: IDBTransaction, resolve: (value: T) => void, fail: (error: unknown) => void) => void,
+): Promise<T> {
+  const db = await database();
+  try {
+    return await new Promise<T>((resolve, reject) => {
+      const fail = (error: unknown) => reject(storageError(error, mode === 'readonly'
+        ? 'Offline music could not be read.'
+        : 'Offline music could not be saved.'));
+      try {
+        const transaction = db.transaction(OFFLINE_STORE_NAME, mode);
+        transaction.onerror = transaction.onabort = () => fail(transaction.error);
+        run(transaction.objectStore(OFFLINE_STORE_NAME), transaction, resolve, fail);
+      } catch (error) {
+        fail(error);
+      }
+    });
+  } finally {
+    db.close();
+  }
+}
+
+function read<T>(run: (store: IDBObjectStore) => IDBRequest<T>): Promise<T> {
+  return transact<T>('readonly', (store, _, resolve, fail) => {
+    const request = run(store);
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => fail(request.error);
+  });
+}
+
+export function write(run: (store: IDBObjectStore) => void): Promise<void> {
+  return transact<void>('readwrite', (store, transaction, resolve) => {
+    run(store);
+    transaction.oncomplete = () => resolve();
+  });
+}
+
+export function requireOwner(owner: string): void {
+  if (!owner.trim()) throw new Error('An account is required to use offline music.');
+}
+
+export function setLastOfflineOwner(owner: string): void {
+  try { localStorage.setItem(LAST_OWNER_KEY, owner); } catch { /* a blocked localStorage does not make saved audio unusable */ }
+}
+
+function clearLastOfflineOwner(owner: string): void {
+  try {
+    if (localStorage.getItem(LAST_OWNER_KEY) === owner) localStorage.removeItem(LAST_OWNER_KEY);
+  } catch { /* a blocked localStorage does not make saved audio unusable */ }
+}
+
+export function lastOfflineOwner(): string | null {
+  try { return localStorage.getItem(LAST_OWNER_KEY); } catch { return null; }
+}
+
+export async function offlineOwners(): Promise<string[]> {
+  const entries = await read<OfflineTrack[]>((store) => store.getAll());
+  return [...new Set(entries.map((entry) => entry.owner).filter((owner) => typeof owner === 'string' && owner.length > 0))].sort();
+}
+
+export async function offlineTrackCount(owner: string): Promise<number> {
+  requireOwner(owner);
+  return read((store) => store.index('owner').count(owner));
+}
+
+export async function offlineTracks(owner: string): Promise<OfflineTrack[]> {
+  requireOwner(owner);
+  return (await read<OfflineTrack[]>((store) => store.index('owner').getAll(owner))).sort((a, b) => b.savedAt - a.savedAt);
+}
+
+export const offlineTrack = (owner: string, id: string): Promise<OfflineTrack | undefined> => {
+  requireOwner(owner);
+  return read((store) => store.get(`${owner}:${id}`));
+};
+
+export async function removeOfflineTrack(owner: string, id: string): Promise<void> {
+  requireOwner(owner);
+  await write((store) => { store.delete(`${owner}:${id}`); });
+  if ((await offlineTrackCount(owner)) === 0) clearLastOfflineOwner(owner);
+}
+
+export async function clearOfflineMusic(owner: string): Promise<void> {
+  requireOwner(owner);
+  const keys = await read((store) => store.index('owner').getAllKeys(owner));
+  if (keys.length) await write((store) => keys.forEach((key) => store.delete(key)));
+  clearLastOfflineOwner(owner);
+}
+
+function shellMessageError(data: unknown): Error {
+  if (data && typeof data === 'object' && 'message' in data && typeof data.message === 'string' && data.message) return new Error(data.message);
+  return new Error('The offline listening page could not be prepared.');
+}
+
+function awaitShellAck(worker: ServiceWorker): Promise<void> {
+  return new Promise<void>((resolve, reject) => {
+    const serviceWorkers = navigator.serviceWorker;
+    let settled = false;
+    let channel: MessageChannel | null = null;
+    const timeout = window.setTimeout(() => finish(new Error('The offline listening page did not become ready in time.')), SHELL_ACK_TIMEOUT_MS);
+    const onMessage = ({ data }: MessageEvent<unknown>) => {
+      if (!data || typeof data !== 'object' || !('type' in data)) return;
+      if (data.type === OFFLINE_SHELL_READY) finish();
+      else if (data.type === OFFLINE_SHELL_ERROR) finish(shellMessageError(data));
+    };
+    function finish(error?: Error) {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(timeout);
+      serviceWorkers.removeEventListener('message', onMessage);
+      channel?.port1.close();
+      if (error) reject(error); else resolve();
+    }
+    serviceWorkers.addEventListener('message', onMessage);
+    channel = typeof MessageChannel === 'undefined' ? null : new MessageChannel();
+    if (channel) channel.port1.onmessage = onMessage;
+    try {
+      worker.postMessage({ type: OFFLINE_SHELL_MESSAGE }, channel ? [channel.port2] : []);
+    } catch (error) {
+      finish(storageError(error, 'The offline listening page could not be prepared.'));
+    }
+  });
+}
+
+export async function enableOfflineShell(): Promise<void> {
+  if (!('serviceWorker' in navigator) || !window.isSecureContext) throw new Error('Offline listening needs HTTPS or localhost in this browser.');
+  const registration = await navigator.serviceWorker.register('/music-sw.js', { scope: '/' });
+  if (typeof registration.update === 'function') await registration.update().catch(() => undefined);
+  const ready = await navigator.serviceWorker.ready;
+  const worker = ready.active ?? registration.active ?? navigator.serviceWorker.controller;
+  if (!worker) throw new Error('The offline listening service is not active yet. Reload this page and try again.');
+  return awaitShellAck(worker);
+}

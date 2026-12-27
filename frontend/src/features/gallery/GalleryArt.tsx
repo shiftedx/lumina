@@ -2,7 +2,7 @@
  * One gallery image: colour, blurred preview, deferred sharp image, typographic card.
  *
  */
-import { type SyntheticEvent, useCallback, useEffect, useRef, useState } from 'react';
+import { createContext, type SyntheticEvent, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 
 import { resolveArtworkUrl } from '../../Artwork';
 import { imageFailedLabel, imageLoadLabel, recordMetric } from '../../perfMetrics';
@@ -10,6 +10,9 @@ import type { TitleArt } from '../../types';
 import { type ArtKind, artSrcSet, cardTextColour, GALLERY_RETRY_DELAYS_MS, prefersReducedMotion, renditionUrl, safeColour, safePreview } from './galleryModel';
 import { type LoadPriority, useImageSlot } from './imageLoader';
 import './gallery.css';
+
+// The virtual wall changes priority by row without rebuilding poster controls and menus.
+export const WallRowPriority = createContext<LoadPriority | null>(null);
 
 export type GalleryArtProps = {
   art: TitleArt | null | undefined;
@@ -68,8 +71,9 @@ function sources(art: TitleArt | null | undefined, kind: ArtKind): { src: string
   return { src, srcSet: srcSet || undefined };
 }
 
-export function GalleryArt({ art, kind, alt, sizes, priority, enabled = true, position = 0, colour, card, className, onSettled, onFail }: GalleryArtProps) {
-  const { src, srcSet } = sources(art, kind);
+export function GalleryArt({ art, kind, alt, sizes, priority: fallbackPriority, enabled = true, position = 0, colour, card, className, onSettled, onFail }: GalleryArtProps) {
+  const priority = useContext(WallRowPriority) ?? fallbackPriority;
+  const { src, srcSet } = useMemo(() => sources(art, kind), [art, kind]);
   const [phase, setPhase] = useState<Phase>(() => startPhase(src));
   // A new URL starts clean during render (store-previous-prop pattern), so no effect can race the load.
   const current = phase.src === src ? phase : startPhase(src);

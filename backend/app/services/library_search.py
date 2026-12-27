@@ -585,7 +585,7 @@ class LibrarySearchService:
         # without the count + second pass.
         fetch = min(desired * FETCH_ESCALATION_FACTOR, SEARCH_MAX_RESULTS)
         hits = self._ranked_hits(user, match, fetch=fetch, limit=desired)
-        if len(hits) >= desired:
+        if len(hits) >= desired or fetch == SEARCH_MAX_RESULTS:
             return hits
         pool = self._candidate_count(user, match)
         while len(hits) < desired and fetch < SEARCH_MAX_RESULTS and pool > fetch:
@@ -613,12 +613,16 @@ class LibrarySearchService:
         params.update({"match": match, "member_id": user.id, "fetch": fetch, "limit": limit})
         sql = text(
             f"""
-            WITH item_hits AS (
-                SELECT item_id, bm25({ITEM_FTS_TABLE}) AS rank
+            WITH item_pool AS (
+                SELECT rowid, bm25({ITEM_FTS_TABLE}) AS rank
                 FROM {ITEM_FTS_TABLE}
                 WHERE {ITEM_FTS_TABLE} MATCH :match
                 ORDER BY rank, rowid
                 LIMIT :fetch
+            ),
+            item_hits AS (
+                SELECT f.item_id, p.rank
+                FROM item_pool p CROSS JOIN {ITEM_FTS_TABLE} f ON f.rowid = p.rowid
             ),
             member_hits AS (
                 SELECT item_id, bm25({MEMBER_FTS_TABLE}) AS rank
@@ -717,26 +721,27 @@ class LibrarySearchService:
         match, fetch = self._fetch(query, limit, extra_terms)
         if match is None:
             return []
-        # ``hits`` is already a bounded FTS candidate set.  Keep the outer join
+        # Rank rowids first so only the bounded pool reads window text. Keep the join
         # candidate-driven rather than letting SQLite expand the visibility OR
         # over the library's visibility indexes (the same shape as
         # ``LibraryService.visible_predicate(..., driving=False)``).
-        visibility_sql, params = _visibility_clause(self.db, user, candidate_driven=True)
+        visibility_sql, params = _visibility_clause(self.db, user)
         params.update({"match": match, "fetch": fetch, "limit": max(1, limit)})
         rows = self.db.execute(
             text(
                 f"""
-                WITH hits AS (
-                    SELECT item_id, start_ms, text, bm25({TRANSCRIPT_FTS_TABLE}) AS rank
+                WITH pool AS (
+                    SELECT rowid, bm25({TRANSCRIPT_FTS_TABLE}) AS rank
                     FROM {TRANSCRIPT_FTS_TABLE}
                     WHERE {TRANSCRIPT_FTS_TABLE} MATCH :match
                     ORDER BY rank, rowid
                     LIMIT :fetch
                 )
-                SELECT hits.item_id, hits.start_ms, hits.text, hits.rank
-                FROM hits JOIN library_items li ON li.id = hits.item_id
+                SELECT hits.item_id, hits.start_ms, hits.text, pool.rank
+                FROM pool CROSS JOIN {TRANSCRIPT_FTS_TABLE} hits ON hits.rowid = pool.rowid
+                CROSS JOIN library_items li ON li.id = hits.item_id
                 WHERE {visibility_sql} AND li.status != 'missing'
-                ORDER BY hits.rank, li.id, hits.start_ms
+                ORDER BY pool.rank, li.id, hits.start_ms
                 LIMIT :limit
                 """
             ),
@@ -745,20 +750,15 @@ class LibrarySearchService:
         return [MomentHit(item_id=row[0], start_ms=row[1], text=row[2], rank=row[3]) for row in rows]
 
 
-def _visibility_clause(db: Session, user: User, *, candidate_driven: bool = False) -> tuple[str, dict]:
+def _visibility_clause(db: Session, user: User) -> tuple[str, dict]:
     """LibraryService.visible_predicate for raw FTS SQL over ``library_items li``, member access included (ADR 0019)."""
-    shared, owner = "li.visibility = 'shared'", "li.user_id = :owner_id"
-    if candidate_driven:
-        # NULL never compared equal here before either.  The wrappers preserve
-        # that result while preventing a MULTI-INDEX OR from driving this
-        # bounded id join through every visible item.
-        shared, owner = "coalesce(li.visibility, '') = 'shared'", "coalesce(li.user_id, '') = :owner_id"
+    # Both joins probe bounded FTS candidates by id. Keep SQLite from driving
+    # a MULTI-INDEX OR through every visible item instead.
+    shared, owner = "coalesce(li.visibility, '') = 'shared'", "coalesce(li.user_id, '') = :owner_id"
     row = aliased(LibraryItem, name="access_li")
     if (limits := member_access.item_clause(user, row)) is not None:
         allowed = select(row.id).where(row.id == literal_column("li.id"), limits).exists()
-        # Wrapped columns: the hits drive, never a MULTI-INDEX OR over every visible item paying the access check each.
-        shared = f"(coalesce(li.visibility, '') = 'shared' AND {allowed.compile(dialect=db.get_bind().dialect, compile_kwargs={'literal_binds': True})})"
-        owner = "coalesce(li.user_id, '') = :owner_id"
+        shared = f"({shared} AND {allowed.compile(dialect=db.get_bind().dialect, compile_kwargs={'literal_binds': True})})"
     clause = f"({shared} OR {owner}"
     params: dict = {"owner_id": user.id}
     if user.role == "admin":

@@ -86,16 +86,17 @@ class ReleaseCheck(unittest.TestCase):
 
         listed = []
 
-        def attach_result(row, claim):
+        def attach_result(row, claim, index):
             name = f"output-{len(listed)}.txt"
             result, output = successful_result(claim, name)
             self.path.with_name(name).write_bytes(output)
             row["result"] = result
+            index[name] = hashlib.sha256(output).hexdigest()
 
         shared = {}
         for key, row in self.bundle["shared"].items():
             row.update(decision="Pass")
-            attach_result(row, f"shared/{key}")
+            attach_result(row, f"shared/{key}", shared)
             capture(row, shared, "shared", f"shared/{key}")
         for platform in PLATFORMS:
             card = self.bundle[platform]
@@ -119,7 +120,7 @@ class ReleaseCheck(unittest.TestCase):
                 card["entries"] = dict(main_gzip_bytes=347456, offline_gzip_bytes=80137,
                                        main_assets=5, offline_assets=4)
             index = shared.copy()
-            self.approvals[platform] = dict(platform=platform, candidate=card["candidate"], pm="test",
+            self.approvals[platform] = dict(platform=platform, candidate=card["candidate"], reviewer="qa", pm="test",
                                             decision="Pass", captures=index)
             for key, row in card["costs"].items():
                 capture(row, index, platform, f"costs/{key}")
@@ -128,7 +129,7 @@ class ReleaseCheck(unittest.TestCase):
                 if key == "pm_record":
                     row["artifact"] = platform + ".json"
                 else:
-                    attach_result(row, f"checks/{key}")
+                    attach_result(row, f"{platform}/checks/{key}", index)
                     capture(row, index, platform, f"checks/{key}")
             for key, row in card["tasks"].items():
                 row.update(attempted=12, unassisted=11, destructive=0)
@@ -190,8 +191,9 @@ class ReleaseCheck(unittest.TestCase):
         self.assertTrue(all("pm_record" in c["blockers"] for c in self.run_cli(self.path, 1).values()))
         self.approvals["Web"]["platform"] = "tvOS"
         self.approvals["iPhone"]["captures"].clear()
+        self.approvals["iPad"]["reviewer"] = "other-reviewer"
         result = self.evaluate()
-        for platform in ("Web", "iPhone"):
+        for platform in ("Web", "iPhone", "iPad"):
             self.assertIn("pm_record", result[platform]["blockers"])
 
     def test_route_matrix(self):
@@ -313,6 +315,27 @@ class ReleaseCheck(unittest.TestCase):
         check["result"] = dict(status="pass", summary="", output_artifact="output-0.txt", output_sha256="a" * 64)
         self.rewrite("iPhone", check, lambda data: data.update(observations={"result": check["result"]}))
         self.assertIn("sound", self.evaluate()["iPhone"]["blockers"])
+
+    def test_result_outputs_are_approved_and_independent_evidence(self):
+        check = self.bundle["iPhone"]["checks"]["sound"]
+        output_name = check["result"]["output_artifact"]
+        self.approvals["iPhone"]["captures"].pop(output_name)
+        self.assertIn("pm_record", self.evaluate()["iPhone"]["blockers"])
+        self.approvals["iPhone"]["captures"][output_name] = check["result"]["output_sha256"]
+
+        check = self.bundle["iPhone"]["checks"]["privacy"]
+        source = self.bundle["iPhone"]["checks"]["sound"]
+        check["result"].update(output_artifact=source["result"]["output_artifact"],
+                               output_sha256=source["result"]["output_sha256"])
+        self.rewrite("iPhone", check, lambda data: data.update(observations={"result": check["result"]}))
+        self.assertIn("reused evidence", str(self.evaluate()["iPhone"]["blockers"]))
+
+        old_output = check["result"]["output_artifact"]
+        check["result"].update(output_artifact=source["artifact"],
+                               output_sha256=self.approvals["iPhone"]["captures"][source["artifact"]])
+        self.approvals["iPhone"]["captures"].pop(old_output)
+        self.rewrite("iPhone", check, lambda data: data.update(observations={"result": check["result"]}))
+        self.assertIn("reused evidence", str(self.evaluate()["iPhone"]["blockers"]))
 
     def test_pair_order_is_seeded_and_accepts_odd_counts(self):
         row = self.bundle["Web"]["timings"][0]

@@ -3,7 +3,8 @@
 verification record from outside the submission: candidate, immediate_parent,
 pinned_baseline (full SHAs), clean (true), verifier and command. The verifier
 must check the clean build checkout, first parent and pre-work baseline pin.
-This offline tool cannot authenticate reviewers or execute their commands.
+This offline tool cannot authenticate reviewers, execute their commands, or
+prove that measurements ran in the submitted order.
 
 Each non-PM artifact is a JSON manifest: scope (platform or shared), claim
 (group/key, zero-based for timings), candidate, command, fixture, seed, build,
@@ -34,10 +35,11 @@ Per platform allow up to 32 endpoints, 4096 timing rows and 100000 timing pairs.
 Register additional device/route/receiver triples in routes and duplicate their
 timing rows (all metrics per route).
 Use distinct capture content per claim. pm_record is a separate JSON approval
-with platform, candidate, pm, decision, review_sha256 (SHA256 of the entire
+with platform, candidate, reviewer, pm, decision, review_sha256 (SHA256 of the entire
 review file as submitted), and captures (relative artifact name to SHA256
-for every shared and platform capture except pm_record). Finalize paths before
-approval. Reviewers must independently verify contents and provenance. A timeout must remain in the row
+for every shared and platform capture and command output except pm_record).
+Finalize paths before approval. Reviewers must independently verify contents,
+provenance, and actual execution order. A timeout must remain in the row
 as null. Set issues to a list of descriptions.
 Set blocking_issues to [] only after triage clears all release blockers.
 Count distinct listeners per task. Record focus attempts free of reversals,
@@ -381,21 +383,32 @@ def verify_captures(root, bundle, platform, card, review_hash, owners, report):
             if not path.is_relative_to(root) or not path.is_file() or not path.stat().st_size:
                 errors.append(label)
                 continue
-            fingerprint = digest(path)
             scope = "shared" if group == "shared" else platform
-            previous = owners.setdefault(fingerprint, (scope, label))
-            if fingerprint == review_hash or previous != (scope, label):
-                errors.append(f"reused evidence {label}")
-                for owner in (previous[0], scope):
-                    if owner == "shared":
-                        for result in report.values():
-                            result["blockers"].append("reused shared evidence")
-                    elif owner != platform:
-                        report[owner]["blockers"].append("reused evidence")
+            fingerprint = digest(path)
+
+            def remember(fingerprint, evidence_kind):
+                owner = (scope, label, evidence_kind)
+                previous = owners.setdefault(fingerprint, owner)
+                if fingerprint == review_hash or previous != owner:
+                    errors.append(f"reused evidence {label}")
+                    for owner_scope in (previous[0], scope):
+                        if owner_scope == "shared":
+                            for result in report.values():
+                                result["blockers"].append("reused shared evidence")
+                        elif owner_scope != platform:
+                            report[owner_scope]["blockers"].append("reused evidence")
+
+            remember(fingerprint, "manifest" if not (group == "checks" and key == "pm_record") else "approval")
             if group == "checks" and key == "pm_record":
                 approval = decode(path.read_bytes())
             else:
                 captures[name] = fingerprint
+                result = row.get("result")
+                if valid_check_result(root, result, path):
+                    output_name = result["output_artifact"]
+                    output_fingerprint = digest((root / output_name).resolve())
+                    captures[output_name] = output_fingerprint
+                    remember(output_fingerprint, "command output")
                 try:
                     data = decode(path.read_bytes())
                     if not manifest_valid(root, data, scope, label, bundle, row):
@@ -407,7 +420,7 @@ def verify_captures(root, bundle, platform, card, review_hash, owners, report):
     high_refresh = {"cold", "warm"} in high_states.values()
     if card.get("high_refresh") is True and not high_refresh:
         errors.append("missing high refresh timing")
-    expected = dict(platform=platform, candidate=bundle["candidate"], pm=card["pm"],
+    expected = dict(platform=platform, candidate=bundle["candidate"], reviewer=card["reviewer"], pm=card["pm"],
                     decision="Pass", review_sha256=review_hash, captures=captures)
     if not isinstance(approval, dict) or any(approval.get(k) != v for k, v in expected.items()):
         errors.append("pm_record")

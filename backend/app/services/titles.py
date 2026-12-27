@@ -636,6 +636,15 @@ class TitleService:
         if category is not None:
             narrowed = [] if tuple(types) == CATEGORY_TYPES[category] else [MediaTitle.type.in_(types)]
             return [WALL_TYPES, MediaTitle.category == category, *narrowed, *rest]
+        if tuple(types) == ("album",) and user.role != "admin":
+            _, access = member_access._known_access(user)
+            if access is not None and access.sections is not None and "music" not in access.sections:
+                # Albums are leaves. Without shared music, drive both page and rail from
+                # the member's item index instead of walking the partial music sort index.
+                owned = select(LibraryItem.title_id).where(
+                    LibraryItem.user_id == user.id, LibraryItem.title_id.is_not(None), LibraryItem.status != "missing",
+                )
+                return [MediaTitle.id.in_(owned), MediaTitle.type == "album", *rest]
         if set(types) <= {"album", "artist"}:
             return [MediaTitle.type.in_(types), MUSIC_TYPES, *rest]
         wall = [WALL_TYPES] if set(types) <= {"movie", "series"} else []

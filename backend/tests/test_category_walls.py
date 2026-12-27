@@ -130,6 +130,47 @@ def test_music_lists_by_type_and_stays_off_the_other_walls(walls) -> None:  # no
     assert [title["id"] for title in walls.get("/api/titles/next-up").json()] == [S1E2]
 
 
+def test_restricted_album_page_work_is_bounded_by_owned_items(walls) -> None:  # noqa: ANN001
+    from app.models import MediaTitle, MemberAccess
+    from app.routers.titles import list_titles
+    from app.services import member_access
+
+    with walls.db() as db:
+        db.add_all(MemberAccess(user_id=uid, sections=["movies"]) for uid in (ALICE, BOB))
+        db.add_all(MediaTitle(id=f"other-{i}", key=f"album:other-{i}", type="album", name="Other") for i in range(500))
+        db.commit()
+
+        def albums(user: User):  # noqa: ANN202
+            return list_titles(
+                type_="album", cursor=None, letter=None, limit=60, year_from=None, year_to=None, current_user=user, db=db,
+            )
+
+        bob = db.get_one(User, BOB)
+        connection = db.connection().connection.driver_connection
+        steps = 0
+
+        def count_steps() -> int:
+            nonlocal steps
+            steps += 1000
+            return 0
+
+        connection.set_progress_handler(count_steps, 1000)
+        try:
+            page = albums(bob)
+        finally:
+            connection.set_progress_handler(None, 0)
+        assert page.model_dump() == {"items": [], "total": 0, "letters": [], "start_index": 0, "next_cursor": None}
+        assert steps < 10000
+        assert [item.id for item in albums(db.get_one(User, ALICE)).items] == [ALBUM]
+
+        restricted = member_access.carry_access(db, make_user(BOB), bob)
+        db.get_one(MemberAccess, BOB).sections = ["music"]
+        db.commit()
+        assert albums(restricted).items == []
+
+    assert ids(walls.get("/api/titles", member="bob", type="album").json()) == [ALBUM]
+
+
 # ---- Facets -------------------------------------------------------------------------------
 
 

@@ -233,6 +233,14 @@ def _known_access(user: User, db: Session | None = None) -> tuple[bool, Effectiv
     return False, None
 
 
+def known_denies_section(user: User, section: str, db: Session | None = None) -> bool:
+    """Whether known member access excludes a section, without querying for transient callers."""
+    if user.role == "admin":
+        return False
+    known, access = _known_access(user, db)
+    return known and access is not None and access.sections is not None and section not in access.sections
+
+
 def carry_access(db: Session, snapshot: User, source: User) -> User:
     """Give a detached User snapshot its member's access, so its queries take the literal (fast) clause."""
     snapshot.__dict__[ACCESS_ATTR] = for_user(db, source)

@@ -1022,6 +1022,7 @@ final class NativeMusicTransportTests: XCTestCase {
     func testEnablingNormalizationWhilePausedRetainsPositionAndRequiresTheEngine() async throws {
         var fixture = try audioFixture(duration: 6)
         fixture.track.codec = "pcm_f32le"; fixture.track.gainDB = 6
+        fixture.track.peak = 0.01 // Match the tone so peak protection permits the boost.
         defer { try? FileManager.default.removeItem(at: fixture.url) }
         let server = try ProgressiveAudioHTTPFixture(bytes: Data(contentsOf: fixture.url), delay: 0)
         let url = try await server.start()
@@ -1144,7 +1145,13 @@ final class NativeMusicTransportTests: XCTestCase {
 
     private func audioFixture(duration: Double, sampleRate: Double = 48_000, channelCount: UInt32 = 2, aac: Bool = false, flac: Bool = false) throws -> (url: URL, track: LuminaCore.MusicTrack) {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("lumina-engine-\(UUID()).\(flac ? "flac" : aac ? "m4a" : "wav")")
-        let format = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: sampleRate, channels: channelCount))
+        let format: AVAudioFormat
+        if channelCount == 3 {
+            let layout = try XCTUnwrap(AVAudioChannelLayout(layoutTag: kAudioChannelLayoutTag_MPEG_3_0_A))
+            format = AVAudioFormat(standardFormatWithSampleRate: sampleRate, channelLayout: layout)
+        } else {
+            format = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: sampleRate, channels: channelCount))
+        }
         let frames = AVAudioFrameCount(duration * sampleRate)
         let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frames))
         buffer.frameLength = frames

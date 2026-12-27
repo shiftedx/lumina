@@ -36,6 +36,24 @@ final class LuminaMusicLibraryTests: XCTestCase {
         XCTAssertFalse(saved.moveUpcoming(from: 3, to: 2))
     }
 
+    func testShufflePreservesCursorAndDuplicateIdentityWithoutSplittingRequests() throws {
+        let a = try JSONDecoder().decode(MusicTrack.self, from: musicJSON(trackJSON()))
+        let b = try JSONDecoder().decode(MusicTrack.self, from: musicJSON(trackJSON(id: musicTrackTwoID)))
+        var saved = MusicListeningSnapshot(queue: [a, b, b, a], currentIndex: 1, positionSeconds: 42,
+            entries: [a, b, b, a].map { MusicQueueEntry(kind: "track", itemID: $0.id) })
+        saved.occurrenceIDs = ["first", "current", "third", "fourth"]
+        XCTAssertEqual(saved.shuffleUpcoming(after: 1), [0, 1, 3, 2])
+        XCTAssertEqual(saved.occurrenceIDs, ["first", "current", "fourth", "third"])
+        XCTAssertEqual(saved.queue, [a, b, a, b])
+        XCTAssertEqual(saved.entries.map(\.itemID), [a.id, b.id, a.id, b.id])
+        XCTAssertEqual(saved.currentIndex, 1)
+        XCTAssertEqual(saved.positionSeconds, 42)
+        XCTAssertTrue(saved.requiresAlbumReplacementConfirmation)
+        saved.entries.insert(.init(kind: "acquisition", requestID: UUID().uuidString), at: 2)
+        XCTAssertNil(saved.shuffleUpcoming(after: 1))
+        XCTAssertEqual(saved.queue, [a, b, a, b])
+    }
+
     func testAlbumReplacementConfirmsOnlyManualEditsOrPendingRequests() throws {
         let first = try JSONDecoder().decode(MusicTrack.self, from: musicJSON(trackJSON()))
         let second = try JSONDecoder().decode(MusicTrack.self, from: musicJSON(trackJSON(id: musicTrackTwoID)))

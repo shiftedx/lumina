@@ -1256,6 +1256,22 @@ final class NativeAudioSession {
         canEditMixQueue && !writingMixQueue && waitingForEntry == nil && !(syncing && snapshot.occurrenceIDs == nil)
     }
 
+    var canShuffleUpcoming: Bool {
+        guard canMoveUpcoming, let playback, tracks.count - playback.queueIndex > 2 else { return false }
+        return snapshot.entries.isEmpty || snapshot.entries.count == tracks.count
+    }
+
+    func shuffleUpcoming() {
+        guard canShuffleUpcoming, let playback else { return }
+        guard let order = snapshot.shuffleUpcoming(after: playback.queueIndex) else {
+            message = "Requested albums stay together. Shuffle is unavailable for this queue."
+            return
+        }
+        tracks = snapshot.queue
+        updateUpcoming(retainingOccurrences: order)
+        configureTransport()
+    }
+
     func move(from: Int, to: Int) {
         guard canMoveUpcoming, from != to, let playback, min(from, to) > playback.queueIndex else { return }
         let source = snapshot.logicalEntry(at: from) ?? from
@@ -1290,10 +1306,10 @@ final class NativeAudioSession {
         snapshot.entryIndex = playback?.queueIndex
         updateUpcoming()
     }
-    private func updateUpcoming() {
+    private func updateUpcoming(retainingOccurrences: [Int]? = nil) {
         message = nil
         snapshot.undoSummary = nil
-        playback?.configureAudioQueue(tracks.map(\.mediaItem), index: playback?.queueIndex ?? 0, repeatMode: snapshot.repeatMode)
+        playback?.configureAudioQueue(tracks.map(\.mediaItem), index: playback?.queueIndex ?? 0, repeatMode: snapshot.repeatMode, retainingOccurrences: retainingOccurrences)
         transport?.replaceUpcoming(tracks)
         changed()
     }

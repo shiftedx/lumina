@@ -483,9 +483,18 @@ extension NativeProofJourney {
             guard focus(artwork, timeout: 15) else {
                 throw ProofFailure.ui("The Siri Remote could not focus the music artwork before entering its control rail.")
             }
-            let queueOffset = element("audioQueueButton").isEnabled ? 0 : 1
-            let presses = railIndex + 1 - min(railIndex, queueOffset)
-            for _ in 0..<presses { XCUIRemote.shared.press(.down) }
+            // The production player uses an L-shaped route: artwork → Queue
+            // with Down, then Queue → Play → Repeat → Stop with Right.
+            let firstRailIndex = element("audioQueueButton").isEnabled ? 0 : 1
+            guard railIndex >= firstRailIndex else {
+                throw ProofFailure.ui("The requested music control \(control.identifier) is unavailable in this queue.")
+            }
+            XCUIRemote.shared.press(.down)
+            let firstRailControl = element(railOrder[firstRailIndex])
+            guard waitUntil(timeout: 8, condition: { firstRailControl.hasFocus }) else {
+                throw ProofFailure.ui("The Siri Remote could not enter the music control rail from the artwork.")
+            }
+            for _ in 0..<(railIndex - firstRailIndex) { XCUIRemote.shared.press(.right) }
             guard waitUntil(timeout: 8, condition: { control.hasFocus }) else {
                 throw ProofFailure.ui("The Siri Remote could not reach the music control \(control.identifier) through its ordered rail.")
             }
@@ -606,7 +615,7 @@ extension NativeProofJourney {
             // The library helper accepts 44 visible points. A phone can still
             // clip the center of a tall album card at the bottom of the grid.
             let bounds = container.frame.intersection(try applicationViewport())
-            if !bounds.contains(control.frame), control.frame.height <= bounds.height {
+            if !bounds.contains(CGPoint(x: control.frame.midX, y: control.frame.midY)), control.frame.height <= bounds.height {
                 try scrollLibrary(container, up: control.frame.midY >= bounds.midY)
             }
         }

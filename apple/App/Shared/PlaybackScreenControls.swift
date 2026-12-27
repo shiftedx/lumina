@@ -45,7 +45,7 @@ extension PlaybackScreen {
     }
     #if os(tvOS)
     var tvAudioControlBand: some View {
-        VStack(spacing: 18) {
+        HStack(spacing: 24) {
             Button("Queue", glyph: .queue) { queuePresented = true }
                 .labelStyle(.iconOnly)
                 .accessibilityValue(playback.queue.isEmpty ? "Empty" : "\(playback.queueIndex + 1) of \(playback.queue.count)")
@@ -53,22 +53,51 @@ extension PlaybackScreen {
                 .disabled(playback.queue.isEmpty)
                 .focused($focusedAudioControl, equals: .queue)
                 .onMoveCommand { direction in
-                    if direction == .up { focusedAudioControl = .artwork }
+                    switch direction {
+                    case .left: focusedAudioControl = .artwork
+                    case .right: focusedAudioControl = .playPause
+                    case .up: focusedAudioControl = .timeline
+                    case .down: audioOptionsFocusRequest += 1
+                    default: break
+                    }
                 }
             audioPlayPauseButton
                 .focused($focusedAudioControl, equals: .playPause)
+                .onMoveCommand { direction in
+                    switch direction {
+                    case .left: focusedAudioControl = .queue
+                    case .right: focusedAudioControl = .repeatMode
+                    case .up: focusedAudioControl = .timeline
+                    case .down: audioOptionsFocusRequest += 1
+                    default: break
+                    }
+                }
             audioRepeatButton
                 .labelStyle(.iconOnly)
                 .focused($focusedAudioControl, equals: .repeatMode)
+                .onMoveCommand { direction in
+                    switch direction {
+                    case .left: focusedAudioControl = .playPause
+                    case .right: focusedAudioControl = .stop
+                    case .up: focusedAudioControl = .timeline
+                    case .down: audioOptionsFocusRequest += 1
+                    default: break
+                    }
+                }
             Button("Stop", glyph: .stop, variant: .solid) { stopAudio() }
                 .labelStyle(.iconOnly)
                 .accessibilityIdentifier("audioStopButton")
                 .focused($focusedAudioControl, equals: .stop)
                 .onMoveCommand { direction in
-                    if direction == .down { focusedAudioControl = .timeline }
+                    switch direction {
+                    case .left: focusedAudioControl = .repeatMode
+                    case .up: focusedAudioControl = .timeline
+                    case .down: audioOptionsFocusRequest += 1
+                    default: break
+                    }
                 }
         }
-        .font(.title2)
+        .font(TVTypography.action)
         .buttonStyle(LuminaQuietActionStyle(mediaOverlay: true))
         .focusSection()
         .accessibilityElement(children: .contain)
@@ -84,7 +113,7 @@ extension PlaybackScreen {
                         focused: focusedAudioControl == .timeline,
                         seek: { playback.seek(to: $0) },
                         up: { focusedAudioControl = .artwork },
-                        down: { audioOptionsFocusRequest += 1 },
+                        down: { focusedAudioControl = .playPause },
                         exitPlayer: { handleExitCommand() })
             .focused($focusedAudioControl, equals: .timeline)
             .accessibilityIdentifier("audioTimeline")
@@ -301,7 +330,7 @@ extension PlaybackScreen {
 }
 
 /// The expensive bar geometry is keyed only by the fixed waveform and its laid-out size.
-/// Playback progress changes the clipping rectangle, never the 256-bar path.
+/// Playback progress changes the clipping rectangle, never the cached waveform path.
 @MainActor
 private final class MusicWaveformPathCache {
     static let shared = MusicWaveformPathCache()
@@ -316,11 +345,23 @@ private final class MusicWaveformPathCache {
         if let cached = paths.object(forKey: key) { return cached.path }
         guard width > 0, height > 0 else { return Path() }
         var path = Path()
-        let step = width / CGFloat(waveform.peaks.count)
-        let barWidth = min(3, max(1, step * 0.58))
-        for (index, peak) in waveform.peaks.enumerated() {
-            let magnitude = max(0.10, CGFloat(peak) / 255)
-            let barHeight = max(2, height * magnitude)
+        // 336 pt is the phone listening-room rail: about 150 slender bars leave
+        // enough air between them. Wider rails retain more of the server's 256
+        // samples without ever inventing visual energy.
+        let barCount = min(waveform.peaks.count, max(1, Int((width / 2.24).rounded())))
+        let step = width / CGFloat(barCount)
+        let barWidth = min(2, max(0.8, step * 0.5))
+        for index in 0..<barCount {
+            let start = index * waveform.peaks.count / barCount
+            let end = max(start + 1, (index + 1) * waveform.peaks.count / barCount)
+            var squaredEnergy: CGFloat = 0
+            for peak in waveform.peaks[start..<end] {
+                let energy = CGFloat(peak) / 255
+                squaredEnergy += energy * energy
+            }
+            let magnitude = CGFloat(sqrt(Double(squaredEnergy / CGFloat(end - start))))
+            let barHeight = height * magnitude
+            guard barHeight > 0 else { continue }
             let rect = CGRect(x: CGFloat(index) * step + (step - barWidth) / 2,
                               y: (height - barHeight) / 2, width: barWidth, height: barHeight)
             path.addPath(Path(roundedRect: rect, cornerRadius: min(barWidth, barHeight) / 2))
@@ -347,18 +388,24 @@ private struct MusicWaveformProgressClip: Shape {
 struct MusicWaveformView: View {
     let waveform: MusicWaveform
     let progress: Double
+    var baseColor: Color = .white.opacity(0.28)
+    var progressColor: Color = LuminaTheme.brand
+    var playheadColor: Color = .white
 
     var body: some View {
         GeometryReader { geometry in
             let path = MusicWaveformPathCache.shared.path(for: waveform, size: geometry.size)
             ZStack {
                 Canvas { context, _ in
-                    context.fill(path, with: .color(.white.opacity(0.30)))
+                    context.fill(path, with: .color(baseColor))
                 }
                 Canvas { context, _ in
-                    context.fill(path, with: .color(LuminaTheme.brand))
+                    context.fill(path, with: .color(progressColor))
                 }
                 .clipShape(MusicWaveformProgressClip(progress: progress))
+                Capsule().fill(playheadColor).frame(width: 2, height: geometry.size.height)
+                    .position(x: min(geometry.size.width - 1, max(1, geometry.size.width * progress)),
+                              y: geometry.size.height / 2)
             }
         }
         .accessibilityHidden(true)
@@ -386,7 +433,7 @@ private struct TVMusicTimeline: View {
     var body: some View {
         let seconds = preview ?? elapsed
         let current = Duration.seconds(seconds).formatted(.time(pattern: .minuteSecond))
-        let total = Duration.seconds(duration).formatted(.time(pattern: .minuteSecond))
+        let remaining = Duration.seconds(max(0, duration - seconds)).formatted(.time(pattern: .minuteSecond))
         Button {
             guard let target = preview else { return }
             preview = nil
@@ -394,12 +441,15 @@ private struct TVMusicTimeline: View {
         } label: {
             VStack(spacing: 8) {
                 if let waveform {
-                    MusicWaveformView(waveform: waveform, progress: duration > 0 ? seconds / duration : 0)
-                        .frame(height: 36)
+                    MusicWaveformView(waveform: waveform, progress: duration > 0 ? seconds / duration : 0,
+                                      baseColor: focused ? LuminaTheme.theater.opacity(0.25) : .white.opacity(0.30),
+                                      progressColor: focused ? LuminaTheme.theater : LuminaTheme.brand,
+                                      playheadColor: focused ? LuminaTheme.theater : .white)
+                        .frame(height: 44)
                 } else {
                     ProgressView(value: min(seconds, max(1, duration)), total: max(1, duration))
-                        .tint(focused ? .white : LuminaTheme.brand)
-                        .frame(height: 36)
+                        .tint(focused ? LuminaTheme.theater : LuminaTheme.brand)
+                        .frame(height: 44)
                 }
                 HStack {
                     Text(current)
@@ -408,13 +458,14 @@ private struct TVMusicTimeline: View {
                         Text(preview == nil ? "Left or Right to preview" : "Select to seek · Back to cancel")
                         Spacer()
                     }
-                    Text(total)
+                    Text("−" + remaining)
                 }
-                .font(.caption.monospacedDigit()).foregroundStyle(.white.opacity(0.8))
+                .font(TVTypography.metadata.monospacedDigit())
+                .foregroundStyle(focused ? LuminaTheme.theater.opacity(0.78) : .white.opacity(0.8))
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 10)
-            .background(focused ? .white.opacity(0.1) : .clear,
+            .background(focused ? .white : .clear,
                         in: RoundedRectangle(cornerRadius: 12, style: .continuous))
             .contentShape(.rect)
         }
@@ -435,7 +486,7 @@ private struct TVMusicTimeline: View {
             }
         }
         .accessibilityLabel("Track position")
-        .accessibilityValue(preview == nil ? "\(current) of \(total)" : "Preview \(current) of \(total)")
+        .accessibilityValue(preview == nil ? "\(current), \(remaining) remaining" : "Preview \(current), \(remaining) remaining")
         .accessibilityHint("Adjust to preview, select to seek, or press Back to cancel.")
         .accessibilityAdjustableAction { adjust($0 == .increment ? 15 : -15) }
     }

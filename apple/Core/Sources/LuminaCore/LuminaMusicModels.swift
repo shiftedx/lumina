@@ -204,6 +204,25 @@ public struct MusicListeningSnapshot: Codable, Sendable {
         }
     }
 
+    /// Return the original positions so playback can keep duplicate tracks distinct.
+    public mutating func shuffleUpcoming(after index: Int) -> [Int]? {
+        guard queue.indices.contains(index), queue.count - index > 2,
+              (occurrenceIDs?.count ?? queue.count) == queue.count,
+              entries.isEmpty || (entries.count == queue.count && entries.allSatisfy({
+                  $0.kind == "track" && ($0.tracks?.count ?? 1) == 1
+              })) else { return nil }
+        let start = index + 1
+        var order = Array(queue.indices)
+        order[start...].shuffle()
+        if order.elementsEqual(queue.indices) { order.swapAt(start, start + 1) }
+        queue = order.map { queue[$0] }
+        if !entries.isEmpty { entries = order.map { entries[$0] } }
+        if let ids = occurrenceIDs { occurrenceIDs = order.map { ids[$0] } }
+        queueEdited = true
+        shuffle = true
+        return order
+    }
+
     public mutating func moveUpcoming(from: Int, to: Int) -> Bool {
         guard from != to, queue.indices.contains(from), queue.indices.contains(to),
               min(from, to) > (currentIndex ?? -1) else { return false }

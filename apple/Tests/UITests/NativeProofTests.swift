@@ -126,6 +126,47 @@ final class NativeBookTextLimitsTests: NativeProofJourney {
 @MainActor
 final class NativeAudioAlbumTrackPlaybackReportsProgressTests: NativeProofJourney {
     func testAudioAlbumTrackPlaybackReportsProgress() async throws { try await journeyAudioAlbumTrackPlaybackReportsProgress() }
+    func testListeningRoomSeek() async throws {
+        let fixture = try loadFixture()
+        try launchAndResetSession()
+        try signIn(using: fixture)
+        try selectDestination("Audio", screen: "audioScreen")
+        try activateMediaControl(revealMusicAlbum(fixture, named: "album"), in: "audioScreen")
+        try waitForExistence(element("musicCollectionScreen"), timeout: 25, named: "album tracks")
+        #if os(tvOS)
+        try waitForExistence(element("musicItem-\(fixture.audioTrackID)"), timeout: 25, named: "first track")
+        XCUIRemote.shared.press(.playPause)
+        try waitForExistence(element("nowPlayingBar"), timeout: 30, named: "album playback")
+        try activate(element("nowPlayingBar"))
+        #else
+        try startMusicCollectionPlayback()
+        #endif
+        try waitForExistence(element("audioPlayerStage"), timeout: 20, named: "album player")
+        let clock = element("playbackTime")
+        _ = try waitForPlaybackValue(clock, timeout: 25) { $0 >= 2 }
+        #if os(tvOS)
+        XCUIRemote.shared.press(.down)
+        XCUIRemote.shared.press(.up)
+        XCTAssertTrue(waitUntil(timeout: 6) { self.element("audioTimeline").hasFocus })
+        for _ in 0..<3 { XCUIRemote.shared.press(.right) }
+        XCUIRemote.shared.press(.select)
+        XCUIRemote.shared.press(.up)
+        #else
+        let slider = application!.sliders["Track position"]
+        try waitForExistence(slider, timeout: 10, named: "track position")
+        let seeks = element("audioTimelineSeeks")
+        let initial = try waitForPlaybackValue(seeks, timeout: 5) { _ in true }
+        slider.coordinate(withNormalizedOffset: CGVector(dx: 0.42, dy: 0.5)).tap()
+        XCTAssertEqual(try waitForPlaybackValue(seeks, timeout: 5) { $0 > initial }, initial + 1)
+        #endif
+        let sought = try waitForPlaybackValue(clock, timeout: 20) { $0 >= 25 }
+        _ = try waitForPlaybackValue(clock, timeout: 8) { $0 >= sought + 1 }
+        XCTAssertEqual(currentAudioTitle(), fixture.audioTrackTitle)
+        try attachFrame(named: "Listening room after seeking")
+        #if os(iOS)
+        try seekOnVisibleTimeline()
+        #endif
+    }
     func testAlbumPlayStartsFromIdle() async throws { try await journeyAlbumPlayStartsFromIdle() }
     #if os(iOS)
     func testLockScreenMusicArtworkPersists() async throws { try await journeyLockScreenMusicArtworkPersists() }

@@ -14,7 +14,7 @@ final class NativeAudioSession {
     #endif
     private(set) var playback: PlaybackModel?
     private var compatibleAudioIDs = Set<String>()
-    private(set) var tracks: [LuminaCore.MusicTrack] = []
+    var tracks: [LuminaCore.MusicTrack] = []
     private(set) var lyrics: MusicLyrics?
     private(set) var lyricsError: String?
     var lyricsLoading = false

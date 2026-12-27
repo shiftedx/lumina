@@ -63,6 +63,7 @@ for (const width of [1440, 390, 320]) {
     const preferences = { music_browse: { view: 'artists' }, theme: 'dark' };
     await mockApi(page, preferences);
     await mockGalleryWall(page, { total: 12, albums: 12, artists: 6 });
+    await mockLibrarySections(page, { albums: 12, artists: 6 });
     await page.route('**/api/music/albums/recently-played?*', (route) => route.fulfill({ json: { items: [albumSummary('album-0000', { name: 'A Title 0' })] } }));
     await page.goto('/audio');
     await signIn(page);

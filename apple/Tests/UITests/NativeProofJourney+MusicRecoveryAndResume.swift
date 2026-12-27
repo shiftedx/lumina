@@ -50,6 +50,8 @@ extension NativeProofJourney {
         try revealMusicControl(element("audioPlayPauseButton"))
         try activate(element("audioPlayPauseButton"))
         #if os(iOS)
+        XCTAssertTrue(waitUntil(timeout: 5) { self.element("audioPlayPauseButton").label == "Play" },
+                      "Playback must pause before changing listening options.")
         if usesWideAudioLayout {
             let close = element("closePlayerButton")
             try waitForHittable(close, timeout: 15, named: "wide player close")
@@ -452,7 +454,17 @@ extension NativeProofJourney {
             // leaving an offscreen listening control unreachable.
             let player = application!.scrollViews.matching(identifier: "audioPlayerStage").firstMatch
             if hasVisibleFrame(element("playbackScreen")), player.exists, hasVisibleFrame(player) {
-                if control.exists, !control.frame.isEmpty, control.frame.midY < player.frame.midY {
+                if UIDevice.current.userInterfaceIdiom == .phone, control.exists, !control.frame.isEmpty {
+                    // A full flick can jump past the transport in both directions.
+                    // Drag in the side padding, clear of the artwork and timeline.
+                    let bounds = player.frame.intersection(try applicationViewport())
+                    let limit = bounds.height * 0.25
+                    let delta = min(limit, max(-limit, bounds.midY - control.frame.midY))
+                    let start = player.coordinate(withNormalizedOffset: .zero)
+                        .withOffset(CGVector(dx: 12, dy: bounds.midY - player.frame.minY))
+                    start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: delta)),
+                                withVelocity: .slow, thenHoldForDuration: 0.2)
+                } else if control.exists, !control.frame.isEmpty, control.frame.midY < player.frame.midY {
                     player.swipeDown()
                 } else {
                     player.swipeUp()
@@ -643,7 +655,7 @@ extension NativeProofJourney {
     func openMusicLibrarySection(_ section: String) throws {
         #if os(iOS)
         try browseFromMusicHome()
-        try activateMediaControl(element("musicOptionsMenu"))
+        try activate(element("musicOptionsMenu"))
         #endif
         try activate(element("musicLibrary-\(section)"))
         try waitForExistence(element("musicLibraryScreen"), timeout: 20, named: "\(section) music library")

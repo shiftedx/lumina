@@ -9,11 +9,16 @@ Each non-PM artifact is a JSON manifest: scope (platform or shared), claim
 (group/key, zero-based for timings), candidate, command, fixture, seed, build,
 os, device, network, power_mode, provenance, failures ([]), release (true for
 platforms), physical (true for platforms), refresh_hz. Timing manifests also
-record route, receiver, metric, state and pair_order (parent and baseline
-arrays of candidate-first or reference-first, one per pair). Include raw
-observations for human review. Record paired_bootstrap_95_pct as lower/upper
-percent changes versus each reference, in that order. Costs use p95 values
-(counts for deterministic totals). Unsupported entries contain device, route,
+record route, receiver, metric, state, cpu_slowdown (4 for Web) and pair_order (parent and baseline
+arrays of candidate-first or reference-first, one per pair). Every manifest
+includes parent and baseline SHAs. Timing and costs/<name> manifests include
+observations matching candidate, parent and baseline arrays and pair_order.
+Supply 30–1000 aligned observations (100 minimum for search), including
+repeated count measurements. Report paired_bootstrap_95_pct per reference
+as percent change in nearest-rank p95, nearest-rank endpoints at 2.5 and
+97.5 percent of 1000 paired resamples (Random(42).choices, reset per row).
+checks/comparison observations include measurements and incidents, plus
+grid and entries for Web. Task and focus observations mirror non-artifact fields. Unsupported entries contain device, route,
 receiver and capability (position, gapless or sample_rate).
 
 Keep the bundle private. Use synthetic identifiers and relative paths to nonempty
@@ -21,8 +26,9 @@ local artifacts. Fill each check with {"decision":"Pass","artifact":"..."} after
 review. Record the PM decision separately. Attach route commands, seed, settings,
 device/OS/build, randomized pair order, failures and uncertainty in the captures.
 For each timing row supply aligned candidate, parent and baseline arrays in ms.
+Per platform allow up to 32 endpoints, 4096 timing rows and 100000 timing pairs.
 Register additional device/route/receiver triples in routes and duplicate their
-timing rows (all metrics for primary routes, intent and audible for others).
+timing rows (all metrics per route).
 Use distinct capture content per claim. pm_record is a separate JSON approval
 with platform, candidate, pm, decision, review_sha256 (SHA256 of the entire
 review file as submitted), and captures (relative artifact name to SHA256
@@ -31,7 +37,7 @@ approval. Reviewers must independently verify contents and provenance. A timeout
 as null. Set issues to a list of descriptions.
 Set blocking_issues to [] only after triage clears all release blockers.
 Count distinct listeners per task. Record focus attempts free of reversals,
-decorative stops and traps under clean. Attach paired bootstrap intervals and independent review under comparison.
+decorative stops and traps under clean. Attach independent review under comparison.
 For GRID record three runs per direction/state at 1536x960, 30 pages,
 20 viewports, CPU 4x. Count tasks over 50 ms and peak cards/elements.
 A clean report verifies submitted evidence structure and selected limits only.
@@ -42,6 +48,7 @@ import json
 from decimal import Decimal
 from fractions import Fraction
 import math
+import random
 import re
 from pathlib import Path
 from statistics import median
@@ -100,8 +107,12 @@ def checks(names):
     return {name: dict(decision="", artifact="") for name in names.split()}
 
 
-# Primary routes carry the full suite. Each additional output needs its own
-# intent and time-to-sound distributions, even on the same device.
+for action in ("seek_preview", "open_queue", "open_lyrics"):
+    LIMITS[action] = (None, 100, 30)
+for action in ("pause", "next", "resume", "unplug", "transfer", "receiver_loss"):
+    LIMITS[f"intent_{action}"] = (None, 100, 30)
+
+
 ROUTES = {
     "iPhone": ("local", "bluetooth", "airplay", "chromecast"),
     "iPad": ("local",),
@@ -110,16 +121,17 @@ ROUTES = {
 }
 
 
-def applies(platform, route, metric):
-    return (route in ROUTES[platform] and (platform != "iPhone" or route == "local")
-            or metric == "route_intent" or metric.startswith("audible_"))
-
-
 REFERENCES = ("parent", "baseline")
 COSTS = """
 peak_mib requests bytes idle_wakeups cpu_seconds energy_joules wakeups
 reduced_cpu_seconds reduced_energy_joules reduced_wakeups
 """
+# Preserve the overall power gates and compare each workload independently.
+POWER_CASES = ("display_on", "background", "lyrics", "effects", "network_loss")
+POWER_COSTS = [f"{case}_{motion}{metric}" for case in POWER_CASES
+               for motion in ("", "reduced_") for metric in ("cpu_seconds", "energy_joules", "wakeups")]
+GRID_SETTINGS = dict(width=1536, height=960, pages=30, viewports=20, cpu_slowdown=4)
+
 # Inclusive maxima except for the callback fraction. Negative heap deltas are valid.
 CAPS = dict(callback_p99_fraction=0.5, retained_growth_mib=5, hitch_ms=100,
             position_error_ms=250, extra_queries=2, audio_file_mib=128, artwork_file_mib=2,
@@ -145,17 +157,53 @@ def exact(value):
     return Fraction(str(value))
 
 
-def compare(row, current, reference, key, label, errors, timed=False):
-    current, reference = exact(current), exact(reference)
+SAMPLES = ("candidate", *REFERENCES)
+MAX_PAIRS = 1000
+RESAMPLES = 1000
+
+
+def p95(values):
+    return sorted(values)[(95 * len(values) - 1) // 100]
+
+
+def bootstrap(candidate, reference):
+    # Keep each observation paired even when the marginal ranks differ.
+    n = len(candidate)
+    rng = random.Random(42)
+    if len(set(candidate)) == len(set(reference)) == 1:
+        pairs = [(candidate[0], reference[0])]
+    else:
+        pairs = []
+        for _ in range(RESAMPLES):
+            indices = rng.choices(range(n), k=n)
+            pairs.append((p95([candidate[i] for i in indices]),
+                          p95([reference[i] for i in indices])))
+    changes, deltas = [], []
+    for current, base in pairs:
+        delta = exact(current) - exact(base)
+        deltas.append(delta)
+        changes.append(100 * delta / exact(base) if base else math.inf if current else 0)
+    changes.sort()
+    upper = (975 * len(changes) - 1) // 1000
+    return changes[(25 * len(changes) - 1) // 1000], changes[upper], sorted(deltas)[upper]
+
+
+def compare(row, key, label, errors, timed=False):
+    candidate, base = row["candidate"], row[key]
+    if len(candidate) != len(base):
+        errors.append(f"{label} unmatched {key}")
+        return
+    current, reference = exact(p95(candidate)), exact(p95(base))
     if (not timed or current - reference >= 1) and current * 100 > reference * 105:
         errors.append(f"{label} regression vs {key}")
-    intervals_by_ref = row.get("paired_bootstrap_95_pct", {})
-    bounds = intervals_by_ref.get(key)
-    if not (set(intervals_by_ref) == set(REFERENCES) and isinstance(bounds, list) and len(bounds) == 2 and all(map(number, bounds))
-            and -100 <= bounds[0] <= bounds[1]
-            and (bounds[1] <= 5 or (timed and bounds[0] > 5 and current - reference < 1
-                                    and exact(bounds[1]) * reference < 100))):
-        errors.append(f"{label} invalid or inconclusive interval vs {key}")
+    low, high, delta = bootstrap(candidate, base)
+    submitted = row.get("paired_bootstrap_95_pct", {})
+    bounds = submitted.get(key)
+    if not (set(submitted) == set(REFERENCES) and isinstance(bounds, list) and len(bounds) == 2
+            and all(map(number, bounds)) and bounds == [float(low), float(high)]
+            and (high <= 5 or (timed and low > 5 and delta < 1
+                               and current - reference < 1 and high * reference < 100))):
+        errors.append(f"{label} invalid or inconclusive interval vs {key} [{float(low)}, {float(high)}]")
 
 
 def measurements(platform, card, spec, errors):
@@ -180,19 +228,18 @@ def measurements(platform, card, spec, errors):
     costs = card["costs"]
     if costs.keys() != spec["costs"].keys():
         errors.append("missing or unknown costs")
-    for name, row in costs.items():
-        values = [row[k] for k in ("candidate", *REFERENCES)]
-        if name in ("requests", "bytes", "idle_wakeups", "wakeups", "reduced_wakeups") and any(
-                type(v) is not int for v in values):
-            errors.append(name)
+    for name in spec["costs"]:
+        if name not in costs:
             continue
-        if not all(number(v) and v >= 0 for v in values) or (
-                name in ("peak_mib", "cpu_seconds", "energy_joules", "reduced_cpu_seconds",
-                         "reduced_energy_joules") and min(values) == 0):
+        row = costs[name]
+        count = name.endswith("wakeups") or name in ("requests", "bytes")
+        if any(not isinstance(row[k], list) or not 30 <= len(row[k]) <= MAX_PAIRS
+               or any(not number(v) or v < 0 or (type(v) is not int if count else v == 0)
+                      for v in row[k]) for k in SAMPLES):
             errors.append(name)
             continue
         for key in REFERENCES:
-            compare(row, row["candidate"], row[key], key, name, errors)
+            compare(row, key, name, errors)
 
 
 def template():
@@ -203,25 +250,25 @@ def template():
             oldest_supported=None, high_refresh=None,
             measurements=dict.fromkeys([*CAPS, *MINIMUM, "buffered_mib",
                                         *(NATIVE if platform != "Web" else ())]),
-            costs={name: dict(candidate=None, parent=None, baseline=None,
-                              paired_bootstrap_95_pct=intervals()) for name in COSTS.split()},
+            costs={name: dict(candidate=[], parent=[], baseline=[], artifact="",
+                              paired_bootstrap_95_pct=intervals()) for name in [*COSTS.split(), *POWER_COSTS]},
             incidents=dict.fromkeys(ZERO.split()),
             checks=checks(COMMON + EXTRA[platform]),
             tasks={task: dict(unassisted=None, attempted=None, destructive=None, artifact="")
                    for task in tasks.split()},
             routes=[dict(device="", route=route, receiver="") for route in ROUTES[platform]],
             timings=[dict(metric=name, state=state, device="", route=route, receiver="", candidate=[], baseline=[], parent=[], paired_bootstrap_95_pct=intervals(), artifact="")
-                     for route in ROUTES[platform] for name in LIMITS if applies(platform, route, name)
-                     for state in (("warm",) if name.startswith("search") or name.endswith("warm")
+                     for route in ROUTES[platform] for name in LIMITS
+                     for state in (("warm",) if name.endswith("warm")
                                    else ("cold",) if name.endswith("cold") else ("cold", "warm"))],
         )
         if platform == "Web":
             card["entries"] = dict.fromkeys(WEB_LIMITS)
             card["grid"] = {
-                f"{state}_{direction}": [
-                    dict(items=None, cards=None, elements=None, long_tasks=None, fps=None,
+                f"{browser}_{state}_{direction}": [
+                    dict(**GRID_SETTINGS, items=None, cards=None, elements=None, long_tasks=None, fps=None,
                          keyboard_order=None, visible_art=None) for _ in range(3)
-                ] for state in ("cold", "warm") for direction in ("forward", "backward")
+                ] for browser in ROUTES["Web"] for state in ("cold", "warm") for direction in ("forward", "backward")
             }
         if platform == "tvOS":
             card["focus"] = {key: dict(clean=None, attempts=None, artifact="") for key in FOCUS}
@@ -240,7 +287,7 @@ def digest(path):
 def manifest_valid(data, scope, label, bundle, row):
     fields = "command fixture seed build os device network power_mode provenance"
     if (not isinstance(data, dict) or data.get("scope") != scope or data.get("claim") != label
-            or data.get("candidate") != bundle["candidate"] or data.get("failures") != []
+            or any(data.get(k) != bundle[k] for k in SAMPLES) or data.get("failures") != []
             or not all(present(data.get(k)) for k in fields.split())):
         return False
     if scope == "shared":
@@ -249,9 +296,24 @@ def manifest_valid(data, scope, label, bundle, row):
     if (data.get("physical") is not True or data.get("release") is not True
             or not number(hz) or hz <= 0):
         return False
+    card = bundle[scope]
+    if label == "checks/comparison":
+        fields = ("measurements", "incidents", "grid", "entries")
+        expected = {k: card[k] for k in fields if k in card}
+    elif label.startswith(("tasks/", "focus/")):
+        expected = {k: v for k, v in row.items() if k != "artifact"}
+    elif label.startswith(("timings/", "costs/")):
+        expected = {k: row[k] for k in SAMPLES}
+    else:
+        return True
+    if json.dumps(data.get("observations"), sort_keys=True) != json.dumps(expected, sort_keys=True):
+        return False
     if label.startswith("timings/"):
+        if scope == "Web" and data.get("cpu_slowdown") != 4:
+            return False
         if any(data.get(k) != row[k] for k in ("device", "route", "receiver", "metric", "state")):
             return False
+    if label.startswith(("timings/", "costs/")):
         for key in REFERENCES:
             order = data.get("pair_order", {}).get(key)
             if (not isinstance(order, list) or len(order) != len(row["candidate"])
@@ -264,8 +326,8 @@ def verify_captures(root, bundle, platform, card, review_hash, owners, report):
     captures = {}
     errors = report[platform]["blockers"]
     approval = None
-    high_refresh = False
-    for group in ("shared", "checks", "tasks", "focus", "timings"):
+    high_states = {}
+    for group in ("shared", "checks", "tasks", "focus", "timings", "costs"):
         rows = bundle["shared"] if group == "shared" else card.get(group, {})
         for key, row in (enumerate(rows) if group == "timings" else rows.items()):
             name = row.get("artifact")
@@ -296,24 +358,26 @@ def verify_captures(root, bundle, platform, card, review_hash, owners, report):
                     data = decode(path.read_bytes())
                     if not manifest_valid(data, scope, label, bundle, row):
                         errors.append(f"manifest {label}")
-                    elif group == "timings" and data["refresh_hz"] >= 120:
-                        high_refresh = True
+                    elif group == "timings" and row["metric"] == "input" and data["refresh_hz"] >= 120:
+                        high_states.setdefault(endpoint(row), set()).add(row["state"])
                 except (ValueError, TypeError, AttributeError):
                     errors.append(f"manifest {label}")
+    high_refresh = {"cold", "warm"} in high_states.values()
     if card.get("high_refresh") is True and not high_refresh:
         errors.append("missing high refresh timing")
     expected = dict(platform=platform, candidate=bundle["candidate"], pm=card["pm"],
                     decision="Pass", review_sha256=review_hash, captures=captures)
     if not isinstance(approval, dict) or any(approval.get(k) != v for k, v in expected.items()):
         errors.append("pm_record")
+    return high_refresh
 
 
 def distribution(values, minimum):
-    if not isinstance(values, list) or len(values) < minimum or any(
+    if not isinstance(values, list) or not minimum <= len(values) <= MAX_PAIRS or any(
         type(v) not in (float, int) or not math.isfinite(v) or v <= 0 for v in values
     ):
         raise ValueError("invalid or insufficient samples")
-    return dict(n=len(values), p50=median(values), p95=sorted(values)[(95 * len(values) - 1) // 100],
+    return dict(n=len(values), p50=median(values), p95=p95(values),
                 worst=max(values))
 
 
@@ -321,6 +385,8 @@ def grid_passes(runs):
     if not isinstance(runs, list) or len(runs) != 3:
         return False
     for run in runs:
+        if any(run.get(k) != v for k, v in GRID_SETTINGS.items()):
+            return False
         if not all(type(run[k]) is int for k in ("items", "cards", "elements", "long_tasks")):
             return False
         if not (run["items"] >= 1860 and 0 < run["cards"] <= 240 and 0 < run["elements"] <= 6000
@@ -337,6 +403,11 @@ def endpoint(row):
 
 def timings(platform, card, expected, errors):
     rows = card["timings"]
+    # Bound total resampling work as well as the per-distribution limit.
+    if len(card["routes"]) > 32 or len(rows) > 4096 or sum(
+        len(row["candidate"]) for row in rows
+    ) > 100_000:
+        raise ValueError("timing evidence exceeds review budget")
     routes = [endpoint(row) for row in card["routes"]]
     if len(set(routes)) != len(routes) or not all(all(map(present, r)) for r in routes):
         errors.append("invalid or duplicate route")
@@ -347,8 +418,7 @@ def timings(platform, card, expected, errors):
     for route in ROUTES[platform]:
         if not any(r[1] == route for r in routes):
             errors.append(f"missing route {route}")
-    missing = {(r["metric"], r["state"], target) for target in routes for r in expected
-               if applies(platform, target[1], r["metric"])}
+    missing = {(r["metric"], r["state"], target) for target in routes for r in expected}
     results = []
     for index, row in enumerate(rows):
         name, state = row["metric"], row["state"]
@@ -366,10 +436,7 @@ def timings(platform, card, expected, errors):
             if current["p95"] > cap or (mid and median(map(exact, row["candidate"])) > mid):
                 errors.append(f"{label} absolute limit")
             for key in ("parent", "baseline"):
-                ref = stats[key]
-                if ref["n"] != current["n"]:
-                    errors.append(f"{label} unmatched {key}")
-                compare(row, current["p95"], ref["p95"], key, label, errors, timed=True)
+                compare(row, key, label, errors, timed=True)
         except (ValueError, KeyError) as exc:
             errors.append(f"{label} {exc}")
     errors.extend(f"missing {name} {state} {target}" for name, state, target in sorted(missing))
@@ -404,9 +471,6 @@ def review(root, bundle, review_hash, identity=None):
                 errors.append("missing or unknown platform fields")
             if platform != "Web" and card.get("oldest_supported") is not True:
                 errors.append("oldest supported physical device")
-            if not any(isinstance(bundle.get(p), dict) and bundle[p].get("high_refresh") is True
-                       for p in JOURNEYS):
-                errors.append("missing high refresh coverage")
             for key in ("reviewer", "pm"):
                 if not present(card.get(key)):
                     errors.append(key)
@@ -459,10 +523,13 @@ def review(root, bundle, review_hash, identity=None):
                     if any(type(row.get(k)) is not int or row[k] != 20 for k in ("clean", "attempts")):
                         errors.append(key)
             output["timings_ms"] = timings(platform, card, spec["timings"], errors)
-            verify_captures(root, bundle, platform, card, review_hash, owners, report)
+            output["verified_high_refresh"] = verify_captures(root, bundle, platform, card, review_hash, owners, report)
         except (KeyError, TypeError, AttributeError, OSError, ValueError, RuntimeError, OverflowError) as exc:
             errors.append(f"missing or malformed evidence ({type(exc).__name__})")
+    coverage = any(c.get("verified_high_refresh") and not c["blockers"] for c in report.values())
     for output in report.values():
+        if not coverage:
+            output["blockers"].append("missing high refresh coverage")
         output["decision"] = "Hold" if output["blockers"] else "Pass"
     return report
 

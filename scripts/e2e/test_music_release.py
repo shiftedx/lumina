@@ -44,13 +44,21 @@ class ReleaseCheck(unittest.TestCase):
             listed.append(name)
             manifest = dict(scope=scope, claim=claim, command="synthetic-test", fixture="synthetic",
                             seed="42", build="test", os="test", network="LAN", power_mode="normal",
-                            provenance="synthetic only", failures=[], candidate="a"*40,
+                            provenance="synthetic only", failures=[], candidate="a"*40, parent="c"*40, baseline="b"*40,
                             device=scope+"-1", release=True, physical=True, refresh_hz=120)
+            if scope == "Web":
+                manifest["cpu_slowdown"] = 4
             if "metric" in row:
                 manifest.update({k: row[k] for k in ("metric", "state", "route", "receiver")})
+            if claim.startswith(("timings/", "costs/")):
+                manifest["observations"] = {k: row[k] for k in ("candidate", "parent", "baseline")}
                 manifest["pair_order"] = {
                     key: ["candidate-first", "reference-first"] * (len(row[key]) // 2)
                     for key in ("parent", "baseline")}
+            elif claim == "checks/comparison":
+                manifest["observations"] = {k: card[k] for k in ("measurements", "incidents", "grid", "entries") if k in card}
+            elif claim.startswith(("tasks/", "focus/")):
+                manifest["observations"] = {k: v for k, v in row.items() if k != "artifact"}
             raw = json.dumps(manifest).encode()
             self.path.with_name(name).write_bytes(raw)
             row["artifact"] = name
@@ -73,7 +81,7 @@ class ReleaseCheck(unittest.TestCase):
                                         reduced_power_minutes=30, soak_minutes=30, release_soak_minutes=60,
                                         members=6)
             for cost in card["costs"].values():
-                cost.update(candidate=100, parent=100, baseline=100,
+                cost.update(candidate=[100]*30, parent=[100]*30, baseline=[100]*30,
                             paired_bootstrap_95_pct=dict(parent=[0, 0], baseline=[0, 0]))
             if platform == "Web":
                 for runs in card["grid"].values():
@@ -85,6 +93,8 @@ class ReleaseCheck(unittest.TestCase):
             index = shared.copy()
             self.approvals[platform] = dict(platform=platform, candidate=card["candidate"], pm="test",
                                             decision="Pass", captures=index)
+            for key, row in card["costs"].items():
+                capture(row, index, platform, f"costs/{key}")
             for key, row in card["checks"].items():
                 row.update(decision="Pass")
                 if key == "pm_record":
@@ -105,11 +115,24 @@ class ReleaseCheck(unittest.TestCase):
                     row[key] = [100] * (100 if row["metric"].startswith("search") else 30)
                 capture(row, index, platform, f"timings/{i}")
 
+    def rewrite(self, platform, row, edit):
+        path = self.path.with_name(row["artifact"])
+        data = json.loads(path.read_bytes())
+        edit(data)
+        path.write_text(json.dumps(data))
+        self.approvals[platform]["captures"][path.name] = hashlib.sha256(path.read_bytes()).hexdigest()
+
+    def sync_web(self, row):
+        fields = ("measurements", "incidents", "grid", "entries") if "decision" in row else (
+            "candidate", "parent", "baseline")
+        source = self.bundle["Web"] if "decision" in row else row
+        self.rewrite("Web", row, lambda data: data.update(observations={k: source[k] for k in fields}))
+
     def test_independent_veto(self):
         self.assertEqual(set(self.evaluate(0)), set(PLATFORMS))
         self.bundle["tvOS"]["focus"]["movie_requests"]["clean"] = 19
         result = self.evaluate()
-        self.assertEqual(result["tvOS"]["blockers"], ["movie_requests"])
+        self.assertIn("movie_requests", result["tvOS"]["blockers"])
         for platform in PLATFORMS[:-1]:
             self.assertFalse(result[platform]["blockers"])
 
@@ -150,6 +173,18 @@ class ReleaseCheck(unittest.TestCase):
             self.assertIn("second", str(result[platform]["blockers"]))
         self.assertIn("duplicate", str(result["Web"]["blockers"]))
 
+    def test_scenario_matrix_and_sampling_budget(self):
+        phone = self.bundle["iPhone"]
+        phone["timings"] = [row for row in phone["timings"] if not (
+            row["route"] == "bluetooth" and row["metric"] == "search_250000" and row["state"] == "cold")]
+        del self.bundle["tvOS"]["costs"]["lyrics_reduced_energy_joules"]
+        self.bundle["Web"]["grid"]["chromium_warm_backward"][0]["cpu_slowdown"] = 1
+        self.bundle["iPad"]["timings"][0]["candidate"] = [100]*1001
+        result = self.evaluate()
+        for platform, reason in (("iPhone", "missing search_250000 cold"), ("tvOS", "missing or unknown costs"),
+                                 ("Web", "GRID chromium_warm_backward"), ("iPad", "invalid or insufficient")):
+            self.assertIn(reason, str(result[platform]["blockers"]))
+
     def test_counts_and_missing_evidence(self):
         self.bundle["iPhone"]["tasks"]["call"]["unassisted"] = 10
         self.bundle["iPad"]["tasks"]["pointer"]["destructive"] = 1
@@ -160,7 +195,8 @@ class ReleaseCheck(unittest.TestCase):
     def test_tails_pairs_and_timeouts(self):
         rows = self.bundle["Web"]["timings"]
         rows[0]["candidate"][-1] = 500
-        self.assertEqual(self.evaluate(0)["Web"]["timings_ms"][0]["candidate"]["worst"], 500)
+        self.sync_web(rows[0])
+        self.assertEqual(self.evaluate()["Web"]["timings_ms"][0]["candidate"]["worst"], 500)
         rows[0]["candidate"][-2] = 101
         rows[1]["parent"] = [94]*30
         rows[2]["baseline"] = [94]*30
@@ -174,18 +210,20 @@ class ReleaseCheck(unittest.TestCase):
         self.bundle["iPad"]["incidents"]["dropped_samples"] = 1
         self.bundle["Web"]["entries"]["main_gzip_bytes"] += 1
         result = self.evaluate()
-        self.assertEqual(result["iPad"]["blockers"], ["dropped_samples"])
-        self.assertEqual(result["Web"]["blockers"], ["main_gzip_bytes"])
+        self.assertIn("dropped_samples", result["iPad"]["blockers"])
+        self.assertIn("main_gzip_bytes", result["Web"]["blockers"])
 
     def test_grid_all_directions_and_states(self):
         grid = self.bundle["Web"]["grid"]
-        grid["cold_forward"][0].update(fps=40, long_tasks=5)
+        grid["safari_cold_forward"][0].update(fps=40, long_tasks=5)
+        self.sync_web(self.bundle["Web"]["checks"]["comparison"])
         self.evaluate(0)
-        grid["cold_forward"][1]["fps"] = 54
-        grid["cold_backward"][1]["cards"] += 1
-        grid["warm_backward"].pop()
-        grid["warm_forward"][2]["visible_art"] = False
-        self.assertCountEqual(self.evaluate()["Web"]["blockers"], [f"GRID {k}" for k in grid])
+        grid["safari_cold_forward"][1]["fps"] = 54
+        grid["safari_cold_backward"][1]["cards"] += 1
+        grid["safari_warm_backward"].pop()
+        grid["safari_warm_forward"][2]["visible_art"] = False
+        self.sync_web(self.bundle["Web"]["checks"]["comparison"])
+        self.assertCountEqual(self.evaluate()["Web"]["blockers"], [f"GRID {k}" for k in grid if k.startswith("safari")])
 
     def test_shared_failure_blocks_all(self):
         self.bundle["shared"]["make_check"]["decision"] = "Hold"
@@ -197,12 +235,43 @@ class ReleaseCheck(unittest.TestCase):
         rows[1]["paired_bootstrap_95_pct"]["baseline"] = [3, 2]
         del rows[2]["paired_bootstrap_95_pct"]
         costs = self.bundle["Web"]["costs"]
-        costs["bytes"]["candidate"] = 106
+        costs["bytes"]["candidate"] = [106]*30
         costs["energy_joules"]["paired_bootstrap_95_pct"]["baseline"] = [False, 5]
         errors = str(self.evaluate()["Web"]["blockers"])
         for reason in ("0 input cold invalid", "1 input warm invalid", "2 first_lan_cold cold invalid",
                        "bytes regression", "energy_joules invalid"):
             self.assertIn(reason, errors)
+
+    def test_aligned_resampling_and_hidden_tail(self):
+        card = self.bundle["Web"]
+        for row in (card["timings"][0], card["costs"]["bytes"]):
+            for key in ("candidate", "parent", "baseline"):
+                row[key] = [10]*29 + [90]
+            self.sync_web(row)
+        self.evaluate(0)
+        for row in (card["timings"][0], card["costs"]["bytes"]):
+            row["baseline"][-1] = 10
+            self.sync_web(row)
+        errors = self.evaluate()["Web"]["blockers"]
+        for label in ("0 input cold", "bytes"):
+            self.assertIn(f"{label} invalid or inconclusive interval vs baseline [0.0, 800.0]", errors)
+        self.assertEqual(errors, self.evaluate()["Web"]["blockers"])
+
+    def test_raw_binding_with_rehashed_captures(self):
+        self.rewrite("Web", self.bundle["Web"]["timings"][0], lambda d: d.pop("observations"))
+        self.rewrite("tvOS", self.bundle["tvOS"]["timings"][0], lambda d: d.update(parent="d"*40))
+        self.bundle["iPad"]["costs"]["bytes"]["candidate"][0] = 99
+        self.bundle["iPhone"]["timings"][0]["parent"][0] = 99
+        for card in self.evaluate().values():
+            self.assertIn("manifest", str(card["blockers"]))
+
+    def test_unsubstantiated_high_refresh_blocks_every_platform(self):
+        for platform in PLATFORMS:
+            self.bundle[platform]["high_refresh"] = platform == "iPhone"
+            for row in self.bundle[platform]["timings"]:
+                self.rewrite(platform, row, lambda data: data.update(refresh_hz=60))
+        for card in self.evaluate().values():
+            self.assertIn("missing high refresh coverage", card["blockers"])
 
     def test_contradictory_pass(self):
         card = self.bundle["iPad"]
@@ -267,9 +336,11 @@ class ReleaseCheck(unittest.TestCase):
         row = card["timings"][0]
         row.update(candidate=[5.5]*30, baseline=[5]*30, parent=[5]*30,
                    paired_bootstrap_95_pct=dict(parent=[10, 10], baseline=[10, 10]))
-        card["costs"]["bytes"].update(candidate=105, paired_bootstrap_95_pct=dict(
+        card["costs"]["bytes"].update(candidate=[105]*30, paired_bootstrap_95_pct=dict(
             parent=[5, 5], baseline=[5, 5]))
         card["measurements"].update(retained_growth_mib=-1, buffered_mib=256)
+        for item in (row, card["costs"]["bytes"], card["checks"]["comparison"]):
+            self.sync_web(item)
         self.evaluate(0)
         row["candidate"][0] = 0
         card["costs"]["requests"]["parent"] = 100.5

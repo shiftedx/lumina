@@ -68,7 +68,16 @@ _SUMMARIES = {
 
 
 def summary(history: MusicQueueHistory) -> str | None:
-    return _SUMMARIES.get(history.change_kind or "")
+    return _SUMMARIES.get((history.change_kind or "").removesuffix("_edited"))
+
+
+def queue_edited(history: MusicQueueHistory) -> bool:
+    """Whether the current queue still contains a manual structural edit.
+
+    ``change_kind`` is the stored machine state. Do not infer this from the
+    localized presentation summary or deserialize the inverse on checkpoints.
+    """
+    return history.change_kind in {"move", "add", "remove", "policy_edited", "origin_edited", "edited"}
 
 
 def _change_kind(old: list[str], ids: list[str], policy_changed: bool) -> str:
@@ -104,7 +113,7 @@ def identity(ref: dict) -> tuple[str, str]:
 
 def record(db: Session, user: User, revision: int, old: list[dict], old_policy: str,
            refs: list[dict], policy: str, supplied: list[str | None] | None,
-           *, reset: bool = False) -> tuple[list[str], int, str | None]:
+           *, reset: bool = False) -> tuple[list[str], int, str | None, bool]:
     history = db.get(MusicQueueHistory, user.id, populate_existing=True)
     previous = None if reset else ids_for(history, revision - 1, len(old))
     if history is None:
@@ -138,6 +147,9 @@ def record(db: Session, user: User, revision: int, old: list[dict], old_policy: 
         if reset or previous is None or not _still_visible(db, user, set(before) - set(after)):
             history.inverse = history.change_kind = None
         else:
-            history.change_kind = _change_kind(previous, ids, old_policy != policy)
-            history.inverse = json.dumps({"ids": previous, "entries": old, "policy": old_policy})
-    return ids, history.generation, summary(history)
+            was_edited = queue_edited(history)
+            kind = _change_kind(previous, ids, old_policy != policy)
+            # Policy and provenance edits replace the undo action but preserve structural edits.
+            history.change_kind = kind + "_edited" if was_edited and kind in {"policy", "origin"} else kind
+            history.inverse = json.dumps({"ids": previous, "entries": old, "policy": old_policy, "edited": was_edited})
+    return ids, history.generation, summary(history), queue_edited(history)

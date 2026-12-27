@@ -89,6 +89,7 @@ class MusicListeningSessionResponse(MusicBody):
     occurrence_ids: list[str] | None = None
     queue_generation: int | None = None
     undo_summary: str | None = None
+    queue_edited: bool | None = None
     revision: int
     queue: list[MusicTrack]
     current_index: int | None
@@ -110,6 +111,7 @@ def _time(value) -> str | None:  # noqa: ANN001, ANN202
 def _response(value: ListeningSession) -> MusicListeningSessionResponse:
     return MusicListeningSessionResponse(
         occurrence_ids=value.occurrence_ids, queue_generation=value.queue_generation, undo_summary=value.undo_summary,
+        queue_edited=value.queue_edited,
         revision=value.revision, queue=value.queue, current_index=value.current_index,
         position_seconds=value.position_seconds, repeat=value.repeat, shuffle=value.shuffle,
         active_output=value.active_output, updated_at=_time(value.updated_at), removed_count=value.removed_count,
@@ -125,7 +127,7 @@ def _web_session(user: User = Depends(get_current_user), db: Session = Depends(g
     response = get_session(user, db)
     if response.occurrence_ids is None:
         # Preserve the original empty snapshot, including explicit null cursor fields.
-        return JSONResponse(response.model_dump(mode="json", exclude={"occurrence_ids", "queue_generation", "undo_summary"}))
+        return JSONResponse(response.model_dump(mode="json", exclude={"occurrence_ids", "queue_generation", "undo_summary", "queue_edited"}))
     return response
 
 

@@ -68,12 +68,51 @@ def test_session_round_trip_keeps_duplicates_and_intentional_rewind(listening_ap
     assert saved.status_code == 200
     first = saved.json()
     assert first["revision"] == 1
+    assert first["queue_edited"] is False
     assert [track["id"] for track in first["queue"]] == [TRACK_ONE, TRACK_TWO, TRACK_ONE]
     assert (first["current_index"], first["position_seconds"], first["repeat"], first["shuffle"]) == (2, 50, "all", True)
 
     rewound = client.put(URL, json=body(1, [TRACK_ONE, TRACK_TWO, TRACK_ONE], index=2, position=7, repeat="all", shuffle=True))
     assert rewound.status_code == 200
     assert (rewound.json()["revision"], rewound.json()["position_seconds"]) == (2, 7)
+
+
+def test_queue_edited_tracks_manual_structure_through_checkpoints_and_undo(listening_api) -> None:  # noqa: ANN001
+    client, _factory, _current = listening_api
+    initial = client.put(URL, json=body(0, [TRACK_ONE, TRACK_TWO])).json()
+    assert initial["queue_edited"] is False
+
+    moved = client.put(URL, json=body(1, [TRACK_TWO, TRACK_ONE], index=1)).json()
+    assert moved["queue_edited"] is True
+    checkpoint = client.put(URL, json=body(2, [TRACK_TWO, TRACK_ONE], index=1, position=7)).json()
+    assert checkpoint["queue_edited"] is True
+
+    undone = client.post(URL + "/undo", json={"base_revision": 3, "queue_generation": moved["queue_generation"]}).json()
+    assert undone["queue_edited"] is False
+
+    added = client.put(URL, json={
+        **body(4, [TRACK_ONE, TRACK_TWO, TRACK_ONE]),
+        "occurrence_ids": [*undone["occurrence_ids"], None],
+    }).json()
+    assert added["queue_edited"] is True
+    removed = client.put(URL, json={
+        **body(5, [TRACK_ONE]),
+        "occurrence_ids": [added["occurrence_ids"][0]],
+    }).json()
+    assert removed["queue_edited"] is True
+
+    policy = client.put(URL, json={
+        **body(6, [TRACK_ONE]), "unavailable_policy": "wait",
+        "entries": [{"kind": "track", "item_id": TRACK_ONE}], "entry_index": 0,
+    }).json()
+    assert policy["queue_edited"] and policy["undo_summary"] == "Changed waiting policy"
+    restored = client.post(URL + "/undo", json={"base_revision": 7, "queue_generation": policy["queue_generation"]}).json()
+    assert restored["queue_edited"] and restored["undo_summary"] is None
+    assert client.get(URL).json()["queue_edited"] is True
+
+    replaced = client.put(URL, json=body(8, [TRACK_TWO])).json()
+    assert replaced["queue_edited"] is False
+    assert client.get(URL).json()["queue_edited"] is False
 
 
 def test_generated_provenance_preserves_manual_occurrences_and_downgrades_on_legacy_rewrite(listening_api) -> None:  # noqa: ANN001

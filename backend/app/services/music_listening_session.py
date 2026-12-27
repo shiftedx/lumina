@@ -48,6 +48,7 @@ class ListeningSession:
     occurrence_ids: list[str] | None = None
     queue_generation: int | None = None
     undo_summary: str | None = None
+    queue_edited: bool | None = None
     retained: list[int] | None = None
 
 
@@ -214,14 +215,15 @@ class MusicListeningSessionService:
         except IndexError as error:
             raise MusicListeningSessionInvalid("Occurrence IDs must align with the queue") from error
         try:
-            ids, generation, summary = history.record(
+            ids, generation, summary, queue_edited = history.record(
                 self.db, user, session.revision, music_queue_entries.valid_refs(row.queue_entries),
                 row.unavailable_policy, music_queue_entries.valid_refs(session.entries),
                 session.unavailable_policy, aligned, reset=reset or bool(session.removed_count),
             )
         except ValueError as error:
             raise MusicListeningSessionInvalid(str(error)) from error
-        return replace(session, occurrence_ids=ids, queue_generation=generation, undo_summary=summary)
+        return replace(session, occurrence_ids=ids, queue_generation=generation, undo_summary=summary,
+                       queue_edited=queue_edited)
 
     def read(self, user: User) -> ListeningSession:
         """Read the current safe session, atomically pruning stored items that lost visibility."""
@@ -237,7 +239,7 @@ class MusicListeningSessionService:
                 ids = history.ids_for(state, session.revision, len(session.entries))
                 if state and ids is not None:
                     return replace(session, occurrence_ids=ids, queue_generation=state.generation,
-                                   undo_summary=history.summary(state))
+                                   undo_summary=history.summary(state), queue_edited=history.queue_edited(state))
                 # First access after upgrade or an unobserved older-binary write.
                 with write_transaction(self.db, name="music_queue_seed"):
                     row = self.db.get(MusicListeningSession, user.id, populate_existing=True)
@@ -429,5 +431,7 @@ class MusicListeningSessionService:
         row.unavailable_policy = restored.unavailable_policy
         row.updated_at = restored.updated_at
         state.occurrence_ids = json.dumps(prior["ids"])
-        state.inverse = state.change_kind = None
-        return replace(restored, occurrence_ids=prior["ids"], queue_generation=restored.revision)
+        state.inverse = None
+        state.change_kind = "edited" if prior.get("edited") is True else None
+        return replace(restored, occurrence_ids=prior["ids"], queue_generation=restored.revision,
+                       queue_edited=history.queue_edited(state))

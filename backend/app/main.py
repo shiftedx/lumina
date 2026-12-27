@@ -37,6 +37,7 @@ from app.routers import admin_media_server, connected_apps, device_pairing, jell
 from app.routers import two_factor as two_factor_routes
 from app.routers import household_transfer, jellyfin_history, plex_history, member_activity
 from app.services import omdb_ratings, title_metadata  # metadata workers
+from app.services.connected_apps import music_storage_id
 from app.services import member_access, provider_budget
 from app.services import resource_policy
 from app.services.storage_roots import mount_parents
@@ -1408,6 +1409,26 @@ def two_factor_sign_in(payload: TwoFactorSignInRequest, response: Response, requ
     return _complete_sign_in(db, request, response, user, remember_on_device=challenge.remember_on_device)
 
 
+def _browser_session_response(
+    db: Session, response: Response, user: User, *, csrf_token: str | None = None,
+) -> SessionResponse:
+    response.headers["Cache-Control"] = "no-store"
+    return SessionResponse(user=UserService(db).serialize_user(user), csrf_token=csrf_token,
+                           music_storage_id=music_storage_id(db, user))
+
+
+def _session_response(
+    db: Session, request: Request, response: Response, user: User, *, csrf_token: str | None = None,
+) -> SessionResponse | JSONResponse:
+    if getattr(request.state, "via_session", False):
+        return _browser_session_response(db, response, user, csrf_token=csrf_token)
+    # Connected and Basic clients keep their existing response shape. In
+    # particular, a local storage namespace is not a portable credential.
+    return JSONResponse(SessionResponse(user=UserService(db).serialize_user(user), csrf_token=csrf_token).model_dump(
+        mode="json", exclude={"music_storage_id"},
+    ))
+
+
 def _complete_sign_in(db: Session, request: Request, response: Response, user: User, *, remember_on_device: bool) -> SessionResponse:
     audit_log.info("login.success user=%s client=%s", user.id, client_ip(request))
     ring = read_ring(request)
@@ -1431,7 +1452,7 @@ def _complete_sign_in(db: Session, request: Request, response: Response, user: U
             if evicted not in joined:
                 revoke_token(db, evicted)
         apply_ring_cookie(response, joined)
-    return SessionResponse(user=UserService(db).serialize_user(user), csrf_token=csrf_token_for(token))
+    return _browser_session_response(db, response, user, csrf_token=csrf_token_for(token))
 
 
 @app.post("/api/session/logout", status_code=204)
@@ -1536,7 +1557,7 @@ def switch_session(payload: SessionSwitchRequest, request: Request, response: Re
     if current is not None and current.id == user.id:  # already this member (an owner included): nothing to do
         if changed:
             apply_ring_cookie(response, kept)
-        return SessionResponse(user=UserService(db).serialize_user(user), csrf_token=csrf_token_for(current_token))
+        return _browser_session_response(db, response, user, csrf_token=csrf_token_for(current_token))
     if user.role == "admin":  # a vault owner always proves their password; their entry is only a marker
         rate_limiter.check("session_login", ip_key)
         return _ring_refusal(401, "password_required", kept, changed)
@@ -1556,7 +1577,7 @@ def switch_session(payload: SessionSwitchRequest, request: Request, response: Re
         revoke_token(db, current_token)  # leaving an un-remembered member (or any vault owner) signs them out
     apply_session_cookie(response, session, token)
     apply_ring_cookie(response, kept)
-    return SessionResponse(user=UserService(db).serialize_user(user), csrf_token=csrf_token_for(token))
+    return _browser_session_response(db, response, user, csrf_token=csrf_token_for(token))
 
 
 @app.post("/api/session/forget", status_code=204)
@@ -1579,23 +1600,24 @@ def forget_device_member(payload: DeviceForgetRequest, request: Request, respons
 
 
 @app.get("/api/session/me", response_model=SessionResponse)
-def get_session(request: Request, current_user: User = Depends(get_current_user), db: Session = Depends(get_db, scope="function")) -> SessionResponse:
+def get_session(
+    request: Request, response: Response, current_user: User = Depends(get_current_user), db: Session = Depends(get_db, scope="function"),
+) -> SessionResponse | JSONResponse:
     session_id = request.cookies.get(settings.session_cookie_name)
-    return SessionResponse(
-        user=UserService(db).serialize_user(current_user),
-        csrf_token=csrf_token_for(session_id) if session_id else None,
-    )
+    return _session_response(db, request, response, current_user, csrf_token=csrf_token_for(session_id) if session_id else None)
 
 
 @app.put("/api/session/me", response_model=SessionResponse)
 def update_session(
     payload: UserSelfUpdateRequest,
+    request: Request,
+    response: Response,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db, scope="function"),
-) -> SessionResponse:
+) -> SessionResponse | JSONResponse:
     service = UserService(db)
     updated = service.update_current_user(current_user, payload)
-    return SessionResponse(user=service.serialize_user(updated))
+    return _session_response(db, request, response, updated)
 
 
 @app.post("/api/me/password", response_model=SessionResponse)
@@ -1621,7 +1643,7 @@ def change_my_password(
         session, token = create_app_session(db, current_user, request)
         apply_session_cookie(response, session, token)
         csrf_token = csrf_token_for(token)
-    return SessionResponse(user=service.serialize_user(current_user), csrf_token=csrf_token)
+    return _browser_session_response(db, response, current_user, csrf_token=csrf_token)
 
 
 @app.post("/api/password-reset/redeem", status_code=204, dependencies=[Depends(rate_limit_dependency("account_token_redeem"))])

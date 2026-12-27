@@ -12,6 +12,7 @@ import secrets
 import threading
 import time
 import uuid
+import weakref
 from collections import OrderedDict
 from dataclasses import dataclass
 from datetime import timedelta
@@ -38,6 +39,10 @@ if TYPE_CHECKING:
     from app.services.jellyfin import CredentialStreamFile
 
 audit_log = logging.getLogger("lumina.audit")
+_MUSIC_STORAGE_ID_LABEL = b"lumina:music-storage-id:v1\0"
+_MUSIC_STORAGE_KEY_LABEL = b"lumina:music-storage-id:v1:derive"
+_music_storage_keys: weakref.WeakKeyDictionary = weakref.WeakKeyDictionary()
+_music_storage_keys_lock = threading.Lock()
 
 
 def to_connected_app(record: DeviceToken, owner_display_name: str | None = None) -> ConnectedApp:
@@ -275,6 +280,20 @@ def jellyfin_server_key(db: Session) -> bytes:
 
 def jellyfin_server_id(db: Session) -> str:
     return hmac.new(jellyfin_server_key(db), _SERVER_ID_LABEL, hashlib.sha256).hexdigest()[:32]
+
+
+def music_storage_id(db: Session, user: User) -> str:
+    """An opaque, browser-only namespace for one install and member incarnation."""
+    bind = db.get_bind()
+    with _music_storage_keys_lock:
+        key = _music_storage_keys.get(bind)
+    if key is None:
+        derived = hmac.new(jellyfin_server_key(db), _MUSIC_STORAGE_KEY_LABEL, hashlib.sha256).digest()
+        with _music_storage_keys_lock:
+            key = _music_storage_keys.setdefault(bind, derived)
+    created = user.created_at.isoformat(timespec="microseconds")
+    message = _MUSIC_STORAGE_ID_LABEL + user.id.encode() + b"\0" + created.encode()
+    return hmac.new(key, message, hashlib.sha256).hexdigest()[:32]
 
 
 def require_jellyfin_enabled(db: Session = Depends(get_db, scope="function")) -> AppSettings:

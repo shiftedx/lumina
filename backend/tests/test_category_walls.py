@@ -15,7 +15,7 @@ from discovery_support import add_progress
 from support import make_user
 from title_support import (
     ALBUM, ALICE, ANIME_FILE, ANIME_MOVIE, ANIME_MOVIE_FILE, ANIME_SERIES, ARTIST, BOB, FILE, MOVIE, S1E1, S1E2,
-    SECRET_SERIES, SERIES, TRACKS, seed_gallery, seed_tree,
+    SECRET_SERIES, SERIES, TRACKS, add_file, seed_gallery, seed_tree, uid,
 )
 
 
@@ -130,45 +130,82 @@ def test_music_lists_by_type_and_stays_off_the_other_walls(walls) -> None:  # no
     assert [title["id"] for title in walls.get("/api/titles/next-up").json()] == [S1E2]
 
 
-def test_restricted_album_page_work_is_bounded_by_owned_items(walls) -> None:  # noqa: ANN001
+def test_restricted_music_pages_work_from_owned_items(walls) -> None:  # noqa: ANN001
     from app.models import MediaTitle, MemberAccess
     from app.routers.titles import list_titles
     from app.services import member_access
 
     with walls.db() as db:
-        db.add_all(MemberAccess(user_id=uid, sections=["movies"]) for uid in (ALICE, BOB))
-        db.add_all(MediaTitle(id=f"other-{i}", key=f"album:other-{i}", type="album", name="Other") for i in range(500))
+        empty_member, own_artist, own_album, direct_artist = uid(700), uid(701), uid(702), uid(703)
+        db.add(make_user(empty_member, username="music-empty"))
+        db.add_all(MemberAccess(user_id=user_id, sections=["movies"]) for user_id in (ALICE, BOB, empty_member))
+        db.add_all([
+            *(MediaTitle(id=f"other-album-{i}", key=f"album:other-{i}", type="album", name="Other") for i in range(500)),
+            *(MediaTitle(id=f"other-artist-{i}", key=f"artist:other-{i}", type="artist", name="Other") for i in range(500)),
+        ])
         db.commit()
 
-        def albums(user: User):  # noqa: ANN202
+        def page(user: User, type_: str):  # noqa: ANN202
             return list_titles(
-                type_="album", cursor=None, letter=None, limit=60, year_from=None, year_to=None, current_user=user, db=db,
+                type_=type_, cursor=None, letter=None, limit=60, year_from=None, year_to=None, current_user=user, db=db,
             )
 
+        empty = db.get_one(User, empty_member)
+        assert page(empty, "album").model_dump() == {
+            "items": [], "total": 0, "letters": [], "start_index": 0, "next_cursor": None,
+        }
+        assert page(empty, "artist").model_dump() == {
+            "items": [], "total": 0, "letters": [], "start_index": 0, "next_cursor": None,
+        }
+
+        db.add_all([
+            MediaTitle(id=own_artist, key="artist:bob", type="artist", name="Bob Artist"),
+            MediaTitle(id=own_album, key="album:bob/one", type="album", name="Bob Album", parent_id=own_artist),
+            MediaTitle(id=direct_artist, key="artist:direct", type="artist", name="Direct Artist"),
+        ])
+        add_file(db, walls.root, "Bob Music/Bob Artist/Bob Album/01.flac", item_id=uid(704), title_id=own_album,
+                 owner=BOB, title="Bob track", kind="track", duration=180)
+        add_file(db, walls.root, "Bob Music/Direct Artist/notes.flac", item_id=uid(705), title_id=direct_artist,
+                 owner=BOB, title="Direct artist note", kind="track", extra_type="behind", duration=180)
+        db.commit()
+
+        def bounded_page(user: User, type_: str):  # noqa: ANN202
+            steps = 0
+
+            def count_steps() -> int:
+                nonlocal steps
+                steps += 1000
+                return 0
+
+            connection = db.connection().connection.driver_connection
+            connection.set_progress_handler(count_steps, 1000)
+            try:
+                result = page(user, type_)
+            finally:
+                connection.set_progress_handler(None, 0)
+            return result, steps
+
         bob = db.get_one(User, BOB)
-        connection = db.connection().connection.driver_connection
-        steps = 0
+        albums, album_steps = bounded_page(bob, "album")
+        artists, artist_steps = bounded_page(bob, "artist")
+        assert [item.id for item in albums.items] == [own_album]
+        assert [item.id for item in artists.items] == [own_artist, direct_artist]
+        assert album_steps < 10_000 and artist_steps < 10_000
+        assert [item.id for item in page(db.get_one(User, ALICE), "album").items] == [ALBUM]
 
-        def count_steps() -> int:
-            nonlocal steps
-            steps += 1000
-            return 0
-
-        connection.set_progress_handler(count_steps, 1000)
-        try:
-            page = albums(bob)
-        finally:
-            connection.set_progress_handler(None, 0)
-        assert page.model_dump() == {"items": [], "total": 0, "letters": [], "start_index": 0, "next_cursor": None}
-        assert steps < 10000
-        assert [item.id for item in albums(db.get_one(User, ALICE)).items] == [ALBUM]
+        admin = make_user(uid(706), role="admin")
+        admin.__dict__[member_access.ACCESS_ATTR] = member_access.EffectiveAccess(sections=frozenset({"movies"}))
+        assert [item.id for item in page(admin, "album").items] == [ALBUM, own_album]
+        assert [item.id for item in page(admin, "artist").items] == [ARTIST, own_artist, direct_artist]
 
         restricted = member_access.carry_access(db, make_user(BOB), bob)
         db.get_one(MemberAccess, BOB).sections = ["music"]
         db.commit()
-        assert albums(restricted).items == []
+        assert [item.id for item in page(restricted, "album").items] == [own_album]
+        assert [item.id for item in page(restricted, "artist").items] == [own_artist, direct_artist]
 
-    assert ids(walls.get("/api/titles", member="bob", type="album").json()) == [ALBUM]
+    assert ids(walls.get("/api/titles", member="bob", type="album").json()) == [ALBUM, own_album]
+    assert ids(walls.get("/api/titles", member="bob", type="artist").json()) == [ARTIST, own_artist, direct_artist]
 
 
 # ---- Facets -------------------------------------------------------------------------------

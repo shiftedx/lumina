@@ -52,7 +52,9 @@ async function download(profile) {
     await page.getByRole('button', { name: new RegExp(`^Play 1\\. ${first}(?:,|$)`) }).click();
     await page.getByRole('region', { name: 'Music player' })
       .getByRole('button', { name: `Open listening room for ${first}`, exact: true }).click();
-    const room = page.getByRole('dialog', { name: 'Listening room' });
+    await page.getByRole('dialog', { name: 'Listening room' })
+      .getByRole('button', { name: 'Listening controls', exact: true }).click();
+    const room = page.getByRole('dialog', { name: 'Listening controls', exact: true });
     await room.getByRole('button', { name: 'Save album', exact: true }).click();
     await room.getByText('2 tracks are ready offline.', { exact: true }).waitFor();
     await page.goto(route);

@@ -7,6 +7,13 @@ const origin = new URL(fixture.serverURL);
 assert(origin.protocol === 'http:' && origin.hostname === '127.0.0.1' && fixture.musicHomeWaitRequestID, 'Use a disposable #343 server');
 const titleId = (id) => id.replace(/^(\w{8})(\w{4})(\w{4})(\w{4})(\w{12})$/, '$1-$2-$3-$4-$5');
 const browser = await chromium.launch({ channel: 'chrome', args: ['--disable-audio-output'] });
+async function openListeningControls(page) {
+  await page.getByRole('dialog', { name: 'Listening room', exact: true })
+    .getByRole('button', { name: 'Listening controls', exact: true }).click();
+  const controls = page.getByRole('dialog', { name: 'Listening controls', exact: true });
+  await expect(controls).toBeVisible();
+  return controls;
+}
 try {
   for (const viewport of [{ width: 390, height: 844 }, { width: 1440, height: 900 }]) {
     const context = await browser.newContext({ baseURL: origin.origin, viewport });
@@ -59,7 +66,7 @@ try {
       assert(replaced.entries.every((entry) => entry.provenance?.source === 'contextual_mix'));
       await expect(page.getByRole('button', { name: 'Pause music' }).first()).toBeVisible();
       await page.getByRole('button', { name: /^Open listening room for / }).click();
-      const room = page.getByRole('dialog', { name: 'Listening room' });
+      const room = await openListeningControls(page);
       await room.getByRole('button', { name: /^Track Radio for / }).click();
       await expect(page.getByRole('dialog', { name: /^Track Radio · / })).toBeVisible();
       await page.keyboard.press('Escape');

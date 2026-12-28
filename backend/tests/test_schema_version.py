@@ -137,3 +137,36 @@ def test_stamped_database_missing_a_live_trigger_is_refused_before_mutation(tmp_
     with pytest.raises(db_module.SchemaVersionError, match="trg_photo_face_index_insert"):
         _init(tmp_path, monkeypatch)
     assert database.read_bytes() == before
+
+
+def test_existing_44_queue_history_install_retries_and_preserves_unknown_shape(tmp_path, monkeypatch) -> None:  # noqa: ANN001
+    from sqlalchemy import event
+    from sqlalchemy.orm import Session
+
+    from app.services.music_queue_history import available
+
+    engine = _init(tmp_path, monkeypatch)
+    with engine.begin() as connection:
+        connection.exec_driver_sql("DROP TRIGGER music_queue_history_member_delete")
+        connection.exec_driver_sql("DROP TABLE music_queue_history")
+    db_module.validate_database_file(tmp_path / "app.db")
+
+    def interrupt(conn, cursor, statement, parameters, context, executemany):  # noqa: ANN001, ANN202
+        if "CREATE TABLE music_queue_history" in statement:
+            raise RuntimeError("interrupted")
+
+    event.listen(engine, "after_cursor_execute", interrupt)
+    with pytest.raises(RuntimeError, match="interrupted"):
+        db_module.init_db()
+    event.remove(engine, "after_cursor_execute", interrupt)
+    assert not inspect(engine).has_table("music_queue_history")
+    db_module.init_db()
+    with Session(engine) as db:
+        assert available(db)
+        db.execute(text("ALTER TABLE music_queue_history ADD COLUMN unknown TEXT"))
+        db.commit()
+    db_module.init_db()
+    with Session(engine) as db:
+        assert not available(db)
+        assert db.scalar(text("PRAGMA user_version")) == 44
+        assert db.scalar(text("SELECT count(*) FROM music_queue_history")) == 0

@@ -14,14 +14,22 @@ export default defineConfig({
         offline: resolve(__dirname, 'music-offline.html'),
       },
       output: {
-        // The ui/ and palette budgets are measured on their own chunks.
-        // The palette is the lazy CommandPalette entry chunk, named here rather than via manualChunks: a manual chunk
-        // drags every module it imports (api, gallery, luminaModel) into itself and the main bundle then loads it eagerly.
-        chunkFileNames: (chunk) => (chunk.facadeModuleId?.includes('/src/features/palette/CommandPalette') ? 'assets/palette-[hash].js' : 'assets/[name]-[hash].js'),
+        // Keep re-exported Lucide artwork with its consumers. Pulling every
+        // dependency of the icon adapter into a shared chunk bloats offline.
+        onlyExplicitManualChunks: true,
+        // Reserve the budgeted palette prefix for CommandPalette, not Lucide's palette icon.
+        chunkFileNames(chunk) {
+          if (chunk.facadeModuleId?.includes('/src/features/palette/CommandPalette')) return 'assets/palette-[hash].js';
+          if (chunk.name === 'palette') return 'assets/lucide-palette-[hash].js';
+          return 'assets/[name]-[hash].js';
+        },
         manualChunks(id) {
-          // React and lucide are shared by every chunk; without their own chunk Rollup puts them in `ui`
-          // (main.tsx imports ui first) and the ui budget would measure React instead of the primitives.
-          if (/\/node_modules\/(react|react-dom|scheduler|lucide-react)\//.test(id)) return 'vendor';
+          // Share one lazy music stylesheet across the catalog and listening room.
+          if (/\/src\/features\/music\/(music|musicCuration|musicPlaylists|player)\.css$/.test(id)) return 'music-styles';
+          if (/\/node_modules\/(react|react-dom|scheduler)\//.test(id)) return 'vendor';
+          // Field needs Eye without importing the app entry. Save is shared
+          // across lazy routes including Music and would add a first-play request.
+          if (id.includes('/node_modules/lucide-react/') && (!id.includes('/icons/') || /\/(eye|save)\.js$/.test(id))) return 'vendor';
           // The application-wide compatibility surface is shared by every route. Keep it distinct from
           // primitive implementation cost, while the SVG geometry remains a separately cached asset.
           if (id.includes('/src/luminaIcons.tsx') || id.includes('/src/ui/lumina-media-sprite.svg')) return 'icons';

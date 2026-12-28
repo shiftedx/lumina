@@ -2,8 +2,9 @@ import { expect, test } from '@playwright/test';
 
 import { SYNTHETIC_MEDIA_BASE64 } from './synthetic-media';
 
-const OWNER_A = 'offline-owner-a';
-const OWNER_B = 'offline-owner-b';
+// These are opaque values returned by the authenticated session, not member IDs.
+const STORAGE_A = 'a'.repeat(32);
+const STORAGE_B = 'b'.repeat(32);
 const PRODUCTION_URL = process.env.MUSIC_OFFLINE_PRODUCTION_URL?.replace(/\/$/, '');
 async function waitForShell(page: import('@playwright/test').Page) {
   await page.evaluate(async () => {
@@ -25,7 +26,7 @@ async function waitForShell(page: import('@playwright/test').Page) {
 }
 
 async function seedOfflineTracks(page: import('@playwright/test').Page, longFirst = false) {
-  await page.evaluate(async ({ audioBase64, longFirst }) => {
+  await page.evaluate(async ({ audioBase64, longFirst, storageA, storageB }) => {
     const bytes = Uint8Array.from(atob(audioBase64), (value) => value.charCodeAt(0));
     const open = indexedDB.open('lumina-music-offline', 1);
     const database = await new Promise<IDBDatabase>((resolve, reject) => {
@@ -36,17 +37,18 @@ async function seedOfflineTracks(page: import('@playwright/test').Page, longFirs
       open.onsuccess = () => resolve(open.result);
       open.onerror = () => reject(open.error);
     });
-    const save = (owner: string, id: string, title: string, duration = 1.5) => new Promise<void>((resolve, reject) => {
+    const save = (storageId: string, id: string, title: string, duration = 1.5) => new Promise<void>((resolve, reject) => {
       const transaction = database.transaction('tracks', 'readwrite');
       transaction.objectStore('tracks').put({
-        key: `${owner}:${id}`,
-        owner,
+        key: `${storageId}:${id}`,
+        owner: storageId,
+        storageScope: 2,
         track: {
-          id, title, artist: 'Offline Artist', album_artist: 'Offline Artist', album: 'Offline Album', album_id: null,
+          id, title, artist: 'Offline Artist', album_artist: 'Offline Artist', album: 'Offline Album', album_id: 'synthetic-album',
           artist_id: null, number: 1, disc: 1, duration, artwork_url: null, audio_url: `/api/music/tracks/${id}/audio`,
           codec: 'opus', sample_rate: 48_000, bit_depth: null, channels: 1, gain_db: null, genres: [], edited: false,
         },
-        audio: bytes.buffer.slice(0),
+        audio: id === 'damaged' ? new ArrayBuffer(0) : bytes.buffer.slice(0),
         artwork: null,
         lyrics: { plain: `${title} cached lyrics`, cues: [{ start: 0, text: `${title} cached lyrics` }], source: 'Saved with track', instrumental: false },
         savedAt: Date.now(),
@@ -55,14 +57,16 @@ async function seedOfflineTracks(page: import('@playwright/test').Page, longFirs
       transaction.onerror = () => reject(transaction.error);
       transaction.onabort = () => reject(transaction.error);
     });
-    await save('offline-owner-a', 'track-a', 'Offline One', longFirst ? 60 * 60 : 1.5);
-    await save('offline-owner-b', 'track-b', 'Offline Two');
-    localStorage.setItem('lumina:music:offline-owner', 'offline-owner-a');
+    if (longFirst) await save(storageA, 'damaged', 'Missing audio');
+    else await save(storageA, 'sibling', 'Saved sibling');
+    await save(storageA, 'track-a', 'Offline One', longFirst ? 60 * 60 : 1.5);
+    await save(storageB, 'track-b', 'Offline Two');
+    localStorage.setItem('lumina:music:offline-storage-v2', JSON.stringify({ version: 2, storageId: storageA }));
     database.close();
-  }, { audioBase64: SYNTHETIC_MEDIA_BASE64, longFirst });
+  }, { audioBase64: SYNTHETIC_MEDIA_BASE64, longFirst, storageA: STORAGE_A, storageB: STORAGE_B });
 }
 
-test('reloads the standalone offline entry, plays saved audio, and never shows another owner', async ({ page, context }) => {
+test('reloads the standalone offline entry, plays saved audio, and never shows another storage scope', async ({ page, context }) => {
   await page.goto('/music-offline.html');
   await expect(page.getByRole('heading', { name: 'Offline listening' })).toBeVisible();
   await waitForShell(page);
@@ -81,6 +85,9 @@ test('reloads the standalone offline entry, plays saved audio, and never shows a
   await expect(page.getByRole('button', { name: 'Play Offline One' })).toBeVisible();
   await expect(page.getByText('Offline Two', { exact: true })).toHaveCount(0);
 
+  await expect(page.getByText(/1 playable .* 1 unavailable/)).toBeVisible();
+  await expect(page.getByText(/Missing audio .*partial album/)).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Play Missing audio' })).toHaveCount(0);
   await page.getByRole('button', { name: 'Play Offline One' }).click();
   await expect(page.getByRole('button', { name: 'Pause music' })).toBeVisible({ timeout: 15_000 });
   await expect(page.getByText(/Streaming saved source/)).toBeVisible();
@@ -132,9 +139,37 @@ test('built shell recursively caches hashed dependencies and remains usable with
   await expect(page.getByText(/could not (?:finish preparing|be prepared)/i)).toHaveCount(0);
   await expect(page.locator('.offline-wordmark img')).toHaveJSProperty('naturalWidth', 56);
 
+  await page.getByRole('button', { name: 'Remove Saved sibling' }).click();
+  await expect(page.getByRole('button', { name: 'Play Saved sibling' })).toHaveCount(0);
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await expect(page.getByRole('button', { name: 'Play Offline One' })).toContainText('partial album');
+  await expect(page.getByRole('button', { name: 'Play Saved sibling' })).toHaveCount(0);
   await page.getByRole('button', { name: 'Play Offline One' }).click();
   await expect(page.getByRole('button', { name: 'Pause music' })).toBeVisible({ timeout: 15_000 });
   await page.getByRole('button', { name: 'Remove Offline One' }).click();
   await expect(page.getByRole('button', { name: 'Play Offline One' })).toHaveCount(0);
   await expect(page.getByText('Offline Two', { exact: true })).toHaveCount(0);
+});
+
+test('a fresh disconnected tab drops saved playback on sign-out and reconnects under the next storage scope', async ({ page, context }) => {
+  await page.goto('/music-offline.html');
+  await waitForShell(page);
+  await seedOfflineTracks(page, true);
+  await context.setOffline(true);
+  const cold = await context.newPage();
+  await cold.goto(page.url(), { waitUntil: 'domcontentloaded' });
+  await cold.getByRole('button', { name: 'Play Offline One' }).click();
+  await expect(cold.getByRole('button', { name: 'Pause music' })).toBeVisible({ timeout: 15_000 });
+  await page.evaluate(() => localStorage.removeItem('lumina:music:offline-storage-v2'));
+  await expect(cold.getByRole('heading', { name: 'No playable tracks' })).toBeVisible();
+  await expect(cold.getByRole('button', { name: 'Pause music' })).toHaveCount(0);
+  await cold.reload({ waitUntil: 'domcontentloaded' });
+  await expect(cold.getByRole('heading', { name: 'No playable tracks' })).toBeVisible();
+  await context.setOffline(false);
+  await page.evaluate((storageId) => localStorage.setItem(
+    'lumina:music:offline-storage-v2', JSON.stringify({ version: 2, storageId }),
+  ), STORAGE_B);
+  await expect(cold.getByRole('button', { name: 'Play Offline Two' })).toBeVisible();
+  await expect(cold.getByText(/Offline One/)).toHaveCount(0);
+  await expect(cold.getByRole('button', { name: 'Pause music' })).toHaveCount(0);
 });

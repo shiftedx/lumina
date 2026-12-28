@@ -1,3 +1,4 @@
+import AVFoundation
 import CryptoKit
 import Foundation
 import Observation
@@ -31,13 +32,34 @@ import Observation
     public private(set) var downloadStates = [String: DownloadState]()
     public private(set) var errorMessage: String?
     /// Metadata snapshot reconciled on refresh; opening media still revalidates the actual file.
-    public var downloadedItems: [MediaItem] { entries.map(\.item) }
+    public var downloadedItems: [MediaItem] { entries.compactMap { unavailableIDs.contains($0.item.id) ? nil : $0.item } }
+    private var unavailableIDs = Set<String>()
+
+    public var savedAudioDetails: [String: String] {
+        let playable = Set(downloadedItems.filter(\.isAudio).map(\.id))
+        let partial = Set(entries.compactMap { entry -> String? in
+            guard entry.item.isAudio else { return nil }
+            let missing = entry.removedIDs?.contains { !playable.contains($0) } == true
+            return missing || unavailableIDs.contains(entry.item.id) ? entry.item.albumID : nil
+        })
+        var details = [String: String]()
+        for entry in entries where entry.item.isAudio && !unavailableIDs.contains(entry.item.id) {
+            let format = entry.quality ?? (entry.filename as NSString).pathExtension.uppercased()
+            let delivery = entry.compatible == true ? "Compatible · " : ""
+            let suffix = entry.item.albumID.map { partial.contains($0) } == true ? " · Partial album" : ""
+            details[entry.item.id] = "\(delivery)\(format) · \(entry.bytes) bytes\(suffix)"
+        }
+        return details
+    }
     public var pendingItems: [MediaItem] { knownItems.filter { downloadStates[$0.id] != .downloaded } }
 
     private struct Entry: Codable {
         let item: MediaItem
         let filename: String
         let bytes: Int64
+        var removedIDs: Set<String>? = nil
+        var quality: String? = nil
+        var compatible: Bool? = nil
         var artworkFilename: String? = nil
         /// Stored separately so older manifests remain decodable and no credentials or server state are retained.
         var resumeSeconds: Double? = nil
@@ -60,6 +82,7 @@ import Observation
     @ObservationIgnored private var owner: String?
     @ObservationIgnored private var origin: URL?
     @ObservationIgnored private var accessToken: String?
+    @ObservationIgnored private var deviceID: String?
     @ObservationIgnored private var generation = UUID()
     @ObservationIgnored private var jobs = [Job]()
     @ObservationIgnored private var active: Job?
@@ -88,13 +111,15 @@ import Observation
     /// A retained authenticated session can open its downloads without contacting the server.
     public func configure(session: LuminaSession?) {
         let nextOwner = session.map(Self.ownerKey)
-        accessToken = session?.accessToken
-        guard nextOwner != owner else { refresh(); return }
+        guard nextOwner != owner || accessToken != session?.accessToken || deviceID != session?.deviceID else { refresh(); return }
         cancelAll()
         generation = UUID()
+        accessToken = session?.accessToken
+        deviceID = session?.deviceID
         owner = nextOwner
         origin = session?.serverURL
         entries = []
+        unavailableIDs.removeAll()
         knownItems = []
         downloadStates = [:]
         usedBytes = 0
@@ -118,8 +143,9 @@ import Observation
             refresh()
         } catch {
             entries = []
+            unavailableIDs.removeAll()
             knownItems = []
-            errorMessage = "Saved downloads could not be read. Clear downloads to recover storage."
+            errorMessage = "Download history unknown. Reopen Downloads to check device storage."
             updateUsedBytes()
         }
     }
@@ -187,7 +213,16 @@ import Observation
         if let filename = entries.first(where: { $0.item.id == id })?.artworkFilename, let url = safeURL(filename) {
             try? FileManager.default.removeItem(at: url)
         }
+        if let removed = entries.first(where: { $0.item.id == id && $0.item.isAudio }),
+           let album = removed.item.albumID,
+           let index = entries.firstIndex(where: { $0.item.id != id && $0.item.isAudio && $0.item.albumID == album }) {
+            var gaps = entries[index].removedIDs ?? []
+            gaps.formUnion(removed.removedIDs ?? [])
+            gaps.insert(id)
+            entries[index].removedIDs = gaps
+        }
         entries.removeAll { $0.item.id == id }
+        unavailableIDs.remove(id)
         knownItems.removeAll { $0.id == id }
         downloadStates.removeValue(forKey: id)
         saveOrReport()
@@ -201,6 +236,7 @@ import Observation
         do {
             if FileManager.default.fileExists(atPath: directory.path) { try FileManager.default.removeItem(at: directory) }
             entries = []
+            unavailableIDs.removeAll()
             knownItems = []
             downloadStates = [:]
             errorMessage = nil
@@ -240,23 +276,33 @@ import Observation
 
     /// tvOS may purge caches at any time; callers can reconcile when opening the download list.
     public func refresh() {
-        let missingEntries = entries.filter { existingURL($0) == nil }
-        let missing = missingEntries.map(\.item.id)
-        // The system already purged these audio files; remove their now-unaddressable artwork.
-        for entry in missingEntries {
-            if let filename = entry.artworkFilename, let url = safeURL(filename) { try? FileManager.default.removeItem(at: url) }
-        }
-        entries.removeAll { missing.contains($0.item.id) }
-        for id in missing { downloadStates[id] = .failed("This download is no longer on the device. Download it again.") }
+        // Keep the manifest row for retry across launches, even after a cache purge.
+        unavailableIDs.removeAll(keepingCapacity: true)
         var missingArtwork = false
         for index in entries.indices {
+            let entry = entries[index]
+            let id = entry.item.id
+            guard existingURL(entry) != nil else {
+                unavailableIDs.insert(id)
+                if let filename = entry.artworkFilename, let url = safeURL(filename) {
+                    try? FileManager.default.removeItem(at: url)
+                    entries[index].artworkFilename = nil
+                    missingArtwork = true
+                }
+                switch downloadStates[id] {
+                case .queued, .downloading, .cancelled, .failed: break
+                default:
+                    downloadStates[id] = .failed("Unavailable. The file may have been evicted or damaged. Reconnect and download again.")
+                }
+                continue
+            }
             downloadStates[entries[index].item.id] = .downloaded
             if entries[index].artworkFilename != nil, existingArtworkURL(entries[index]) == nil {
                 entries[index].artworkFilename = nil
                 missingArtwork = true
             }
         }
-        if !missing.isEmpty || missingArtwork { saveOrReport() }
+        if missingArtwork { saveOrReport() }
         updateUsedBytes()
     }
 
@@ -436,8 +482,20 @@ import Observation
                 if job.artwork {
                     guard let index = entries.firstIndex(where: { $0.item.id == job.item.id }) else { throw CancellationError() }
                     entries[index].artworkFilename = filename
-                } else { entries.append(Entry(item: job.item, filename: filename, bytes: file.bytes)) }
+                } else {
+                    entries.removeAll { $0.item.id == job.item.id }
+                    let compatible = job.request.url?.query(percentEncoded: false)?.split(separator: "&").contains("format=wav")
+                    let gaps = previousEntries.first { $0.item.id == job.item.id && $0.item.albumID == job.item.albumID }?.removedIDs
+                    entries.append(Entry(item: job.item, filename: filename, bytes: file.bytes,
+                                         removedIDs: gaps, quality: file.quality, compatible: compatible))
+                }
                 try save()
+                if !job.artwork, unavailableIDs.remove(job.item.id) != nil,
+                   let previous = previousEntries.first(where: { $0.item.id == job.item.id }),
+                   let old = safeURL(previous.filename), old != target,
+                   (try? old.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true {
+                    try? FileManager.default.removeItem(at: old)
+                }
                 if job.artwork, let previousArtwork, let old = safeURL(previousArtwork) { try? FileManager.default.removeItem(at: old) }
             } catch {
                 entries = previousEntries
@@ -477,7 +535,7 @@ private func offlineSameOrigin(_ left: URL, _ right: URL) -> Bool {
 
 /// URLSession writes media to disk; delegate state is serialized and cancellation is lock-protected.
 private final class OfflineTransfer: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
-    struct File: Sendable { let url: URL; let bytes: Int64; let fileExtension: String }
+    struct File: Sendable { let url: URL; let bytes: Int64; let fileExtension: String; let quality: String? }
     static let audioTypes = ["audio/mp4": "m4a", "audio/mpeg": "mp3", "audio/flac": "flac", "audio/x-flac": "flac",
                              "audio/aac": "aac", "audio/wav": "wav", "audio/x-wav": "wav", "audio/aiff": "aiff",
                              "audio/ogg": "ogg", "audio/opus": "opus"]
@@ -556,7 +614,13 @@ private final class OfflineTransfer: NSObject, URLSessionDownloadDelegate, @unch
             guard response.expectedContentLength < 0 || response.expectedContentLength == size else { throw OfflineFailure.response }
             if let failure = lock.withLock({ failure }) { throw failure }
             try FileManager.default.moveItem(at: location, to: destination)
-            lock.withLock { file = File(url: destination, bytes: size, fileExtension: fileExtension) }
+            // Probe the delivered file on the download delegate queue, including converted PCM.
+            var quality: String?
+            if types == Self.audioTypes, let audio = try? AVAudioFile(forReading: destination) {
+                let format = MusicAudioFormat(audio.fileFormat)
+                quality = "\(format.summary) · \(format.channels) ch"
+            }
+            lock.withLock { file = File(url: destination, bytes: size, fileExtension: fileExtension, quality: quality) }
         } catch { lock.withLock { failure = error } }
     }
 

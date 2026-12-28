@@ -50,8 +50,8 @@ const navigation: ServerNavigation = { categories: ['movies', 'tv', 'anime', 'mu
 const noop = vi.fn();
 
 describe('surface preload', () => {
-  it('keeps unrelated surface chunks off a direct Books startup', async () => {
-    preloadLikelySurfaces('/books/read/book-1');
+  it.each(['/books/read/book-1', '/audio', '/audio/title/album-1', '/photos'])('keeps unrelated surface chunks off a direct %s startup', async path => {
+    preloadLikelySurfaces(path);
     await Promise.resolve();
     expect(chunks.titlePage).not.toHaveBeenCalled();
   });

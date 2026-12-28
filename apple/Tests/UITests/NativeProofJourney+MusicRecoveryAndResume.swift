@@ -52,6 +52,18 @@ extension NativeProofJourney {
         #if os(iOS)
         XCTAssertTrue(waitUntil(timeout: 5) { self.element("audioPlayPauseButton").label == "Play" },
                       "Playback must pause before changing listening options.")
+        let pausedAtQuality = try waitForPlaybackValue(element("playbackTime"), timeout: 5) { _ in true }
+        try revealMusicControl(element("audioQualityButton"))
+        try activateMediaControl(element("audioQualityButton"))
+        try waitForExistence(element("audioPlaybackFormat"), timeout: 10, named: "paused delivery format")
+        XCTAssertTrue(element("audioSourceQuality").exists)
+        let receiver = element("audioReceiverQuality")
+        if !receiver.exists { application!.swipeUp() }
+        try waitForExistence(receiver, timeout: 5, named: "receiver evidence")
+        XCTAssertTrue(receiver.label.contains("Unknown"))
+        try activate(menuAction("Done"))
+        let afterQuality = try waitForPlaybackValue(element("playbackTime"), timeout: 5) { _ in true }
+        XCTAssertEqual(afterQuality, pausedAtQuality, accuracy: 0.25)
         if usesWideAudioLayout {
             let close = element("closePlayerButton")
             try waitForHittable(close, timeout: 15, named: "wide player close")
@@ -133,8 +145,12 @@ extension NativeProofJourney {
         application!.activate()
         try waitForExistence(element("audioPlayerStage"), timeout: 20, named: "paused queue after background flush")
         let pausedAfterBackground = try waitForPlaybackValue(element("playbackTime"), timeout: 5) { _ in true }
-        XCTAssertLessThanOrEqual(pausedAfterBackground, pausedBeforeBackground + 0.5,
-                                 "Backgrounding resumed the paused queue before it could be restored.")
+        XCTAssertEqual(pausedAfterBackground, pausedBeforeBackground, accuracy: 0.25,
+                       "Returning to the app must preserve the manually paused position.")
+        try await Task.sleep(for: .seconds(1))
+        let settled = try waitForPlaybackValue(element("playbackTime"), timeout: 5) { _ in true }
+        XCTAssertEqual(settled, pausedAfterBackground, accuracy: 0.25,
+                       "A delayed activation callback resumed the manually paused queue.")
         XCTAssertEqual(currentAudioTitle(), fixture.audioTrackTitle)
         // Pause is a user action. Its saved queue survives relaunch, but the
         // compact control is intentionally absent until the user resumes.
@@ -222,6 +238,7 @@ extension NativeProofJourney {
         }) else {
             throw ProofFailure.ui("Choosing the server queue did not retain the paused player with its selected track")
         }
+        let restoredClock = try waitForPlaybackValue(element("playbackTime"), timeout: 10) { abs($0 - 12) <= 1 }
         try revealMusicControl(element("audioQueueButton"))
         try activate(element("audioQueueButton"))
         try waitForExistence(element("audioQueueScreen"), timeout: 15, named: "server queue with duplicate tracks")
@@ -230,6 +247,9 @@ extension NativeProofJourney {
         guard waitUntil(timeout: 10, condition: { duplicateRows.count == 2 }) else {
             throw ProofFailure.ui("Duplicate queue entries did not keep distinct stable identities.")
         }
+        let beforeMove = try await api.musicJSON(identity: identity, path: "session") as? [String: Any]
+        let order = try XCTUnwrap(beforeMove?["occurrence_ids"] as? [String])
+        guard order.count == 3 else { throw ProofFailure.ui("Expected three queue occurrences.") }
         let duplicateIDs = Set(duplicateRows.allElementsBoundByIndex.map(\.identifier))
         #if os(tvOS)
         let queueActions = element("audioQueueScreen").buttons.containing(
@@ -243,7 +263,34 @@ extension NativeProofJourney {
         try activate(menuAction("Move down"))
         XCTAssertEqual(Set(duplicateRows.allElementsBoundByIndex.map(\.identifier)), duplicateIDs,
                        "Reordering must preserve both duplicate occurrence identities.")
+        let undo = element("audioQueueUndoMove")
+        try waitForExistence(undo, timeout: 10, named: "Undo duplicate move")
+        XCTAssertTrue(waitUntil(timeout: 10) { undo.isEnabled && undo.label.contains("Reordered queue") })
+        let moved = try await api.musicJSON(identity: identity, path: "session") as? [String: Any]
+        XCTAssertEqual(moved?["occurrence_ids"] as? [String], [order[0], order[2], order[1]])
+        try activate(undo)
+        let confirmation = element("audioQueueMessage")
+        guard waitUntil(timeout: 10, condition: {
+            !undo.exists && confirmation.exists && confirmation.label == "Queue edit undone."
+        }) else {
+            throw ProofFailure.ui("The queue still offers Undo after reversing the move.")
+        }
+        let undone = try await api.musicJSON(identity: identity, path: "session") as? [String: Any]
+        XCTAssertEqual(undone?["occurrence_ids"] as? [String], order)
+        XCTAssertEqual(undone?["current_index"] as? Int, 0)
+        XCTAssertEqual(try XCTUnwrap(undone?["position_seconds"] as? Double),
+                       try XCTUnwrap(beforeMove?["position_seconds"] as? Double), accuracy: 0.1)
+        XCTAssertNil(undone?["undo_summary"] as? String)
+        XCTAssertEqual(Set(duplicateRows.allElementsBoundByIndex.map(\.identifier)), duplicateIDs)
+        try activate(queueActions.element(boundBy: 0))
+        try activate(menuAction("Move down"))
+        try waitForExistence(undo, timeout: 10, named: "second duplicate move")
         try activate(element("audioQueueDoneButton"))
+        XCTAssertTrue(disappears(element("audioQueueScreen"), timeout: 10))
+        XCTAssertEqual(currentAudioTitle(), fixture.audioSecondTrackTitle)
+        XCTAssertEqual(element("audioPlayPauseButton").label, "Play")
+        XCTAssertEqual(try waitForPlaybackValue(element("playbackTime"), timeout: 5) { _ in true },
+                       restoredClock, accuracy: 0.5, "Editing duplicate entries must preserve the paused clock.")
         #if os(iOS)
         if usesWideAudioLayout {
             try activate(element("audioNextButton"))
@@ -436,9 +483,18 @@ extension NativeProofJourney {
             guard focus(artwork, timeout: 15) else {
                 throw ProofFailure.ui("The Siri Remote could not focus the music artwork before entering its control rail.")
             }
-            let queueOffset = element("audioQueueButton").isEnabled ? 0 : 1
-            let presses = railIndex + 1 - min(railIndex, queueOffset)
-            for _ in 0..<presses { XCUIRemote.shared.press(.down) }
+            // The production player uses an L-shaped route: artwork → Queue
+            // with Down, then Queue → Play → Repeat → Stop with Right.
+            let firstRailIndex = element("audioQueueButton").isEnabled ? 0 : 1
+            guard railIndex >= firstRailIndex else {
+                throw ProofFailure.ui("The requested music control \(control.identifier) is unavailable in this queue.")
+            }
+            XCUIRemote.shared.press(.down)
+            let firstRailControl = element(railOrder[firstRailIndex])
+            guard waitUntil(timeout: 8, condition: { firstRailControl.hasFocus }) else {
+                throw ProofFailure.ui("The Siri Remote could not enter the music control rail from the artwork.")
+            }
+            for _ in 0..<(railIndex - firstRailIndex) { XCUIRemote.shared.press(.right) }
             guard waitUntil(timeout: 8, condition: { control.hasFocus }) else {
                 throw ProofFailure.ui("The Siri Remote could not reach the music control \(control.identifier) through its ordered rail.")
             }
@@ -559,7 +615,7 @@ extension NativeProofJourney {
             // The library helper accepts 44 visible points. A phone can still
             // clip the center of a tall album card at the bottom of the grid.
             let bounds = container.frame.intersection(try applicationViewport())
-            if !bounds.contains(control.frame), control.frame.height <= bounds.height {
+            if !bounds.contains(CGPoint(x: control.frame.midX, y: control.frame.midY)), control.frame.height <= bounds.height {
                 try scrollLibrary(container, up: control.frame.midY >= bounds.midY)
             }
         }

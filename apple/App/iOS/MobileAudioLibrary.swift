@@ -13,6 +13,16 @@ struct AudioLibraryView: View {
     @State private var searchVisible = false
     @State private var showingBrowse = false
 
+    @State private var restoredOwner: String?
+
+    private func choose(_ destination: MusicBrowseKind?) {
+        if let destination { kind = destination }
+        showingBrowse = destination != nil
+        if let owner = store.music.sessionIdentity {
+            LuminaPreferences.defaults.set(destination?.rawValue, forKey: "music.browse." + owner)
+        }
+    }
+
     private var featuredAlbum: MediaItem? {
         guard kind == .albums, searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
         return store.audioItems.first { $0.type == "MusicAlbum" }
@@ -20,15 +30,29 @@ struct AudioLibraryView: View {
 
     var body: some View {
         Group {
-            if store.music.homeCapability == .available && !showingBrowse {
-                NativePhoneMusicHome(store: store) { showingBrowse = true }
-            } else {
+            if store.music.homeCapability == .available && (!showingBrowse || store.isOffline) {
+                NativePhoneMusicHome(store: store) { choose(kind) }
+            } else if restoredOwner == store.music.sessionIdentity {
                 browseBody
+            } else {
+                ProgressView("Loading music…")
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(LuminaTheme.paper)
+                    .accessibilityIdentifier("audioLoadingScreen")
             }
         }
         .accessibilityIdentifier("audioScreen")
         .task(id: "\(store.music.sessionIdentity ?? ""):\(store.isOffline)") {
-            showingBrowse = false
+            let owner = store.music.sessionIdentity
+            if restoredOwner != owner {
+                let saved = owner.flatMap { LuminaPreferences.defaults.string(forKey: "music.browse." + $0) }
+                    .flatMap { MusicBrowseKind(rawValue: $0) }
+                kind = saved ?? .albums
+                showingBrowse = saved != nil
+                searchText = ""
+                searchVisible = false
+                restoredOwner = owner
+            }
             if store.isOffline {
                 await store.music.refreshOfflineHome(isDownloaded: { store.offline.localURL(for: $0) != nil })
             } else {
@@ -38,18 +62,28 @@ struct AudioLibraryView: View {
         }
     }
 
+    private var gridItems: [MediaItem] {
+        guard let hero = featuredAlbum else { return store.audioItems }
+        return store.audioItems.filter { $0.id != hero.id }
+    }
+
     private var browseBody: some View {
         GeometryReader { geometry in
         ScrollView {
             VStack(alignment: .leading, spacing: 24) {
+                if UIDevice.current.userInterfaceIdiom == .pad {
+                    browsePicker.pickerStyle(.segmented)
+                        .frame(maxWidth: 480)
+                        .padding(.top, featuredAlbum == nil ? 0 : geometry.safeAreaInsets.top + 12)
+                }
                 if let album = featuredAlbum {
                     NavigationLink(value: album) {
                         MusicCollectionSpotlight(item: album, store: store,
                             minimumHeight: min(680, max(360, geometry.size.height * 0.78)),
-                            topContentClearance: geometry.safeAreaInsets.top)
+                            topContentClearance: UIDevice.current.userInterfaceIdiom == .pad ? 0 : geometry.safeAreaInsets.top)
                     }
                     .buttonStyle(.plain)
-                    .accessibilityIdentifier("audioFeaturedAlbum")
+                    .accessibilityIdentifier("audioItem-\(album.id)")
                     .padding(.horizontal, -20)
                 }
                 if let message = store.errorMessage {
@@ -69,7 +103,7 @@ struct AudioLibraryView: View {
                         }
                     }
                 } else {
-                    MusicGrid(items: store.audioItems, store: store, identifierPrefix: "audioItem") { item in
+                    MusicGrid(items: gridItems, store: store, identifierPrefix: "audioItem") { item in
                         if store.audioHasMore, !store.isAudioBusy, item.id == store.audioItems.suffix(6).first?.id {
                             Task { await store.loadMoreAudio() }
                         }
@@ -118,7 +152,11 @@ struct AudioLibraryView: View {
                                            onSubmit: { Task { await load() } }))
         .onSubmit(of: .search) { Task { await load() } }
         .onChange(of: searchText) { if searchText.isEmpty { Task { await load() } } }
-        .task(id: kind) { await load() }
+        .task(id: kind) {
+            guard restoredOwner == store.music.sessionIdentity,
+                  !store.hasLoadedAudio(kind: kind, search: searchText.trimmingCharacters(in: .whitespacesAndNewlines)) else { return }
+            await load()
+        }
         .refreshable { await load() }
         }
     }
@@ -128,10 +166,17 @@ struct AudioLibraryView: View {
             .accessibilityIdentifier("musicSearchButton")
     }
 
+    private var browsePicker: some View {
+        Picker("Browse music", selection: Binding(get: { kind }, set: { choose($0) })) {
+            ForEach(MusicBrowseKind.allCases, id: \.self) { value in Text(value.label).tag(value) }
+        }
+        .accessibilityIdentifier("audioKindPicker")
+    }
+
     private var musicOptionsMenu: some View {
         Menu {
             if store.music.homeCapability == .available {
-                Button("Music Home", glyph: .music) { showingBrowse = false }
+                Button("Music Home", glyph: .music) { choose(nil) }
                     .accessibilityIdentifier("musicHomeButton")
             }
             ForEach(NativeMusicSection.allCases, id: \.self) { section in
@@ -147,10 +192,7 @@ struct AudioLibraryView: View {
                 .accessibilityIdentifier("musicLibrary-\(section.rawValue.lowercased())")
             }
             Divider()
-            Picker("Browse music", selection: $kind) {
-                ForEach(MusicBrowseKind.allCases, id: \.self) { value in Text(value.label).tag(value) }
-            }
-            .accessibilityIdentifier("audioKindPicker")
+            if UIDevice.current.userInterfaceIdiom != .pad { browsePicker }
         } label: { Label("Music options", glyph: .moreHorizontal) }
         .accessibilityIdentifier("musicOptionsMenu")
     }
@@ -252,6 +294,8 @@ struct NativePhoneMusicHome: View {
                         }
                     }
                 }
+            } else {
+                Section("Resume") { Text("Play music to start a queue here.") }
             }
         case .recent:
             if !home.recent.isEmpty {
@@ -395,6 +439,7 @@ struct MusicCollectionView: View {
     @State private var errorMessage: String?
     @State private var albumPlayback: PlaybackModel?
     @State private var mixSeed: NativeMixSeed?
+    @State private var replacement: (() -> Void)?
     @State private var preparingPlayback = false
     @State private var playbackError: String?
 
@@ -436,6 +481,10 @@ struct MusicCollectionView: View {
                                    background: item.type == "MusicAlbum" ? LuminaTheme.theater : LuminaTheme.paper)
         .task(id: item.id) { await load() }
         .refreshable { await load() }
+        .alert("Replace your queue?", isPresented: Binding(get: { replacement != nil }, set: { if !$0 { replacement = nil } }), presenting: replacement) { action in
+            Button("Replace queue", role: .destructive) { action() }
+            Button("Cancel", role: .cancel) {}
+        } message: { _ in Text("Playing this album removes edits and pending requests from the queue.") }
         .nativeAudioPlayer(playback: $albumPlayback, store: store) {
             Task { await store.refresh() }
         }
@@ -502,7 +551,7 @@ struct MusicCollectionView: View {
     private var albumTracks: some View {
         LazyVStack(spacing: 0) {
             ForEach(Array(children.enumerated()), id: \.element.id) { index, track in
-                Button { playTrack(track) } label: {
+                Button { confirmPlay { playTrack(track) } } label: {
                     HStack(alignment: .firstTextBaseline, spacing: 12) {
                         Text(String(track.indexNumber ?? index + 1))
                             .font(.caption.monospacedDigit())
@@ -549,7 +598,7 @@ struct MusicCollectionView: View {
 
     @ViewBuilder private var albumActions: some View {
         Button {
-            playCollection(shuffled: false)
+            confirmPlay { playCollection(shuffled: false) }
         } label: {
             Label(preparingPlayback ? "Preparing…" : "Play album", glyph: .play, variant: .solid, size: 24)
         }
@@ -557,8 +606,25 @@ struct MusicCollectionView: View {
         .controlSize(.large)
         .disabled(preparingPlayback)
         .accessibilityIdentifier("musicPlayButton")
+        if !store.isOffline && item.type == "MusicAlbum" {
+            Button("Play next") {
+                guard let owner = store.music.sessionIdentity else { return }
+                preparingPlayback = true
+                Task {
+                    defer { preparingPlayback = false }
+                    do {
+                        try await audioSession.playAlbumNext(children, store: store, owner: owner)
+                        playbackError = "Album queued next."
+                    } catch { playbackError = "Could not queue this album. Check your queue and connection." }
+                }
+            }
+            .buttonStyle(LuminaQuietActionStyle())
+            .controlSize(.large)
+            .disabled(preparingPlayback || !audioSession.canEditMixQueue)
+            .accessibilityIdentifier("musicPlayNextButton")
+        }
         Button {
-            playCollection(shuffled: true)
+            confirmPlay { playCollection(shuffled: true) }
         } label: {
             Label("Shuffle", glyph: .shuffle, size: 24)
         }
@@ -566,6 +632,14 @@ struct MusicCollectionView: View {
         .controlSize(.large)
         .disabled(preparingPlayback)
         .accessibilityIdentifier("musicShuffleButton")
+    }
+
+    private func confirmPlay(_ action: @escaping () -> Void) {
+        if audioSession.snapshot.requiresAlbumReplacementConfirmation {
+            replacement = action
+        } else {
+            action()
+        }
     }
 
     private func playTrack(_ track: MediaItem) {

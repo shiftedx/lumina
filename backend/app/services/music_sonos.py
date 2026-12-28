@@ -773,8 +773,8 @@ class SonosService:
 
         coordinator = self._coordinator(record)
         self._soap_call(coordinator, "AVTransport", "RemoveAllTracksFromQueue", (("InstanceID", 0),))
-        for track, didl in zip(tracks, metadata, strict=True):
-            self._soap_call(
+        for number, (track, didl) in enumerate(zip(tracks, metadata, strict=True), start=1):
+            receipt = self._soap_call(
                 coordinator,
                 "AVTransport",
                 "AddURIToQueue",
@@ -786,6 +786,10 @@ class SonosService:
                     ("EnqueueAsNext", 0),
                 ),
             )
+            if (receipt.get("FirstTrackNumberEnqueued") != str(number)
+                    or receipt.get("NumTracksAdded") != "1"
+                    or receipt.get("NewQueueLength") != str(number)):
+                raise SonosError("Sonos did not acknowledge the requested queue order")
         queue_uri = f"x-rincon-queue:{coordinator.id}#0"
         self._soap_call(
             coordinator,

@@ -4,6 +4,55 @@ import XCTest
 final class VideoPlaybackGestureStateTests: XCTestCase {
     private let range = VideoSeekRange(0, 180)!
 
+    func testTVScrubStartsOnlyForDeliberateHorizontalMotion() {
+        for x in [-24.0, 24.0] {
+            XCTAssertTrue(TVVideoScrub.accepts(horizontal: x, vertical: -8))
+            XCTAssertFalse(TVVideoScrub.accepts(horizontal: x, vertical: 22))
+            XCTAssertFalse(TVVideoScrub.accepts(horizontal: x, vertical: -48))
+        }
+        XCTAssertFalse(TVVideoScrub.accepts(horizontal: 3, vertical: 0))
+        XCTAssertFalse(TVVideoScrub.accepts(horizontal: .infinity, vertical: 0))
+        XCTAssertFalse(TVVideoScrub.accepts(horizontal: 20, vertical: .nan))
+    }
+
+    func testTVScrubAcceleratesAndReversesAroundFixedOrigin() throws {
+        let scrub = try XCTUnwrap(TVVideoScrub(origin: 90, ranges: [range]))
+        XCTAssertEqual(scrub.target(horizontal: 25, width: 100), 101.25)
+        XCTAssertEqual(scrub.target(horizontal: 50, width: 100), 135)
+        XCTAssertEqual(scrub.target(horizontal: 0, width: 100), scrub.origin)
+        XCTAssertEqual(scrub.target(horizontal: -100, width: 200), 45)
+    }
+
+    func testTVScrubScalesToShortClipsAndCapsLongSwipes() throws {
+        let short = try XCTUnwrap(TVVideoScrub(origin: 8, ranges: [VideoSeekRange(10, 18)!]))
+        XCTAssertEqual(short.origin, 10)
+        XCTAssertEqual(short.target(horizontal: 50, width: 100), 12)
+        XCTAssertEqual(short.target(horizontal: 150, width: 100), 18)
+        XCTAssertEqual(short.target(horizontal: -50, width: 100), 10)
+        let long = try XCTUnwrap(TVVideoScrub(origin: 3600, ranges: [VideoSeekRange(0, 7200)!]))
+        XCTAssertEqual(long.target(horizontal: 200, width: 100), 3900)
+        XCTAssertEqual(long.target(horizontal: -200, width: 100), 3300)
+    }
+
+    func testTVScrubProjectsGapMidpointInPanDirection() throws {
+        let ranges = [VideoSeekRange(40, 60)!, VideoSeekRange(0, 20)!]
+        let forward = try XCTUnwrap(TVVideoScrub(origin: 15, ranges: ranges))
+        let backward = try XCTUnwrap(TVVideoScrub(origin: 45, ranges: ranges))
+        XCTAssertEqual(forward.target(horizontal: 50, width: 100), 40)
+        XCTAssertEqual(backward.target(horizontal: -50, width: 100), 20)
+    }
+
+    func testTVScrubRejectsUnavailablePlaybackAndInvalidGeometry() throws {
+        XCTAssertNil(TVVideoScrub(origin: .nan, ranges: [range]))
+        XCTAssertNil(TVVideoScrub(origin: 0, ranges: []))
+        XCTAssertNil(TVVideoScrub(origin: 5, ranges: [VideoSeekRange(5, 5)!]))
+        let scrub = try XCTUnwrap(TVVideoScrub(origin: 30, ranges: [range]))
+        XCTAssertNil(scrub.target(horizontal: .nan, width: 100))
+        for width in [0, -1, Double.infinity, .nan] {
+            XCTAssertNil(scrub.target(horizontal: 20, width: width))
+        }
+    }
+
     func testSeekAuthorityImmediatelySupersedesRelativeTargetsFromOptimisticTime() {
         var authority = VideoSeekAuthority()
         let first = try! XCTUnwrap(authority.request(target: 70, ranges: [range], direction: .forward))

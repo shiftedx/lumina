@@ -23,6 +23,7 @@ import {
 import { THEATER_MODE_UI_PREF_KEY } from './theaterMode';
 import { STREAMING_PROVIDERS_UI_PREF_KEY } from './features/streaming/providers';
 import { AUTOPLAY_UP_NEXT_UI_PREF_KEY } from './autoplayUpNext';
+import { bindMusicStorage } from './features/music/musicOfflineStore';
 import { THEME_UI_PREF_KEY } from './theme';
 import {
   CollectionRequestGate,
@@ -80,6 +81,10 @@ type WorkspaceSettingsDirty = {
 };
 
 type WorkspaceSettingsKeys = { downloadDefaults: boolean; uiPrefs: readonly string[] };
+
+function musicStorageId(value: unknown): string | null {
+  return typeof value === 'string' && value.length > 0 && value.length <= 256 ? value : null;
+}
 
 function hasWorkspaceSettingsChanges(state: Pick<WorkspaceState, 'preferences' | 'userSettings'>, keys: WorkspaceSettingsKeys): boolean {
   const changes = workspaceSettingsChanges(state, keys);
@@ -263,12 +268,20 @@ export function useAuthenticatedWorkspace({ onError }: WorkspaceHookOptions): Au
   const loadAuthenticated = useCallback(async (): Promise<UserProfile> => {
     const generation = requestGateRef.current.beginSession();
     clearWorkspaceSettingsAutosave(settingsAutosaveRef.current);
-    const healthPromise = getRuntimeHealth({ timeoutMs: BOOTSTRAP_REQUEST_TIMEOUT_MS });
+    const healthPromise = getRuntimeHealth({ timeoutMs: BOOTSTRAP_REQUEST_TIMEOUT_MS }).catch(() => null);
     const sessionPromise = getSession({ timeoutMs: BOOTSTRAP_REQUEST_TIMEOUT_MS });
-    const [healthResult, sessionResult] = await Promise.all([
-      healthPromise.catch(() => null),
-      sessionPromise,
-    ]);
+    const sessionResult = await sessionPromise;
+    if (!requestGateRef.current.isSessionCurrent(generation)) return sessionResult.user;
+    const resolvedMusicStorageId = musicStorageId(sessionResult.music_storage_id);
+    // Do not leave the prior scope usable while optional workspace collections hydrate.
+    // This is intentionally synchronous so an old saved track cannot win that race.
+    bindMusicStorage(sessionResult.user.id, resolvedMusicStorageId);
+    dispatchBase({
+      type: 'authenticated/musicStorageResolved',
+      currentUser: sessionResult.user,
+      musicStorageId: resolvedMusicStorageId,
+    });
+    const healthResult = await healthPromise;
     if (!requestGateRef.current.isSessionCurrent(generation)) return sessionResult.user;
     dispatchBase(healthResult ? { type: 'health/resolved', health: healthResult } : { type: 'health/offline' });
     dispatchBase({
@@ -311,6 +324,7 @@ export function useAuthenticatedWorkspace({ onError }: WorkspaceHookOptions): Au
     dispatchBase({
       type: 'authenticated/resolved',
       currentUser: sessionResult.user,
+      musicStorageId: resolvedMusicStorageId,
       jobs,
       jobsProblem,
       jobsNextCursor,

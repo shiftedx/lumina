@@ -124,6 +124,16 @@ def save_home_layout(body: MusicHomeLayout, caller: Caller, db: Db) -> dict:
     return music_home.save_layout(db, caller.user, body.model_dump())
 
 
+@router.post("/session/undo")
+def undo_session(body: music_listening_session.UndoWrite, caller: Caller, db: Db):  # noqa: ANN201
+    try:
+        return _native(music_listening_session.undo_session(body, caller.user, db))
+    except HTTPException as error:
+        if error.status_code != 409:
+            raise
+        return JSONResponse(status_code=409, content={"detail": _native(error.detail)})
+
+
 @router.put("/session")
 def replace_session(body: music_listening_session.MusicListeningSessionWrite, caller: Caller, db: Db):  # noqa: ANN201
     entries = [entry.model_copy(update={"item_id": _id(entry.item_id)}) if isinstance(entry, music_listening_session.TrackQueueEntry) else entry

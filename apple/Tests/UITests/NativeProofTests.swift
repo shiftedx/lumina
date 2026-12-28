@@ -126,6 +126,135 @@ final class NativeBookTextLimitsTests: NativeProofJourney {
 @MainActor
 final class NativeAudioAlbumTrackPlaybackReportsProgressTests: NativeProofJourney {
     func testAudioAlbumTrackPlaybackReportsProgress() async throws { try await journeyAudioAlbumTrackPlaybackReportsProgress() }
+    #if os(iOS)
+    func testListeningRoomWide() async throws {
+        let fixture = try loadFixture()
+        try launchAndResetSession()
+        try signIn(using: fixture)
+        try selectDestination("Audio", screen: "audioScreen")
+        try activateMediaControl(revealMusicAlbum(fixture, named: "album"), in: "audioScreen")
+        try waitForExistence(element("musicCollectionScreen"), timeout: 25, named: "album tracks")
+        try startMusicCollectionPlayback()
+        try waitForExistence(element("audioPlayerStage"), timeout: 20, named: "album player")
+        let device = XCUIDevice.shared
+        let original = device.orientation
+        defer { device.orientation = original }
+        func verifyRoom(_ name: String) throws {
+            let window = try applicationViewport()
+            let cover = element("audioAlbumArtwork")
+            let title = element("nowPlayingTitle")
+            let waveform = element("audioTimeline")
+            let play = element("audioPlayPauseButton")
+            let output = element("audioOutputButton")
+            let lyrics = element("audioLyricsButton")
+            let queue = element("audioQueueButton")
+            try waitForExistence(lyrics, timeout: 12, named: "listening room footer")
+            try attachFrame(named: name)
+            for control in [cover, title, waveform, play, output, lyrics, queue, element("audioFavoriteButton"),
+                            element("audioOptionsButton")] {
+                XCTAssertTrue(hasVisibleFrame(control), "Missing player control: \(control.identifier)")
+            }
+            XCTAssertEqual(cover.frame.width, cover.frame.height, accuracy: 2)
+            if window.height > window.width {
+                XCTAssertTrue(hasVisibleFrame(element("closePlayerButton")))
+                XCTAssertEqual(cover.frame.midX, window.midX, accuracy: 3)
+                XCTAssertEqual(waveform.frame.midX, window.midX, accuracy: 3)
+                XCTAssertGreaterThan(cover.frame.width, window.width * 0.68)
+                XCTAssertLessThan(cover.frame.minY, window.minY + window.height * 0.15)
+                XCTAssertLessThan(cover.frame.maxY, title.frame.minY)
+                XCTAssertLessThan(play.frame.maxY, queue.frame.minY)
+                XCTAssertLessThanOrEqual(queue.frame.maxY, window.maxY)
+            } else {
+                XCTAssertTrue(hasVisibleFrame(element("audioExpandArtwork")))
+                XCTAssertEqual(cover.frame.midY, window.midY, accuracy: window.height * 0.015)
+                XCTAssertEqual(cover.frame.midX, window.minX + window.width * 0.27, accuracy: 3)
+                XCTAssertEqual(waveform.frame.midX, window.minX + window.width * 0.723, accuracy: 3)
+                XCTAssertEqual(cover.frame.width, min(window.width * 0.386, window.height * 0.62), accuracy: 3)
+                XCTAssertLessThan(cover.frame.maxX, title.frame.minX)
+            }
+            XCTAssertLessThan(title.frame.maxY, waveform.frame.minY)
+            XCTAssertLessThan(waveform.frame.maxY, play.frame.minY)
+            XCTAssertEqual(waveform.frame.midX, play.frame.midX, accuracy: 3)
+            XCTAssertEqual(lyrics.frame.midY, queue.frame.midY, accuracy: 2)
+            XCTAssertEqual(output.frame.midY, queue.frame.midY, accuracy: 2)
+            XCTAssertGreaterThan(queue.frame.midY, window.maxY - window.height * 0.13)
+        }
+        _ = try waitForPlaybackValue(element("playbackTime"), timeout: 25) { $0 >= 2 }
+        let isDuo = UIDevice.current.userInterfaceIdiom == .phone
+        if isDuo {
+            guard try applicationViewport().width >= 600 else { throw XCTSkip("Requires an open Duo or iPad.") }
+        } else {
+            device.orientation = .landscapeLeft
+            XCTAssertTrue(waitUntil(timeout: 10) {
+                guard let frame = try? self.applicationViewport() else { return false }
+                return frame.width > frame.height
+            })
+        }
+        let slider = application!.sliders["Track position"]
+        try waitForExistence(slider, timeout: 10, named: "track position")
+        slider.coordinate(withNormalizedOffset: CGVector(dx: 0.36, dy: 0.5)).tap()
+        _ = try waitForPlaybackValue(element("playbackTime"), timeout: 20) { $0 >= 25 }
+        try verifyRoom(isDuo ? "Open Duo" : "Landscape listening room")
+        // On an unfolded Duo, XCTest orientation commands can leave the inner display unchanged.
+        // Use the same live Device Hub rotation window as the video continuity journey.
+        if isDuo && ProcessInfo.processInfo.environment["LUMINA_DUO_TRANSITIONS"] == "1" {
+            let upright = try applicationViewport()
+            print("Rotate the open Duo in Device Hub now.")
+            XCTAssertTrue(waitUntil(timeout: 75) {
+                guard let frame = try? self.applicationViewport() else { return false }
+                return abs(frame.width - upright.height) < 2 && abs(frame.height - upright.width) < 2
+            })
+            try verifyRoom("Open Duo rotated")
+        }
+        try activateMediaControl(element("audioQueueButton"))
+        try waitForExistence(element("audioQueueScreen"), timeout: 10, named: "queue sheet")
+        try activate(element("audioQueueDoneButton"))
+        try activateMediaControl(element("audioLyricsButton"))
+        try waitForExistence(element("audioLyrics"), timeout: 10, named: "lyrics sheet")
+    }
+    #endif
+
+    func testListeningRoomSeek() async throws {
+        let fixture = try loadFixture()
+        try launchAndResetSession()
+        try signIn(using: fixture)
+        try selectDestination("Audio", screen: "audioScreen")
+        try activateMediaControl(revealMusicAlbum(fixture, named: "album"), in: "audioScreen")
+        try waitForExistence(element("musicCollectionScreen"), timeout: 25, named: "album tracks")
+        #if os(tvOS)
+        try waitForExistence(element("musicItem-\(fixture.audioTrackID)"), timeout: 25, named: "first track")
+        XCUIRemote.shared.press(.playPause)
+        try waitForExistence(element("nowPlayingBar"), timeout: 30, named: "album playback")
+        try activate(element("nowPlayingBar"))
+        #else
+        try startMusicCollectionPlayback()
+        #endif
+        try waitForExistence(element("audioPlayerStage"), timeout: 20, named: "album player")
+        let clock = element("playbackTime")
+        _ = try waitForPlaybackValue(clock, timeout: 25) { $0 >= 2 }
+        #if os(tvOS)
+        XCUIRemote.shared.press(.down)
+        XCUIRemote.shared.press(.up)
+        XCTAssertTrue(waitUntil(timeout: 6) { self.element("audioTimeline").hasFocus })
+        for _ in 0..<3 { XCUIRemote.shared.press(.right) }
+        XCUIRemote.shared.press(.select)
+        XCUIRemote.shared.press(.up)
+        #else
+        let slider = application!.sliders["Track position"]
+        try waitForExistence(slider, timeout: 10, named: "track position")
+        let seeks = element("audioTimelineSeeks")
+        let initial = try waitForPlaybackValue(seeks, timeout: 5) { _ in true }
+        slider.coordinate(withNormalizedOffset: CGVector(dx: 0.42, dy: 0.5)).tap()
+        XCTAssertEqual(try waitForPlaybackValue(seeks, timeout: 5) { $0 > initial }, initial + 1)
+        #endif
+        let sought = try waitForPlaybackValue(clock, timeout: 20) { $0 >= 25 }
+        _ = try waitForPlaybackValue(clock, timeout: 8) { $0 >= sought + 1 }
+        XCTAssertEqual(currentAudioTitle(), fixture.audioTrackTitle)
+        try attachFrame(named: "Listening room after seeking")
+        #if os(iOS)
+        try seekOnVisibleTimeline()
+        #endif
+    }
     func testAlbumPlayStartsFromIdle() async throws { try await journeyAlbumPlayStartsFromIdle() }
     #if os(iOS)
     func testLockScreenMusicArtworkPersists() async throws { try await journeyLockScreenMusicArtworkPersists() }

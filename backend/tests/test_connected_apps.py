@@ -7,13 +7,16 @@ from datetime import datetime, timedelta
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import text
+from sqlalchemy import create_engine, text
+from sqlalchemy.orm import Session
 
 from app.config import settings
-from app.models import DeviceToken, LibraryItem, User
+from app.db import Base
+from app.models import AppSettings, DeviceToken, LibraryItem, User
 from app.account_schemas import UserUpdateRequest
 from app.security import CSRF_HEADER, SESSION_TOUCH_INTERVAL_SECONDS, hash_password, session_digest, utcnow
 from app.services.redaction import redact
+from app.services.connected_apps import music_storage_id
 from app.services.users import UserService
 from support import make_user, seed_app_settings
 
@@ -63,9 +66,37 @@ def test_write_agent_token_mutates_without_cookie_origin_or_csrf(client, factory
     changed = client.put("/api/session/me", json={"display_name": "Scripted"}, headers=bearer(token))
 
     assert changed.status_code == 200, changed.text
+    assert "music_storage_id" not in changed.json()
     me = client.get("/api/session/me", headers=bearer(token)).json()
     assert me["user"]["display_name"] == "Scripted"
     assert me["csrf_token"] is None  # no cookie, no CSRF token
+    assert "music_storage_id" not in me
+
+
+def test_non_browser_requests_do_not_initialize_music_storage_key(client, factory) -> None:
+    _, token = add_token(factory, "member", scope="read")
+
+    assert client.get("/api/session/me").status_code == 401
+    assert client.get("/api/session/me", headers=bearer(token)).status_code == 200
+    assert client.put("/api/session/me", json={"display_name": "Nope"}, headers=bearer(token)).status_code == 403
+    assert client.post("/api/me/password", json={"current_password": PASSWORD, "new_password": "Another secure phrase 43!"}, headers=bearer(token)).status_code == 403
+    with factory() as db:
+        record = db.get(AppSettings, 1)
+        assert record is None or record.jellyfin_server_key is None
+
+
+def test_music_storage_id_isolated_between_clean_installations() -> None:
+    created = datetime(2026, 12, 26, 12, 0, 0)
+    engines = [create_engine("sqlite://", future=True) for _ in range(2)]
+    values = []
+    for engine in engines:
+        Base.metadata.create_all(engine)
+        with Session(engine) as db:
+            db.add(AppSettings(id=1, temp_root="/tmp/compat", archive_path="/tmp/compat.txt"))
+            db.add(User(id="same-member", username="same-member", display_name="Same member", created_at=created))
+            db.commit()
+            values.append(music_storage_id(db, db.get(User, "same-member")))
+    assert values[0] != values[1]
 
 
 def test_read_agent_token_lists_the_library_but_every_mutation_is_403(client, factory) -> None:

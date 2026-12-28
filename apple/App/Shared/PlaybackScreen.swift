@@ -46,6 +46,12 @@ struct PlaybackScreen: View {
     }
     @FocusState var focusedAudioControl: TVAudioFocus?
     #endif
+    struct AudioWaveformFetchKey: Hashable {
+        let memberID: String
+        let itemID: String
+    }
+    @State var audioWaveform: MusicWaveform?
+    @State var audioWaveformKey: AudioWaveformFetchKey?
     @State var videoIsScrubbing = false
     #if os(iOS)
     @Environment(\.accessibilityReduceMotion) var reduceMotion
@@ -60,6 +66,7 @@ struct PlaybackScreen: View {
     @State var audioOptionsPresented = false
     @State var audioQualityPresented = false
     @State var phoneLyricsPresented = false
+    @State var audioArtworkPresented = false
     @State var audioStageSize = CGSize.zero
     @State var audioTimelineVisible = true
     @State var audioIsScrubbing = false
@@ -130,16 +137,17 @@ struct PlaybackScreen: View {
                 #if os(tvOS)
                 Group {
                     if playback.hasFinished {
-                        finishedVideo
+                        finishedVideo.onExitCommand { finish() }
                     } else {
-                        TVNativeVideoPlayer(playback: playback, videoGravity: videoGravity,
+                        // AVKit owns Back during playback and delegates dismissal.
+                        TVNativeVideoPlayer(playback: playback,
+                                            swipeEnabled: scenePhase == .active && !videoSettingsVisible && displayedError == nil,
+                                            videoGravity: videoGravity,
                                             onSettings: presentVideoSettings, onDismiss: finish,
                                             onMediaSelection: nativeTVMediaSelection)
                             .ignoresSafeArea()
                     }
                 }
-                // AVKit consumes Back for its own controls. Catch unhandled presses after Skip intro hides.
-                .onExitCommand { finish() }
                 #else
                 GeometryReader { container in
                     videoStage(safeArea: container.safeAreaInsets).ignoresSafeArea()
@@ -212,8 +220,8 @@ struct PlaybackScreen: View {
         .toolbarBackground(.hidden, for: .navigationBar)
         .toolbarVisibility(requestedPlayback.request.item.isAudio && !usesExpandedAudioLayout && !usesStandardPhonePushedChrome ? .visible : .hidden, for: .navigationBar)
         .toolbarVisibility(.hidden, for: .tabBar)
-        .statusBarHidden(!requestedPlayback.request.item.isAudio && !videoSystemOverlaysVisible)
-        .persistentSystemOverlays(requestedPlayback.request.item.isAudio || videoSystemOverlaysVisible ? .visible : .hidden)
+        .statusBarHidden(requestedPlayback.request.item.isAudio ? usesListeningRoom : !videoSystemOverlaysVisible)
+        .persistentSystemOverlays((requestedPlayback.request.item.isAudio ? !usesListeningRoom : videoSystemOverlaysVisible) ? .visible : .hidden)
         #endif
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("playbackScreen")
@@ -267,6 +275,9 @@ struct PlaybackScreen: View {
         }
         .task(id: playback.request.id) {
             await playback.refreshVideoActions()
+        }
+        .task(id: audioWaveformFetchKey) {
+            await refreshAudioWaveform()
         }
         .background {
             Color.clear
@@ -461,6 +472,45 @@ struct PlaybackScreen: View {
         #endif
     }
 
+}
+
+extension PlaybackScreen {
+    /// Only a visible, locally-playing track may make the optional waveform request.
+    var audioWaveformFetchKey: AudioWaveformFetchKey? {
+        guard requestedPlayback.request.item.isAudio,
+              playback.isPlaying,
+              audioSession.playback === playback,
+              !store.isOffline,
+              !audioSession.isSonos,
+              !audioSession.isRemoteOutput,
+              audioSession.pendingSpeakerStop == nil,
+              let memberID = store.music.sessionIdentity else { return nil }
+        return .init(memberID: memberID, itemID: playback.request.item.id)
+    }
+
+    func refreshAudioWaveform() async {
+        guard let key = audioWaveformFetchKey else { return }
+        audioWaveformKey = key
+        audioWaveform = store.music.cachedWaveform(for: key.itemID)
+        do {
+            let waveform = try await store.music.waveform(for: playback.request.item)
+            try Task.checkCancellation()
+            guard audioWaveformFetchKey == key else { return }
+            audioWaveform = waveform
+        } catch is CancellationError {
+            return
+        } catch {
+            guard audioWaveformFetchKey == key else { return }
+            audioWaveform = nil
+        }
+    }
+
+    var displayedAudioWaveform: MusicWaveform? {
+        guard let key = audioWaveformKey, key.memberID == store.music.sessionIdentity,
+              key.itemID == playback.request.item.id, !audioSession.isSonos,
+              !audioSession.isRemoteOutput else { return nil }
+        return audioWaveform
+    }
 }
 
 @MainActor @Observable

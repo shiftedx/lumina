@@ -3,9 +3,10 @@
  * Shuffle and Favorite, and the tracklist by disc. GalleryTitlePage renders it for an album and keeps the fetch, the
  * summary cache, focus and Back.
  */
-import { type CSSProperties, type KeyboardEvent, type MouseEvent, type Ref, useState } from 'react';
+import { type CSSProperties, type KeyboardEvent, type MouseEvent, type Ref, useEffect, useRef, useState } from 'react';
 import { Check, ChevronLeft, Heart, Pencil, Play, Shuffle, SlidersHorizontal } from '../../luminaIcons';
 
+import { playAlbumNext, requiresMusicQueueReplacementConfirmation, useCurrentMusicTrack } from '../music/musicSession';
 import { setFavorite } from '../../api';
 import type { AlbumTrack, TitleDetail, TitleSummary } from '../../types';
 import { errorMessage, formatDuration } from '../../utils';
@@ -84,15 +85,15 @@ function artistOf(album: TitleSummary): TitleSummary {
   return { id: album.parent_id as string, type: 'artist', name: album.artist_name as string, genres: [], added_at: album.added_at, user_data: { played: false, is_favorite: false, position_seconds: 0 } };
 }
 
-function TrackRow({ track, onPlay }: { track: AlbumTrack; onPlay: (track: AlbumTrack) => void }) {
+function TrackRow({ track, current, onPlay }: { current: boolean; track: AlbumTrack; onPlay: (track: AlbumTrack) => void }) {
   const left = secondsLeft(track);
   const percent = left === null ? 0 : Math.max(4, Math.min(100, (track.user_data.position_seconds / (track.duration_seconds as number)) * 100));
   const time = left !== null ? (left < 60 ? '<1 min left' : `${Math.round(left / 60)} min left`) : track.duration_seconds ? formatDuration(track.duration_seconds) : '';
   return (
-    <button aria-label={trackButtonLabel(track)} className={`g-track${track.audio_quality ? ' has-file-quality' : ''}`} data-focus-item onClick={() => onPlay(track)} type="button">
+    <button aria-current={current || undefined} aria-label={trackButtonLabel(track)} className={`g-track${track.audio_quality ? ' has-file-quality' : ''}`} data-focus-item onClick={() => onPlay(track)} type="button">
       <span aria-hidden="true" className="g-track-number"><span className="g-track-index">{track.number == null ? '–' : String(track.number).padStart(2, '0')}</span><Play className="g-track-glyph" /></span>
       <span aria-hidden="true" className="g-track-name">
-        <span className="g-track-title">{track.name}</span>
+        <span className="g-track-title">{current ? <strong>{track.name}</strong> : track.name}</span>
         {track.artist ? <span className="g-label">{track.artist}</span> : null}
       </span>
       {track.audio_quality ? <span aria-hidden="true" className="g-track-file-quality"><span>{track.audio_quality.codec ? audioCodec(track.audio_quality.codec) : 'Format unavailable'}{track.audio_quality.bit_depth ? ` · ${track.audio_quality.bit_depth}-bit` : ''}{track.audio_quality.sample_rate ? ` / ${track.audio_quality.sample_rate / 1000} kHz` : ''}</span><span>{audioBitrate(track.audio_quality.bitrate_kbps)}</span></span> : null}
@@ -103,7 +104,22 @@ function TrackRow({ track, onPlay }: { track: AlbumTrack; onPlay: (track: AlbumT
 }
 
 /** The rows are one focus column: Up and Down between rows, Left back to the actions. */
-function Tracklist({ tracks, onPlay, enabled }: { tracks: AlbumTrack[]; onPlay: (track: AlbumTrack) => void; enabled: boolean }) {
+function Tracklist({ tracks, onPlay, enabled, owner }: { owner?: string; tracks: AlbumTrack[]; onPlay: (track: AlbumTrack) => void; enabled: boolean }) {
+  const current = useCurrentMusicTrack(owner);
+  const list = useRef<HTMLDivElement>(null);
+  const restored = useRef(false);
+  // The title page focuses its heading after detail loads. Restore once, never on auto-advance.
+  useEffect(() => {
+    if (!current || restored.current) return;
+    const frame = requestAnimationFrame(() => {
+      restored.current = true;
+      const active = document.activeElement;
+      if (active === document.body || active === list.current?.closest('.g-album-page')?.querySelector('h1')) {
+        list.current?.querySelector<HTMLButtonElement>('button[aria-current="true"]')?.focus();
+      }
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [current]);
   const discs = byDisc(tracks);
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     if (!['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(event.key)) return;
@@ -117,11 +133,11 @@ function Tracklist({ tracks, onPlay, enabled }: { tracks: AlbumTrack[]; onPlay: 
     target?.focus();
   };
   return (
-    <div className="g-tracklist" onKeyDown={onKeyDown}>
+    <div ref={list} className="g-tracklist" onKeyDown={onKeyDown}>
       {discs.map(([disc, rows]) => (
         <div key={disc ?? 'none'}>
           {discs.length > 1 ? <h2 className="g-label g-disc">Disc {disc ?? '–'}</h2> : null}
-          <ol>{rows.map((track) => <li className="music-mix-track-row" key={track.item_id}><TrackRow onPlay={onPlay} track={track} /><MusicMixButton enabled={enabled} id={track.item_id} kind="track" name={track.name} /></li>)}</ol>
+          <ol>{rows.map((track) => <li className="music-mix-track-row" key={track.item_id}><TrackRow current={current === track.item_id} onPlay={onPlay} track={track} /><MusicMixButton enabled={enabled} id={track.item_id} kind="track" name={track.name} /></li>)}</ol>
         </div>
       ))}
     </div>
@@ -152,6 +168,20 @@ export function AlbumPage({ summary, detail, headingRef, backLabel, onBack, onKe
   const mixEnabled = useMusicRework(user?.id);
   const phone = useMediaQuery('(max-width: 599px)');
   const [notice, setNotice] = useState<string | null>(null);
+  const [adding, setAdding] = useState(false);
+  const addNext = async () => {
+    if (!user?.id || !tracks?.length || adding) return;
+    setAdding(true);
+    setNotice(null);
+    try {
+      await playAlbumNext(user.id, tracks.map(track => track.item_id));
+      setNotice('Album queued next.');
+    } catch (error) {
+      setNotice(errorMessage(error, 'Could not queue this album.'));
+    } finally {
+      setAdding(false);
+    }
+  };
   const [managingTracks, setManagingTracks] = useState(false);
   const album = detail ?? summary;
   const tracks = detail?.tracks ?? null;
@@ -166,6 +196,8 @@ export function AlbumPage({ summary, detail, headingRef, backLabel, onBack, onKe
 
   /** Plays a track with the album order queued, so a stored shuffle of this album no longer applies. */
   const play = (track: AlbumTrack, order: readonly AlbumTrack[] = tracks ?? [], startSeconds?: number) => {
+    if (user?.id && requiresMusicQueueReplacementConfirmation(user.id)
+      && !window.confirm('Replace your current queue with this album? This removes queue edits and pending requests from the queue. Choose Cancel to keep them and use Play next.')) return;
     setAlbumQueue(album.id, order);
     if (startSeconds === undefined) onPlay(track.item_id);
     else onPlay(track.item_id, startSeconds);
@@ -208,8 +240,9 @@ export function AlbumPage({ summary, detail, headingRef, backLabel, onBack, onKe
                 if (resume) play(resume, tracks, resume.user_data.position_seconds);
                 else play(tracks[0]);
               }} type="button">
-                <Play aria-hidden="true" /> <span>{resume ? `Resume · ${trackLabel(resume)}` : 'Play'}</span>
+                <Play aria-hidden="true" /> <span>{resume ? `Resume · ${trackLabel(resume)}` : user?.id ? 'Play album' : 'Play'}</span>
               </button>
+              {user?.id ? <button className="g-button g-button-text" data-focus-item disabled={!playable || adding} onClick={() => void addNext()} type="button">Play next</button> : null}
               {phone
                 ? <button aria-label="Shuffle" className="g-icon-button" data-focus-item disabled={!playable} onClick={shuffle} type="button"><Shuffle aria-hidden="true" /></button>
                 : <button className="g-button g-button-text" data-focus-item disabled={!playable} onClick={shuffle} type="button"><Shuffle aria-hidden="true" /> Shuffle</button>}
@@ -227,7 +260,7 @@ export function AlbumPage({ summary, detail, headingRef, backLabel, onBack, onKe
         <div className="g-album-content">
           <section aria-label={`${album.name} track list`} className="g-album-track-panel">
             <h2 className="g-chapter">Tracks{count === null ? null : <span className="g-label">{count}</span>}</h2>
-            {tracks === null ? null : tracks.length ? <Tracklist enabled={mixEnabled} onPlay={play} tracks={tracks} /> : <p className="g-album-note">These tracks are not available right now.</p>}
+            {tracks === null ? null : tracks.length ? <Tracklist owner={user?.id} enabled={mixEnabled} onPlay={play} tracks={tracks} /> : <p className="g-album-note">These tracks are not available right now.</p>}
           </section>
           <div className="g-album-extra-panel">
             {detail ? <div className="soundstage-album-sections"><ReleaseDetails detail={detail} /><AlbumCredits detail={detail} /><MusicEditions albumId={detail.id} canEdit={canEdit} identified={Boolean(detail.music?.release_group_id)} onOpenTitle={onOpenTitle} onRefreshed={onRefreshed} /></div> : null}

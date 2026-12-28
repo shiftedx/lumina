@@ -2,13 +2,13 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import type { MusicSession } from './musicSession';
+import type { MusicSession } from './musicPlayerSession';
 import type { MusicTrack } from './musicTypes';
-import { setMusicCast } from './musicCastSession';
+import { forgetMusicCast, musicCast, setMusicCast } from './musicCastControls';
 import { MusicPlayer } from './MusicPlayer';
 
 const mocks = vi.hoisted(() => ({
-  cast: vi.fn(), control: vi.fn(), speakers: vi.fn(), status: vi.fn(), lyrics: vi.fn(),
+  waveform: vi.fn(), cast: vi.fn(), control: vi.fn(), speakers: vi.fn(), status: vi.fn(), lyrics: vi.fn(),
   shell: vi.fn(), cached: vi.fn(), save: vi.fn(), owner: vi.fn(), close: vi.fn(), pause: vi.fn(), playQueue: vi.fn(),
   reorder: vi.fn(), repeat: vi.fn(), seek: vi.fn(), volume: vi.fn(), step: vi.fn(), stream: vi.fn(), toggle: vi.fn(), crossfade: vi.fn(), sleep: vi.fn(), unavailablePolicy: vi.fn(), refreshShared: vi.fn(), useServer: vi.fn(), keepDevice: vi.fn(), acknowledgeBrowser: vi.fn(), resumeBrowser: vi.fn(), applyShared: vi.fn(),
 }));
@@ -17,12 +17,13 @@ const track = (id: string, extra: Partial<MusicTrack> = {}): MusicTrack => ({ id
 const queue = [track('one'), track('two', { title: 'Second Song', number: 2 }), track('three', { number: 3 })];
 let music: MusicSession;
 
-vi.mock('../../api', async (original) => ({ ...(await original<typeof import('../../api')>()), castMusic: mocks.cast, controlMusicCast: mocks.control, discoverSonos: mocks.speakers, getMusicCastStatus: mocks.status, getMusicLyrics: mocks.lyrics }));
+vi.mock('../../api', async (original) => ({ ...(await original<typeof import('../../api')>()), requestJson: mocks.waveform, castMusic: mocks.cast, controlMusicCast: mocks.control, discoverSonos: mocks.speakers, getMusicCastStatus: mocks.status, getMusicLyrics: mocks.lyrics }));
 vi.mock('./musicOffline', () => ({ enableOfflineShell: mocks.shell, offlineTrack: mocks.cached, saveOfflineTrack: mocks.save }));
-vi.mock('./musicSession', () => ({
-  useMusicSession: () => music, currentMusicSampleRate: () => 48000, setMusicOwner: mocks.owner, closeMusic: mocks.close,
+vi.mock('./musicPlayerSession', () => ({
+  generation: 1, useMusicSession: () => music, currentMusicSampleRate: () => 48000, setMusicOwner: mocks.owner, closeMusic: mocks.close,
   normalizeMusic: vi.fn(), pauseMusic: mocks.pause, playMusicQueue: mocks.playQueue, reorderMusic: mocks.reorder, repeatMusic: mocks.repeat,
   cancelMusicContinuation: vi.fn(), setMusicContinuation: vi.fn(), removeUpcomingMusicRecommendations: vi.fn(),
+  canShuffleUpcomingMusic: () => true, shuffleUpcomingMusic: vi.fn(),
   seekMusic: mocks.seek, setMusicVolume: mocks.volume, setMusicCrossfade: mocks.crossfade, setMusicSleepTimer: mocks.sleep, setMusicUnavailablePolicy: mocks.unavailablePolicy, refreshMusicSharedSession: mocks.refreshShared, stepMusic: mocks.step, streamMusicCurrent: mocks.stream, toggleMusic: mocks.toggle, useServerMusicSession: mocks.useServer, keepDeviceMusicSession: mocks.keepDevice, acknowledgeMusicBrowserOutput: mocks.acknowledgeBrowser, resumeMusicFromCast: mocks.resumeBrowser, applyMusicSharedSnapshot: mocks.applyShared,
 }));
 vi.mock('../gallery/WallGrid', () => ({ useMediaQuery: () => false }));
@@ -32,7 +33,7 @@ vi.mock('../../Artwork', () => ({ Artwork: ({ alt }: { alt: string }) => <span a
 const props = { owner: 'member-a', onWatchVideo: vi.fn(), onOpenAlbum: vi.fn(), onOpenPlaylists: vi.fn() };
 
 beforeEach(() => {
-  vi.clearAllMocks(); setMusicCast(null); localStorage.clear();
+  vi.clearAllMocks(); mocks.waveform.mockReset().mockResolvedValue(undefined); setMusicCast(null); localStorage.clear();
   music = { owner: 'member-a', queue, playback: { index: 0, position: 12, duration: 180, playing: true, loading: false, error: null }, mode: 'gapless', volume: .7, normalize: true, repeat: 'off', shuffle: false, sharedRevision: 1, sharedConflict: null, crossfadeSeconds: 0, sleepUntil: null, message: null, sharedEntries: [], sharedEntryIndex: 0, continuation: false, unavailablePolicy: 'skip' };
   mocks.control.mockResolvedValue({}); mocks.speakers.mockResolvedValue([{ id: 'speaker-1', name: 'Kitchen', model: 'One', coordinator_id: 'speaker-1' }]);
   mocks.status.mockResolvedValue({ transport_state: 'PLAYING', volume: 35, track: { track_number: 1, position_seconds: 12, duration_seconds: 180 } });
@@ -43,6 +44,102 @@ beforeEach(() => {
 afterEach(() => { vi.useRealTimers(); setMusicCast(null); delete (navigator as { mediaSession?: unknown }).mediaSession; vi.unstubAllGlobals(); });
 
 describe('MusicPlayer', () => {
+  it('loads only the open track overview, preserves seeking and drops stale peaks on a track change', async () => {
+    mocks.waveform.mockResolvedValueOnce({ version: 1, peaks: btoa('x'.repeat(256)) })
+      .mockResolvedValueOnce({ version: 1, peaks: 'invalid' });
+    const view = render(<MusicPlayer {...props} />);
+    expect(mocks.waveform).not.toHaveBeenCalled();
+    await userEvent.click(screen.getByRole('button', { name: 'Open listening room' }));
+    const position = screen.getByRole('slider', { name: 'Track position' });
+    await waitFor(() => expect(position.parentElement?.querySelector('svg')).toBeTruthy());
+    expect(mocks.waveform.mock.calls[0][0]).toBe('/api/music/tracks/one/waveform');
+    music = { ...music, playback: { ...music.playback, loading: true } };
+    view.rerender(<MusicPlayer {...props} />);
+    expect(position.parentElement?.querySelector('svg')).toBeTruthy();
+    music = { ...music, playback: { ...music.playback, loading: false, position: 20 } };
+    view.rerender(<MusicPlayer {...props} />);
+    expect(mocks.waveform).toHaveBeenCalledOnce();
+    fireEvent.change(position, { target: { value: '50' } });
+    expect(mocks.seek).toHaveBeenCalledExactlyOnceWith(50);
+    music = { ...music, playback: { ...music.playback, index: 1 } };
+    view.rerender(<MusicPlayer {...props} />);
+    expect(mocks.waveform.mock.calls[0][2].signal.aborted).toBe(true);
+    expect(position.parentElement?.querySelector('svg')).toBeNull();
+    expect(screen.getByRole('slider', { name: 'Track position' })).toBe(position);
+  });
+
+  it('separates saved availability and the browser clock from delivered and receiver formats', async () => {
+    mocks.cached.mockResolvedValue({ audio: new ArrayBuffer(8) });
+    music.queue = [track('one', { sample_rate: 96000 })];
+    music.playback = { ...music.playback, playing: false, playbackMode: 'fallback' };
+    render(<MusicPlayer {...props} />);
+    await userEvent.click(screen.getByRole('button', { name: 'Expand music player for Song one' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Choose audio output' }));
+    const path = within(screen.getByLabelText('Signal path'));
+    expect(await path.findByText('FLAC · 24-bit · 96 kHz · Saved copy available')).toBeTruthy();
+    expect(path.getByText('Automatic PCM fallback · WAV')).toBeTruthy();
+    expect(path.getByText('48 kHz browser clock · system rate unknown')).toBeTruthy();
+    expect(path.getByText('Receiver').nextElementSibling?.textContent).toBe('Unknown');
+    expect(mocks.toggle).not.toHaveBeenCalled();
+    expect(mocks.seek).not.toHaveBeenCalled();
+  });
+
+  it('keeps previewing when another pointer cancels or loses capture', () => {
+    render(<MusicPlayer {...props} />);
+    const slider = screen.getByRole('slider', { name: 'Track position' });
+    function pointer(type: string, pointerId: number) {
+      fireEvent(slider, Object.assign(new Event(type, { bubbles: true }), { pointerId }));
+    }
+    pointer('pointerdown', 1);
+    fireEvent.change(slider, { target: { value: '30' } });
+    pointer('pointercancel', 2);
+    pointer('lostpointercapture', 2);
+    fireEvent.change(slider, { target: { value: '50' } });
+    pointer('pointerup', 2);
+    expect(mocks.seek).not.toHaveBeenCalled();
+    pointer('pointerup', 1);
+    expect(mocks.seek).toHaveBeenCalledExactlyOnceWith(50);
+  });
+
+  it('previews locally, cancels interrupted drags and commits only the final target', async () => {
+    const view = render(<MusicPlayer {...props} />);
+    const slider = screen.getByRole('slider', { name: 'Track position' });
+    slider.focus();
+    for (const interrupt of ['cancel', 'lost', 'escape', 'release']) {
+      fireEvent.pointerDown(slider, { isPrimary: true });
+      fireEvent.change(slider, { target: { value: '45' } });
+      fireEvent.change(slider, { target: { value: '65' } });
+      expect(slider.getAttribute('aria-valuetext')).toContain('1:05');
+      expect(mocks.seek).not.toHaveBeenCalled();
+      if (interrupt === 'lost') fireEvent.lostPointerCapture(slider);
+      if (interrupt === 'cancel') fireEvent.pointerCancel(slider);
+      if (interrupt === 'escape') fireEvent.keyDown(slider, { key: 'Escape' });
+      fireEvent.pointerUp(slider);
+      if (interrupt !== 'release') expect(slider).toHaveProperty('value', '12');
+    }
+    expect(mocks.seek).toHaveBeenCalledExactlyOnceWith(65);
+    fireEvent.pointerDown(slider, { isPrimary: true });
+    fireEvent.change(slider, { target: { value: '90' } });
+    music = { ...music, queue: [queue[0], queue[0]], playback: { ...music.playback, index: 1, position: 23 } };
+    view.rerender(<MusicPlayer {...props} />);
+    expect(document.activeElement).toBe(slider);
+    expect(slider).toHaveProperty('value', '23');
+    fireEvent.change(slider, { target: { value: '91' } });
+    fireEvent.pointerUp(slider);
+    await userEvent.click(screen.getByRole('button', { name: 'Open listening room' }));
+    const room = screen.getByRole('dialog');
+    await userEvent.click(within(room).getByRole('button', { name: 'Lyrics' }));
+    expect(document.activeElement).toBe(within(room).getByRole('region', { name: 'Lyrics' }));
+    await userEvent.click(within(room).getByRole('button', { name: 'Queue' }));
+    expect(within(room).getAllByRole('listitem')[1].getAttribute('aria-current')).toBe('true');
+    await userEvent.click(within(room).getByRole('button', { name: 'Now playing' }));
+    expect(screen.getByLabelText('Track position')).toBe(within(room).getByRole('slider', { name: 'Track position' }));
+    expect(screen.getByLabelText('Track position')).toHaveProperty('value', '23');
+    expect(mocks.seek).toHaveBeenCalledOnce();
+    expect(mocks.playQueue).not.toHaveBeenCalled();
+    expect(mocks.pause).not.toHaveBeenCalled();
+  });
+
   it('keeps the player usable when lyrics return only a provider error', async () => {
     mocks.lyrics.mockResolvedValue({ error: 'Music provider is temporarily unavailable', refreshing: false });
 
@@ -51,6 +148,7 @@ describe('MusicPlayer', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Open listening room for Song one' }));
 
     expect(await screen.findByText('Music provider is temporarily unavailable')).toBeTruthy();
+    expect(screen.getByText('Now playing')).toBeTruthy();
     expect(screen.getByRole('dialog', { name: 'Listening room' }).classList.contains('has-lyrics')).toBe(false);
     mocks.lyrics.mockResolvedValueOnce({ plain: 'Recovered words', cues: [], source: 'LRCLIB', instrumental: false });
     await userEvent.click(screen.getByRole('button', { name: 'Retry lyrics' }));
@@ -98,6 +196,7 @@ describe('MusicPlayer', () => {
     mocks.save.mockImplementation((_owner: string, _track: MusicTrack, next: AbortSignal) => { signal = next; return new Promise(() => undefined); });
     const view = render(<MusicPlayer {...props} />);
     await userEvent.click(screen.getByRole('button', { name: 'Open listening room for Song one' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Listening controls' }));
     await userEvent.click(screen.getByRole('button', { name: 'Save queue' }));
     await waitFor(() => expect(mocks.save).toHaveBeenCalledTimes(1));
     music = { ...music, owner: 'member-b' };
@@ -110,6 +209,7 @@ describe('MusicPlayer', () => {
     mocks.save.mockResolvedValueOnce(undefined).mockImplementation((_owner: string, _track: MusicTrack, signal: AbortSignal) => { secondSignal = signal; return new Promise((_resolve, reject) => signal.addEventListener('abort', () => reject(new DOMException('Cancelled', 'AbortError')), { once: true })); });
     render(<MusicPlayer {...props} />);
     await userEvent.click(screen.getByRole('button', { name: 'Open listening room for Song one' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Listening controls' }));
     await userEvent.click(screen.getByRole('button', { name: 'Save queue' }));
     expect(await screen.findByText('Saved 1 of 3')).toBeTruthy();
     await userEvent.click(screen.getByRole('button', { name: 'Cancel' }));
@@ -127,8 +227,18 @@ describe('MusicPlayer', () => {
     expect(await screen.findByText('Second Song')).toBeTruthy();
     const expand = screen.queryByRole('button', { name: 'Expand music player for Second Song' });
     if (expand) await userEvent.click(expand);
-    fireEvent.change(await screen.findByRole('slider', { name: /^Track position/ }), { target: { value: '55' } });
+    const slider = await screen.findByRole('slider', { name: /^Track position/ });
+    fireEvent.pointerDown(slider, { isPrimary: true });
+    fireEvent.change(slider, { target: { value: '40' } });
+    fireEvent.change(slider, { target: { value: '55' } });
+    expect(mocks.control).not.toHaveBeenCalled();
+    fireEvent.pointerUp(slider);
     await waitFor(() => expect(mocks.control).toHaveBeenCalledWith('ticket-1', 'seek', 55));
+    expect(mocks.control).toHaveBeenCalledOnce();
+    await userEvent.click(screen.getByRole('button', { name: 'Open listening room' }));
+    await userEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Output' }));
+    const output = within(screen.getByRole('dialog')).getByText(/^Kitchen · Sonos/);
+    expect(output.textContent).not.toMatch(/lossless|browser clock/i);
     handlers.get('nexttrack')?.({ action: 'nexttrack' } as MediaSessionActionDetails);
     await waitFor(() => expect(mocks.control).toHaveBeenCalledWith('ticket-1', 'next', undefined));
   });
@@ -247,6 +357,7 @@ describe('MusicPlayer', () => {
   it('offers browser-only crossfade and sleep controls', async () => {
     render(<MusicPlayer {...props} />);
     await userEvent.click(screen.getByRole('button', { name: 'Open listening room for Song one' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Listening controls' }));
     await userEvent.click(screen.getByRole('button', { name: 'Crossfade' }));
     await userEvent.click(screen.getByRole('menuitemradio', { name: '3 seconds' }));
     await userEvent.click(screen.getByRole('button', { name: 'Sleep timer' }));
@@ -321,6 +432,46 @@ describe('MusicPlayer', () => {
     expect(mocks.cast.mock.invocationCallOrder[0]).toBeLessThan(mocks.pause.mock.invocationCallOrder[0]);
   });
 
+  it('moves the live duplicate occurrence between speakers while the browser is paused earlier', async () => {
+    const repeated = [queue[0], queue[1], queue[0], queue[2]];
+    music = { ...music, queue: repeated, sharedRevision: 7, playback: { ...music.playback, playing: false } };
+    setMusicCast({ owner: props.owner, ticket: 'source', name: 'Study', playing: true, baseIndex: 0,
+      queueIndices: [0, 2, 3], index: 0, position: 12, duration: 180, volume: .4, queued: 3 });
+    mocks.status.mockImplementation(async (ticket: string) => ({
+      transport_state: 'PLAYING', track: { track_number: ticket === 'source' ? 2 : 1, position_seconds: 41, duration_seconds: 180 },
+    }));
+    const saved = { revision: 8, queue: repeated, current_index: 2, position_seconds: 41,
+      active_output: { kind: 'sonos', queue_indices: [2, 3] } };
+    mocks.cast.mockResolvedValueOnce({ ticket_id: 'target', queued_count: 2, excluded_count: 0,
+      queue_indices: [2, 3], current_index: 2, position_seconds: 41, session: saved });
+    render(<MusicPlayer {...props} />);
+    await userEvent.click(screen.getByRole('button', { name: 'Choose audio output' }));
+    expect(screen.getByText('Sonos will receive 2 tracks.')).toBeTruthy();
+    await userEvent.click(await screen.findByRole('button', { name: /Kitchen/ }));
+    expect(mocks.cast).toHaveBeenCalledWith('speaker-1', ['one', 'three'], false,
+      { base_revision: 7, current_index: 2, position_seconds: 41 });
+    expect(mocks.applyShared).toHaveBeenCalledWith(saved);
+    expect(musicCast()).toMatchObject({ ticket: 'target', baseIndex: 2, index: 2, position: 41 });
+    expect(mocks.pause).not.toHaveBeenCalled();
+  });
+
+  it('ignores a speaker transfer acknowledged after member teardown', async () => {
+    let finish!: () => void;
+    mocks.cast.mockImplementationOnce(() => new Promise((resolve) => {
+      finish = () => resolve({ ticket_id: 'old', session: {}, queued_count: 3, current_index: 0, position_seconds: 12 });
+    }));
+    const view = render(<MusicPlayer {...props} />);
+    await userEvent.click(screen.getByRole('button', { name: 'Choose audio output' }));
+    await userEvent.click(await screen.findByRole('button', { name: /Kitchen/ }));
+    forgetMusicCast(props.owner);
+    view.unmount();
+    finish();
+    await mocks.cast.mock.results[0].value;
+    expect(mocks.applyShared).not.toHaveBeenCalled();
+    expect(mocks.pause).not.toHaveBeenCalled();
+    expect(musicCast()).toBeNull();
+  });
+
   it('keeps browser playback recoverable when speaker acknowledgement fails', async () => {
     mocks.cast.mockRejectedValueOnce(new Error('Speaker unavailable'));
     render(<MusicPlayer {...props} />);
@@ -332,10 +483,27 @@ describe('MusicPlayer', () => {
     expect(await screen.findAllByText('Speaker unavailable')).not.toHaveLength(0);
   });
 
+  it('pauses the started browser if the speaker is replaced during acknowledgement', async () => {
+    const source = { owner: 'member-a', ticket: 'ticket-1', name: 'Kitchen', playing: true, baseIndex: 0, index: 0, position: 12, duration: 180, volume: .4, queued: 3 };
+    setMusicCast(source);
+    mocks.acknowledgeBrowser.mockImplementationOnce(async () => setMusicCast({ ...source, ticket: 'replacement' }));
+    render(<MusicPlayer {...props} />);
+    await userEvent.click(screen.getByRole('button', { name: 'Choose audio output' }));
+    await userEvent.click(await screen.findByRole('button', { name: /This browser/ }));
+    expect(mocks.pause).toHaveBeenCalledOnce();
+    expect(musicCast()?.ticket).toBe('replacement');
+    expect(mocks.control).not.toHaveBeenCalled();
+  });
+
   it('hands playback back at the speaker current track and position', async () => {
     setMusicCast({ owner: 'member-a', ticket: 'ticket-1', name: 'Kitchen', playing: true, baseIndex: 0, index: 1, position: 40, duration: 180, volume: .4, queued: 3 });
     mocks.status.mockResolvedValue({ transport_state: 'PLAYING', track: { track_number: 2, position_seconds: 40, duration_seconds: 180 } });
+    let finishVolume!: () => void;
+    mocks.control.mockReturnValueOnce(new Promise<void>((resolve) => { finishVolume = resolve; }));
+    mocks.resumeBrowser.mockImplementationOnce(async () => { finishVolume(); });
     render(<MusicPlayer {...props} />);
+    fireEvent.change(screen.getByRole('slider', { name: 'Music volume' }), { target: { value: '0.7' } });
+    expect(mocks.control).toHaveBeenCalledWith('ticket-1', 'volume', 70);
     await userEvent.click(await screen.findByRole('button', { name: 'Choose audio output' }));
     await userEvent.click(await screen.findByRole('button', { name: /This browser/ }));
 

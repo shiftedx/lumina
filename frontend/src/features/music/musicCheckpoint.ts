@@ -1,7 +1,11 @@
 import type { MusicQueueEntry } from './musicSharedSession';
 import type { MusicTrack } from './musicTypes';
+import { offlineStorageId } from './musicOfflineStore';
 
 type StoredQueue = {
+  owner?: string;
+  storageScope?: 2;
+  origin?: string;
   queue: MusicTrack[];
   index: number;
   position: number;
@@ -33,8 +37,10 @@ function validEntry(entry: MusicQueueEntry): boolean {
 
 export function readMusicCheckpoint(owner: string): StoredQueue | null {
   try {
-    const saved = JSON.parse(localStorage.getItem(key(owner)) || 'null') as StoredQueue | null;
+    const storageId = offlineStorageId(owner);
+    const saved = JSON.parse(localStorage.getItem(key(storageId)) || 'null') as StoredQueue | null;
     if (!saved) return null;
+    if (!owner || saved.storageScope !== 2 || saved.owner !== storageId || saved.origin !== location.origin) return null;
     const { queue, revision, index, position, entryIndex } = saved;
     if (!Array.isArray(queue) || !queue.length || queue.length > 5000 || !queue.every(validTrack)) return null;
     if (revision !== null && (!Number.isInteger(revision) || revision < 0)) return null;
@@ -50,15 +56,8 @@ export function readMusicCheckpoint(owner: string): StoredQueue | null {
 }
 
 export function storeMusicCheckpoint(owner: string, value: StoredQueue): void {
-  try { localStorage.setItem(key(owner), JSON.stringify(value)); } catch { /* storage may be full or unavailable */ }
-}
-
-export function saveOfflineResumePosition(owner: string, snapshot: NonNullable<ReturnType<typeof readMusicCheckpoint>>, position: number): void {
-  const latest = readMusicCheckpoint(owner);
-  if (!latest || latest.revision !== snapshot.revision || latest.index !== snapshot.index
-      || latest.entryIndex !== snapshot.entryIndex || latest.localOutput === false
-      || latest.queue.length !== snapshot.queue.length
-      || latest.queue.some((track, index) => track.id !== snapshot.queue[index].id)
-      || !Number.isFinite(position) || position < 0 || latest.position === position) return;
-  storeMusicCheckpoint(owner, { ...latest, position, dirty: true });
+  try {
+    const storageId = offlineStorageId(owner);
+    localStorage.setItem(key(storageId), JSON.stringify({ ...value, owner: storageId, storageScope: 2, origin: location.origin }));
+  } catch { /* storage may be full or unavailable */ }
 }

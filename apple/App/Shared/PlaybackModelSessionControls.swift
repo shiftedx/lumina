@@ -39,6 +39,23 @@ extension PlaybackModel {
         reflectQueueRemoval(at: index)
     }
 
+    func applyQueueUndo(previous: MusicListeningSnapshot, restored: MusicListeningSnapshot) {
+        guard let index = restored.currentIndex else { return }
+        // Only one-to-one track entries can reuse row identities directly.
+        if let old = previous.occurrenceIDs, let new = restored.occurrenceIDs,
+           old.count == occurrenceIDs.count, new.count == restored.queue.count,
+           previous.entries.allSatisfy({ $0.kind == "track" }),
+           restored.entries.allSatisfy({ $0.kind == "track" }) {
+            let rows = Dictionary(uniqueKeysWithValues: zip(old, occurrenceIDs))
+            occurrenceIDs = new.map { rows[$0] ?? UUID() }
+            queue = restored.queue.map(\.mediaItem)
+            queueIndex = index
+            rebuildQueueRows()
+        } else {
+            configureAudioQueue(restored.queue.map(\.mediaItem), index: index, repeatMode: restored.repeatMode)
+        }
+    }
+
     func configureAudioQueue(_ items: [MediaItem], index: Int, repeatMode: String, retainingOccurrences: [Int]? = nil) {
         if queue != items {
             let ids = items.map(\.id)

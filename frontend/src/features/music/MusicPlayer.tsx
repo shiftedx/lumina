@@ -1,22 +1,25 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowDownToLine, ChevronDown, ChevronUp, ListMusic, Maximize2, Minimize2, Pause, Play, Repeat, SkipBack, SkipForward, Speaker, Volume2, X } from '../../luminaIcons';
+import { type CSSProperties, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { Ellipsis, Shuffle, ChevronRight, AudioLines, Mic2, ArrowDownToLine, ChevronDown, ChevronUp, ListMusic, Maximize2, Minimize2, Pause, Play, Repeat, SkipBack, SkipForward, Speaker, Volume2, X } from '../../luminaIcons';
 
-import { castMusic, controlMusicCast, discoverSonos, getMusicCastStatus, getMusicLyrics, getMusicQueue } from '../../api';
+import { castMusic, discoverSonos, getMusicCastStatus, getMusicLyrics, getMusicQueue } from '../../api';
+import { useMusicWaveform } from './musicWaveform';
 import { Menu } from '../../ui';
 import { Artwork } from '../../Artwork';
 import { formatDuration } from '../../utils';
 import { useMediaQuery } from '../gallery/WallGrid';
+import { musicOutput } from './musicOutput';
 import { MusicVideoRail } from './MusicExtras';
 import { MusicMixButton } from './MusicMix';
 import { useMusicRework } from './useMusicRework';
-import { handleMusicCastStatusError, restoreMusicCast, setMusicCast, stopMusicCast, updateMusicCastStatus, useMusicCast, type MusicCastSession } from './musicCastSession';
+import { captureCastLifecycle, sendMusicCastControl, musicCast, handleMusicCastStatusError, restoreMusicCast, setMusicCast, stopMusicCast, updateMusicCastStatus, useMusicCast, type MusicCastSession } from './musicCastControls';
 import { enableOfflineShell, offlineTrack, saveOfflineTrack } from './musicOffline';
-import { acknowledgeMusicBrowserOutput, applyMusicSharedSnapshot, cancelMusicContinuation, closeMusic, currentMusicSampleRate, keepDeviceMusicSession, normalizeMusic, pauseMusic, playMusicQueue, reorderMusic, repeatMusic, resumeMusicFromCast, seekMusic, setMusicCrossfade, setMusicOwner, refreshMusicSharedSession, removeUpcomingMusicRecommendations, setMusicContinuation, setMusicSleepTimer, setMusicUnavailablePolicy, setMusicVolume, stepMusic, streamMusicCurrent, toggleMusic, useMusicSession, useServerMusicSession } from './musicSession';
+import { TrackFavorite } from './TrackFavorite';
+import { canShuffleUpcomingMusic, shuffleUpcomingMusic, generation, acknowledgeMusicBrowserOutput, applyMusicSharedSnapshot, cancelMusicContinuation, closeMusic, currentMusicSampleRate, keepDeviceMusicSession, normalizeMusic, pauseMusic, playMusicQueue, reorderMusic, undoMusicMove, repeatMusic, resumeMusicFromCast, seekMusic, setMusicCrossfade, setMusicOwner, refreshMusicSharedSession, removeUpcomingMusicRecommendations, setMusicContinuation, setMusicSleepTimer, setMusicUnavailablePolicy, setMusicVolume, stepMusic, streamMusicCurrent, toggleMusic, useMusicSession, useServerMusicSession } from './musicPlayerSession';
 import type { MusicLyrics, MusicTrack, SonosSpeaker } from './musicTypes';
 import type { MusicSharedSnapshot } from './musicSharedSession';
 import './player.css';
 
-type RoomTab = 'listening' | 'queue' | 'output';
+type RoomTab = 'listening' | 'queue' | 'output' | 'options';
 type OfflineScope = 'track' | 'album' | 'queue';
 const MAX_TRANSFER = 100;
 const distinct = (tracks: MusicTrack[]) => [...new Map(tracks.map((track) => [track.id, track])).values()];
@@ -41,7 +44,7 @@ export function MusicPlayer({ owner, hidden = false, navigationVisible = true, o
   const { queue, playback } = session;
   const activeCast = cast?.owner === owner ? cast : null;
   const index = activeCast?.index ?? playback.index;
-  const track = queue[index];
+  const track = session.owner === owner ? queue[index] : undefined;
   const position = activeCast?.position ?? playback.position;
   const duration = activeCast?.duration || playback.duration;
   const playing = activeCast?.playing ?? playback.playing;
@@ -54,6 +57,7 @@ export function MusicPlayer({ owner, hidden = false, navigationVisible = true, o
   const [savedIds, setSavedIds] = useState<Set<string>>(new Set());
   const [offlineProgress, setOfflineProgress] = useState<{ scope: OfflineScope; done: number; total: number; preparing: boolean } | null>(null);
   const [speakers, setSpeakers] = useState<SonosSpeaker[] | null>(null);
+  const [transferring, setTransferring] = useState(false);
   const [discovering, setDiscovering] = useState(false);
   const [compatibility, setCompatibility] = useState(false);
   const [dismissed, setDismissed] = useState(() => wasDismissed(owner));
@@ -144,7 +148,7 @@ export function MusicPlayer({ owner, hidden = false, navigationVisible = true, o
 
   function report(error: unknown) { setMessage(problem(error, 'Playback could not continue.')); }
   async function castControl(action: 'play' | 'pause' | 'next' | 'previous' | 'seek', value?: number) {
-    if (activeCast) { await controlMusicCast(activeCast.ticket, action, value); if (action === 'play' || action === 'pause') setMusicCast({ ...activeCast, playing: action === 'play' }); if (action === 'seek' && value !== undefined) setMusicCast({ ...activeCast, position: value }); }
+    if (activeCast) await sendMusicCastControl(activeCast, action, value);
     else if (action === 'play') await toggleMusic(); else if (action === 'pause') pauseMusic(); else if (action === 'next') await stepMusic(1); else if (action === 'previous') await stepMusic(-1); else if (value !== undefined) await seekMusic(value);
   }
 
@@ -154,19 +158,23 @@ export function MusicPlayer({ owner, hidden = false, navigationVisible = true, o
     media.metadata = metadata; media.playbackState = playing ? 'playing' : 'paused';
     const actions: Array<[MediaSessionAction, MediaSessionActionHandler]> = [['play', () => { void castControl('play').catch(report); }], ['pause', () => { void castControl('pause').catch(report); }], ['nexttrack', () => { void castControl('next').catch(report); }], ['previoustrack', () => { void castControl('previous').catch(report); }], ['seekto', (details) => { if (details.seekTime !== undefined) void castControl('seek', details.seekTime).catch(report); }]];
     for (const [action, handler] of actions) { try { media.setActionHandler(action, handler); } catch { /* unsupported */ } }
-    return () => { if (media.metadata !== metadata) return; media.metadata = null; for (const [action] of actions) { try { media.setActionHandler(action, null); } catch { /* unsupported */ } } };
-  }, [track?.id, playing, activeCast?.ticket]);
+    return () => { if (media.metadata !== metadata) return; media.metadata = null; media.playbackState = 'none'; try { media.setPositionState(); } catch { /* unsupported */ } for (const [action] of actions) { try { media.setActionHandler(action, null); } catch { /* unsupported */ } } };
+  }, [track?.id, playing, activeCast?.ticket, activeCast?.index]);
   useEffect(() => { if (playing && duration && 'mediaSession' in navigator) try { navigator.mediaSession.setPositionState({ duration, position: Math.min(duration, position), playbackRate: 1 }); } catch { /* unsupported */ } }, [position, duration, playing]);
 
   async function discover() { setDiscovering(true); setMessage(null); try { setSpeakers(await discoverSonos()); } catch (error) { report(error); } finally { setDiscovering(false); } }
+  const baseIndex = Math.max(0, index);
   async function castTo(speaker: SonosSpeaker) {
     cancelMusicContinuation();
-    const baseIndex = Math.max(0, playback.index), subset = queue.slice(baseIndex, baseIndex + MAX_TRANSFER);
+    const subset = queue.slice(baseIndex, baseIndex + MAX_TRANSFER);
     if (!subset.length) { setMessage('There are no tracks available to send to this speaker.'); return; }
-    setDiscovering(true); setMessage(null);
+    setDiscovering(true); setTransferring(true); setMessage(null);
     try {
+      if (session.sharedConflict) throw new Error('Resolve the queue conflict before changing output.');
       if (session.sharedRevision === null) throw new Error('Wait for your shared queue to restore before changing output.');
-      const result = await castMusic(speaker.id, subset.map((entry) => entry.id), compatibility, { base_revision: session.sharedRevision, current_index: baseIndex, position_seconds: playback.position });
+      const current = captureCastLifecycle();
+      const result = await castMusic(speaker.id, subset.map((entry) => entry.id), compatibility, { base_revision: session.sharedRevision, current_index: baseIndex, position_seconds: position });
+      if (!current()) return;
       applyMusicSharedSnapshot(result.session as MusicSharedSnapshot);
       setMusicCast({ owner, ticket: result.ticket_id, name: speaker.name, playing: true, baseIndex, queueIndices: result.queue_indices, index: result.current_index, position: result.position_seconds, duration: track?.duration ?? playback.duration, volume: null, queued: result.queued_count });
       if (!activeCast) pauseMusic();
@@ -174,16 +182,27 @@ export function MusicPlayer({ owner, hidden = false, navigationVisible = true, o
       setRoom(null);
     } catch (error) {
       report(error);
-    } finally { setDiscovering(false); }
+    } finally { setDiscovering(false); setTransferring(false); }
   }
   async function playHere() {
     if (!activeCast) { await toggleMusic(); return; }
     const { index: castIndex, position: castPosition } = activeCast;
-    await resumeMusicFromCast(queue, castIndex, castPosition);
+    const current = captureCastLifecycle();
+    const starting = resumeMusicFromCast(queue, castIndex, castPosition);
+    // Startup claims its playback generation synchronously.
+    const started = generation;
+    await starting;
+    const ownsOutput = () => {
+      const live = musicCast();
+      return current() && started === generation && live?.owner === activeCast.owner
+        && live.ticket === activeCast.ticket && live.index === castIndex;
+    };
     try {
+      if (!ownsOutput()) throw new Error('The output changed during transfer.');
       await acknowledgeMusicBrowserOutput(activeCast.ticket);
+      if (!ownsOutput()) throw new Error('The output changed during transfer.');
     } catch (error) {
-      pauseMusic();
+      if (started === generation) pauseMusic();
       throw error;
     }
     await stopMusicCast();
@@ -233,34 +252,137 @@ export function MusicPlayer({ owner, hidden = false, navigationVisible = true, o
     catch (error) { focusAfter.current = null; report(error); }
   }
 
-  const recommendationByOccurrence = useMemo(() => session.sharedEntries.flatMap((entry) => {
-    if (entry.state !== 'playable') return [];
-    return (entry.tracks ?? (entry.kind === 'track' ? [null] : [])).map(() => entry.kind === 'track' && Boolean(entry.provenance));
+  const undoSummary = session.history ? session.history.summary : session.lastMove?.summary;
+  const originByOccurrence = useMemo(() => session.sharedEntries.flatMap((entry) => {
+    if (entry.kind === 'acquisition') return (entry.tracks ?? []).map(() => 'Requested album');
+    const reason = entry.provenance?.reason;
+    return (entry.tracks ?? [null]).map(() => reason ? {
+      seed_track: 'Mix starting track', same_artist: 'Recommended · Same artist', shared_genre: 'Recommended · Shared genre',
+    }[reason] : 'Manual pick');
   }), [session.sharedEntries]);
   if (session.owner !== owner || (!track && !playback.loading && !session.message && !session.sharedEntries.length)) return null;
-  const browserQuality = session.mode === 'streaming' ? [track?.codec?.toUpperCase() || 'Source audio', track?.sample_rate ? `${track.sample_rate / 1000} kHz source` : null, 'Browser streaming', session.crossfadeSeconds ? 'Crossfade is unavailable while streaming' : null] : [track?.codec?.toUpperCase() || 'Source audio', currentMusicSampleRate() ? `${currentMusicSampleRate()! / 1000} kHz browser clock` : null, track?.bit_depth ? `${track.bit_depth}-bit source` : null, playback.error ? 'Buffered playback' : 'Gapless buffer', 'Automatic PCM fallback'];
-  const sonosQuality = compatibility ? 'Sonos compatibility · 16-bit lossless' : 'Sonos standard · up to 24-bit / 48 kHz lossless';
-  const transferCount = Math.max(0, queue.length - Math.max(0, playback.index)), hasGain = track?.gain_db != null || track?.album_gain_db != null;
-  const transport = (inDock = false) => <div className="music-transport"><button aria-label="Previous track" className="g-icon-button" disabled={!queue.length} onClick={() => void castControl('previous').catch(report)} type="button"><SkipBack aria-hidden="true" /></button><button aria-label={playing ? 'Pause music' : 'Play music'} className="music-play-toggle" disabled={playback.loading || !queue.length} onClick={() => void togglePlayback(inDock)} type="button">{playing ? <Pause aria-hidden="true" /> : <Play aria-hidden="true" />}</button><button aria-label="Next track" className="g-icon-button" disabled={index >= queue.length - 1} onClick={() => void castControl('next').catch(report)} type="button"><SkipForward aria-hidden="true" /></button></div>;
+  const output = musicOutput(transferring ? { ...playback, loading: true } : playback, Boolean(activeCast) && !transferring, session.mode === 'streaming', currentMusicSampleRate());
+  const source = [track?.codec?.toUpperCase(), track?.bit_depth ? `${track.bit_depth}-bit` : null,
+    track?.sample_rate ? `${track.sample_rate / 1000} kHz` : null].filter(Boolean).join(' · ') || 'Unknown';
+  const outputLine = [
+    activeCast && !transferring ? activeCast.name : transferring ? null : 'This browser',
+    output.delivery,
+    output.processing !== 'Unknown' ? output.processing : null,
+    output.system !== 'Unknown' ? output.system : null,
+    !activeCast && !transferring && session.mode === 'streaming' && session.crossfadeSeconds ? 'Crossfade is unavailable while streaming' : null,
+    source + ' source',
+  ].filter(Boolean).join(' · ');
+  const transferCount = Math.max(0, queue.length - baseIndex), hasGain = track?.gain_db != null || track?.album_gain_db != null;
+  const timeline = <TrackPosition waveformId={room === 'listening' && !activeCast && !transferring && duration ? track?.id : undefined} occurrence={JSON.stringify([owner, activeCast?.ticket, index, track?.id])}
+    duration={duration} position={position} onSeek={(seconds) => void castControl('seek', seconds).catch(report)} />;
+  const transport = (inDock = false) => <div className="music-transport">{!inDock && <button aria-label="Shuffle upcoming tracks" className="g-icon-button" disabled={!canShuffleUpcomingMusic()} onClick={shuffleUpcomingMusic} type="button"><Shuffle aria-hidden="true" /></button>}<button aria-label="Previous track" className="g-icon-button" disabled={!queue.length} onClick={() => void castControl('previous').catch(report)} type="button"><SkipBack fill="currentColor" aria-hidden="true" /></button><button aria-label={playing ? 'Pause music' : 'Play music'} className="music-play-toggle" disabled={playback.loading || !queue.length} onClick={() => void togglePlayback(inDock)} type="button">{playing ? <Pause fill="currentColor" aria-hidden="true" /> : <Play fill="currentColor" aria-hidden="true" />}</button><button aria-label="Next track" className="g-icon-button" disabled={index >= queue.length - 1} onClick={() => void castControl('next').catch(report)} type="button"><SkipForward fill="currentColor" aria-hidden="true" /></button>{!inDock && <button aria-label={`Repeat: ${session.repeat}`} aria-pressed={session.repeat !== 'off'} className="g-icon-button" disabled={Boolean(activeCast)} onClick={repeatMusic} type="button"><Repeat aria-hidden="true" />{session.repeat === 'one' ? <span>1</span> : null}</button>}</div>;
 
-  return <>{dockVisible ? <section aria-label="Music player" className="gallery music-dock" id="music-player" ref={dock}><button aria-label={track ? `Open listening room for ${track.title}` : 'Open listening room'} className="music-dock-track" onClick={() => setRoom('listening')} type="button"><Artwork alt="" className="music-dock-art" src={track?.artwork_url} /><span><strong>{track?.title || (session.sharedEntries.length ? 'Waiting for requested album' : 'Preparing your music…')}</strong><small>{activeCast ? `Playing on ${activeCast.name}` : track?.artist}</small></span></button>{transport(true)}<label className="music-dock-seek"><span className="sr-only">Track position</span><input disabled={!duration} max={duration || 1} min={0} onChange={(event) => void castControl('seek', Number(event.target.value)).catch(report)} step="0.1" type="range" value={Math.min(position, duration || 0)} /><span>{formatDuration(position)} / {formatDuration(duration)}</span></label><div className="music-dock-tools"><button aria-label="Open queue" className="g-icon-button" onClick={() => setRoom('queue')} type="button"><ListMusic aria-hidden="true" /></button><button aria-label="Choose audio output" className="g-icon-button" onClick={() => { setRoom('output'); if (!speakers) void discover(); }} type="button"><Speaker aria-hidden="true" /></button>{track ? <button aria-label="Collapse music player" className="g-icon-button" onClick={() => resizePlayer(false)} type="button"><Minimize2 aria-hidden="true" /></button> : null}<button aria-label="Dismiss music player" className="g-icon-button" disabled={playback.loading} onClick={() => void dismiss()} type="button"><X aria-hidden="true" /></button><button aria-label="Open listening room" className="g-icon-button" onClick={() => setRoom('listening')} type="button"><Maximize2 aria-hidden="true" /></button>{!phone ? <Volume cast={activeCast} onError={report} value={activeCast?.volume ?? session.volume} /> : null}</div>{session.message || playback.error || message ? <p className="music-dock-message" role="status">{message || playback.error || session.message}</p> : null}{session.sharedConflict ? <p className="music-dock-message" role="alert">Queue conflict. <button className="g-text-button" onClick={useServerMusicSession} type="button">Use server</button><button className="g-text-button" onClick={() => void keepDeviceMusicSession()} type="button">Keep this device</button></p> : null}</section> : null}
+  return <>{dockVisible ? <section aria-label="Music player" className="gallery music-dock" id="music-player" ref={dock}><button aria-label={track ? `Open listening room for ${track.title}` : 'Open listening room'} className="music-dock-track" onClick={() => setRoom('listening')} type="button"><Artwork alt="" className="music-dock-art" src={track?.artwork_url} /><span><strong>{track?.title || (session.sharedEntries.length ? 'Waiting for requested album' : 'Preparing your music…')}</strong><small>{activeCast ? `Playing on ${activeCast.name}` : track?.artist}</small></span></button>{transport(true)}{room === 'listening' && track ? <div className="music-dock-seek" /> : timeline}<div className="music-dock-tools"><button aria-label="Open queue" className="g-icon-button" onClick={() => setRoom('queue')} type="button"><ListMusic aria-hidden="true" /></button><button aria-label="Choose audio output" className="g-icon-button" onClick={() => { setRoom('output'); if (!speakers) void discover(); }} type="button"><Speaker aria-hidden="true" /></button>{track ? <button aria-label="Collapse music player" className="g-icon-button" onClick={() => resizePlayer(false)} type="button"><Minimize2 aria-hidden="true" /></button> : null}<button aria-label="Dismiss music player" className="g-icon-button" disabled={playback.loading} onClick={() => void dismiss()} type="button"><X aria-hidden="true" /></button><button aria-label="Open listening room" className="g-icon-button" onClick={() => setRoom('listening')} type="button"><Maximize2 aria-hidden="true" /></button>{!phone ? <Volume cast={activeCast} onError={report} value={activeCast?.volume ?? session.volume} /> : null}</div>{session.message || playback.error || message ? <p className="music-dock-message" role="status">{message || playback.error || session.message}</p> : null}{session.sharedConflict ? <p className="music-dock-message" role="alert">Queue conflict. <button className="g-text-button" onClick={useServerMusicSession} type="button">Use server</button><button className="g-text-button" onClick={() => void keepDeviceMusicSession()} type="button">Keep this device</button></p> : null}</section> : null}
     {miniVisible && track ? <section aria-label="Mini music player" className="gallery music-mini" ref={mini}>
       <button aria-label={`Expand music player for ${track.title}`} className="music-mini-track" onClick={() => resizePlayer(true)} type="button">
         <Artwork alt="" className="music-mini-art" src={track.artwork_url} />
         <span><strong>{track.title}</strong><small>{playing ? activeCast ? `Playing on ${activeCast.name}` : track.artist : 'Paused'}</small></span>
         <Maximize2 aria-hidden="true" />
       </button>
-      <button aria-label={playing ? 'Pause music' : 'Play music'} className="music-play-toggle" disabled={playback.loading} onClick={() => void togglePlayback(true)} type="button">{playing ? <Pause aria-hidden="true" /> : <Play aria-hidden="true" />}</button>
+      <button aria-label={playing ? 'Pause music' : 'Play music'} className="music-play-toggle" disabled={playback.loading} onClick={() => void togglePlayback(true)} type="button">{playing ? <Pause fill="currentColor" aria-hidden="true" /> : <Play fill="currentColor" aria-hidden="true" />}</button>
       <button aria-label="Dismiss music player" className="g-icon-button" disabled={playback.loading} onClick={() => void dismiss()} type="button"><X aria-hidden="true" /></button>
       {message || playback.error || session.message ? <p className="music-mini-message" role="status">{message || playback.error || session.message}</p> : null}
     </section> : null}
-    <dialog aria-labelledby="music-room-heading" className={`gallery music-room${room === 'listening' ? hasLyrics ? ' has-lyrics' : ' is-compact' : ''}`} onCancel={() => setRoom(null)} ref={dialog}><header className="music-room-head"><h2 id="music-room-heading">{room === 'queue' ? 'Your queue' : room === 'output' ? 'Listen on' : 'Listening room'}</h2><button aria-label="Close listening room" className="g-icon-button" onClick={() => setRoom(null)} type="button"><X aria-hidden="true" /></button></header><nav aria-label="Listening room sections" className="music-room-tabs">{(['listening', 'queue', 'output'] as const).map((tab) => <button aria-current={room === tab ? 'page' : undefined} className="g-text-button" key={tab} onClick={() => { setRoom(tab); if (tab === 'output' && !speakers) void discover(); }} type="button">{tab === 'listening' ? 'Now playing' : tab === 'queue' ? 'Queue' : 'Output'}</button>)}</nav>
-      {room === 'listening' && track ? <div className="music-room-layout"><div className="music-room-record"><div className="music-room-cover"><Artwork alt={`Cover of ${track.album}`} className="music-room-art" src={track.artwork_url} /></div><h3>{track.title}</h3><p>{track.artist}</p><button className="g-text-button" disabled={!onOpenAlbum || !track.album_id} onClick={() => { if (onOpenAlbum && track.album_id) { setRoom(null); onOpenAlbum(track.album_id); } }} type="button">{track.album}</button><MusicMixButton enabled={mixEnabled} id={track.id} kind="track" name={track.title} /><p className="music-quality">{activeCast ? sonosQuality : browserQuality.filter(Boolean).join(' · ')}</p>{transport()}<div className="music-room-options">{mixEnabled ? <label><input checked={session.continuation} onChange={(event) => setMusicContinuation(event.target.checked)} type="checkbox" /> Continue after queue ends</label> : null}<button aria-label={`Repeat: ${session.repeat}`} aria-pressed={session.repeat !== 'off'} className="g-icon-button" disabled={Boolean(activeCast)} onClick={repeatMusic} type="button"><Repeat aria-hidden="true" />{session.repeat === 'one' ? <span>1</span> : null}</button><label><input checked={session.normalize} disabled={Boolean(activeCast) || !hasGain} onChange={(event) => normalizeMusic(event.target.checked)} type="checkbox" /> Normalize loudness</label><MusicChoice label="Crossfade" disabled={Boolean(activeCast) || session.mode === 'streaming'} onChange={(value) => setMusicCrossfade(Number(value))} value={String(session.crossfadeSeconds)} options={[{ value: '0', label: 'Off' }, { value: '3', label: '3 seconds' }, { value: '6', label: '6 seconds' }, { value: '12', label: '12 seconds' }]} /><MusicChoice label="Sleep timer" disabled={Boolean(activeCast)} onChange={(value) => setMusicSleepTimer(value ? Number(value) : null)} value={session.sleepUntil ? String(Math.max(1, Math.round((session.sleepUntil - Date.now()) / 60_000))) : ''} displayValue={session.sleepUntil ? `${Math.max(1, Math.round((session.sleepUntil - Date.now()) / 60_000))} min left` : undefined} options={[{ value: '', label: 'Off' }, { value: '15', label: '15 minutes' }, { value: '30', label: '30 minutes' }, { value: '60', label: '1 hour' }]} />{phone ? <Volume cast={activeCast} onError={report} value={activeCast?.volume ?? session.volume} /> : null}</div><p className="music-normalize-note">{activeCast ? 'Loudness matching stays in this browser; crossfade and sleep timer are unavailable on Sonos.' : hasGain ? 'Uses saved ReplayGain or server analysis.' : 'No loudness data is available for this track.'}</p><OfflineActions albumCount={selections.album.length} currentSaved={savedIds.has(track.id)} onCancel={() => download.current?.abort()} onSave={saveOffline} progress={offlineProgress} queueCount={selections.queue.length} />{session.mode === 'gapless' && playback.error ? <button className="g-text-button" onClick={() => void streamMusicCurrent().catch(report)} type="button">Stream track</button> : null}</div><section aria-label="Lyrics" className="music-lyrics">{lyricCues.length ? <ol>{lyricCues.map((cue, cueIndex) => <li data-cue={cueIndex} key={`${cue.start}:${cueIndex}`}><button aria-current={cueIndex === activeCue ? 'true' : undefined} className={cueIndex === activeCue ? 'is-current' : ''} onClick={() => void castControl('seek', cue.start).catch(report)} type="button">{cue.text}</button></li>)}</ol> : <div>{hasLyrics ? <h3>Lyrics</h3> : null}<p className={hasLyrics ? 'music-plain-lyrics' : 'music-lyrics-status'}>{lyrics?.plain?.trim() || (lyrics?.instrumental ? 'Instrumental' : lyrics?.refreshing ? 'Finding lyrics…' : lyrics?.error || (lyrics === null ? 'Finding lyrics…' : 'Lyrics are not available for this recording yet.'))}</p>{lyrics?.error ? <button className="g-text-button" disabled={Boolean(lyrics.refreshing || lyrics.retry_after_seconds)} onClick={() => { retryLyrics.current = true; setLyricsAttempt((value) => value + 1); }} type="button">Retry lyrics</button> : null}</div>}{hasLyrics && lyrics?.source ? <p className="music-lyrics-source">{lyrics.source}</p> : null}</section><div className="music-room-videos"><MusicVideoRail id={track.id} kind="track" onWatch={(url, itemId) => void watchVideo(url, itemId)} /></div></div> : null}
-      {room === 'queue' ? <div className="music-room-queue"><div className="music-queue-actions">{mixEnabled && session.sharedEntries.some((entry, i) => i > (session.sharedEntryIndex ?? -1) && entry.kind === 'track' && entry.provenance) ? <button className="g-text-button" disabled={Boolean(activeCast)} onClick={() => void removeUpcomingMusicRecommendations().catch(report)} type="button">Remove upcoming recommendations</button> : null}{onOpenPlaylists ? <button className="g-text-button" onClick={() => { setRoom(null); onOpenPlaylists(); }} type="button">Save or manage playlists</button> : null}<button className="g-text-button" disabled={Boolean(offlineProgress)} onClick={() => void saveOffline('queue')} type="button">Save queue offline{selections.queue.length > MAX_TRANSFER ? ` (next ${MAX_TRANSFER})` : ''}</button></div>{session.sharedEntries.some((entry) => entry.state && entry.state !== 'playable') ? <button className="g-text-button" onClick={() => void refreshMusicSharedSession(owner)} type="button">Refresh requested albums</button> : null}{session.sharedEntries.some((entry) => entry.state && entry.state !== 'playable') ? <section aria-label="Unavailable queue entries" className="music-queue-pending"><div className="music-queue-policy"><p>When a requested album is unavailable</p><MusicChoice label="Unavailable queue policy" disabled={Boolean(activeCast)} onChange={(value) => setMusicUnavailablePolicy(value === 'wait' ? 'wait' : 'skip')} value={session.unavailablePolicy} options={[{ value: 'skip', label: 'Skip it and continue' }, { value: 'wait', label: 'Wait here' }]} /></div><ul>{session.sharedEntries.filter((entry) => entry.state && entry.state !== 'playable').map((entry, entryIndex) => <li key={`${entry.kind}:${entry.kind === 'track' ? entry.item_id : entry.request_id}:${entryIndex}`}>{entry.kind === 'acquisition' ? entry.name || 'Requested album' : 'Track'} · {('message' in entry ? entry.message : undefined) || entry.state}</li>)}</ul><p>Refreshing never starts playback. Choose Play after an imported album appears.</p></section> : null}<ol>{queue.map((entry, queueIndex) => <li aria-current={queueIndex === index ? 'true' : undefined} key={`${entry.id}:${queueIndex}`}><button className="music-queue-track" onClick={() => void playMusicQueue(queue, queueIndex).catch(report)} type="button"><Artwork alt="" src={entry.artwork_url} /><span><strong>{entry.title}</strong><small>{entry.artist} · {entry.album}{recommendationByOccurrence[queueIndex] ? ' · Recommended' : ''}</small></span><span>{entry.duration ? formatDuration(entry.duration) : ''}</span></button>{!activeCast && queueIndex > playback.index ? <span><button aria-label={`Move ${entry.title} earlier`} className="g-icon-button" disabled={queueIndex <= playback.index + 1} onClick={() => reorderMusic(queueIndex, queueIndex - 1)} type="button"><ChevronUp aria-hidden="true" /></button><button aria-label={`Move ${entry.title} later`} className="g-icon-button" disabled={queueIndex === queue.length - 1} onClick={() => reorderMusic(queueIndex, queueIndex + 1)} type="button"><ChevronDown aria-hidden="true" /></button></span> : null}</li>)}</ol><button className="g-text-button" onClick={() => void stopMusicCast().then(async () => { await closeMusic(); setRoom(null); }).catch(report)} type="button">Clear queue</button></div> : null}
-      {room === 'output' ? <div className="music-output"><button aria-pressed={!activeCast} className="music-output-device" onClick={() => void playHere().catch(report)} type="button"><Speaker aria-hidden="true" /><span>This browser<small>{activeCast ? 'Return playback here' : session.mode === 'streaming' ? 'Streaming source audio' : `${currentMusicSampleRate() ? `${currentMusicSampleRate()! / 1000} kHz` : 'Browser'} clock · ${playback.error ? 'buffered playback' : 'gapless buffer'}`}</small></span></button><label className="music-compatibility"><input checked={compatibility} onChange={(event) => setCompatibility(event.target.checked)} type="checkbox" /> Compatibility mode <small>16-bit lossless for older Sonos S1 systems</small></label><header className="music-section-head"><h3>Sonos</h3><button className="g-text-button" disabled={discovering} onClick={() => void discover()} type="button">{discovering ? 'Looking for speakers…' : 'Refresh'}</button></header>{transferCount > MAX_TRANSFER ? <p className="music-note">Sonos will receive the next {MAX_TRANSFER} of {transferCount} queued tracks. Return here later to send the following set.</p> : <p className="music-note">Sonos will receive {transferCount} {transferCount === 1 ? 'track' : 'tracks'}.</p>}{speakers?.map((speaker) => <button className="music-output-device" disabled={discovering} key={speaker.id} onClick={() => void castTo(speaker)} type="button"><Speaker aria-hidden="true" /><span>{speaker.name}<small>{speaker.model} · {compatibility ? '16-bit compatibility' : 'up to 24-bit / 48 kHz'}</small></span></button>)}{speakers && !speakers.length ? <p className="music-note">No Sonos speakers found. Check that the server and speakers share a network, then refresh.</p> : null}</div> : null}{message || session.message || playback.error ? <p className="music-note" role="status">{message || playback.error || session.message}</p> : null}</dialog></>;
+    <dialog aria-labelledby="music-room-heading" className={`gallery g-dark music-room${room === 'listening' && hasLyrics ? ' has-lyrics' : ''}`} onCancel={() => setRoom(null)} ref={dialog}><header className="music-room-head"><h2 id="music-room-heading">{room === 'queue' ? 'Your queue' : room === 'output' ? 'Listen on' : room === 'options' ? 'Listening controls' : <><span aria-hidden="true">Now playing</span><span className="sr-only">Listening room</span></>}</h2><button aria-label="Close listening room" className="g-icon-button" onClick={() => setRoom(null)} type="button">{room === 'listening' ? <ChevronDown aria-hidden="true" /> : <X aria-hidden="true" />}</button>{room === 'listening' ? <button type="button" className="g-icon-button" aria-label="Listening controls" onClick={() => setRoom('options')}><Ellipsis aria-hidden="true" /></button> : null}</header>{room !== 'listening' ? <nav aria-label="Listening room sections" className="music-room-tabs">{(['listening', 'queue', 'output'] as const).map((tab) => <button aria-current={room === tab ? 'page' : undefined} className="g-text-button" key={tab} onClick={() => { setRoom(tab); if (tab === 'output' && !speakers) void discover(); }} type="button">{tab === 'listening' ? 'Now playing' : tab === 'queue' ? 'Queue' : 'Output'}</button>)}</nav> : null}
+      {room === 'listening' && track ? <div className="music-room-layout"><div className="music-room-record"><RecordSleeve key={track.artwork_url} track={track} /><div className="music-title-line"><h3>{track.title}</h3><TrackFavorite key={track.id} track={track} /></div><p className="music-room-byline"><span>{track.artist}</span><span aria-hidden="true"> · </span><button className="g-text-button" disabled={!onOpenAlbum || !track.album_id} onClick={() => { if (onOpenAlbum && track.album_id) { setRoom(null); onOpenAlbum(track.album_id); } }} type="button">{track.album}</button></p><button className="music-quality" type="button" onClick={() => { setRoom('output'); if (!speakers) void discover(); }}><AudioLines aria-hidden="true" />{source !== 'Unknown' ? source.replace(/^PCM_[A-Z0-9]+/, 'PCM') : output.delivery}</button>{timeline}{transport()}<nav aria-label="Now playing actions" className="music-room-quick-actions"><button aria-label="Output" className="g-text-button" onClick={() => { setRoom('output'); if (!speakers) void discover(); }} type="button"><Speaker aria-hidden="true" /> {activeCast ? "Sonos" : "This browser"} <ChevronRight size={12} aria-hidden="true" /></button><button className="g-text-button" onClick={() => dialog.current?.querySelector<HTMLElement>('.music-lyrics')?.focus()} type="button"><Mic2 aria-hidden="true" /><span className="sr-only">Lyrics</span></button><button className="g-text-button" onClick={() => setRoom('queue')} type="button"><ListMusic aria-hidden="true" /><span className="sr-only">Queue</span></button></nav></div><section aria-label="Lyrics" tabIndex={-1} className="music-lyrics">{lyricCues.length ? <ol>{lyricCues.map((cue, cueIndex) => <li data-cue={cueIndex} key={`${cue.start}:${cueIndex}`}><button aria-current={cueIndex === activeCue ? 'true' : undefined} className={cueIndex === activeCue ? 'is-current' : ''} onClick={() => void castControl('seek', cue.start).catch(report)} type="button">{cue.text}</button></li>)}</ol> : <div>{hasLyrics ? <h3>Lyrics</h3> : null}<p className={hasLyrics ? 'music-plain-lyrics' : 'music-lyrics-status'}>{lyrics?.plain?.trim() || (lyrics?.instrumental ? 'Instrumental' : lyrics?.refreshing ? 'Finding lyrics…' : lyrics?.error || (lyrics === null ? 'Finding lyrics…' : 'Lyrics are not available for this recording yet.'))}</p>{lyrics?.error ? <button className="g-text-button" disabled={Boolean(lyrics.refreshing || lyrics.retry_after_seconds)} onClick={() => { retryLyrics.current = true; setLyricsAttempt((value) => value + 1); }} type="button">Retry lyrics</button> : null}</div>}{hasLyrics && lyrics?.source ? <p className="music-lyrics-source">{lyrics.source}</p> : null}</section><div className="music-room-videos"><MusicVideoRail id={track.id} kind="track" onWatch={(url, itemId) => void watchVideo(url, itemId)} /></div></div> : null}
+      {room === 'queue' ? <div className="music-room-queue">
+        {undoSummary && !activeCast && !session.sharedConflict ? <p role="status">{undoSummary} <button className="g-text-button" disabled={session.updatingRecommendations || session.undoing} onClick={undoMusicMove} type="button">{session.history ? 'Undo queue change' : 'Undo move'}</button></p> : null}
+        {session.sharedConflict ? <p role="alert">The server queue changed. <button className="g-text-button" onClick={useServerMusicSession} type="button">Use server</button> <button className="g-text-button" onClick={() => void keepDeviceMusicSession()} type="button">Keep this device</button></p> : null}
+        <div className="music-queue-actions">{mixEnabled && session.sharedEntries.some((entry, i) => i > (session.sharedEntryIndex ?? -1) && entry.kind === 'track' && entry.provenance) ? <button className="g-text-button" disabled={Boolean(activeCast)} onClick={() => void removeUpcomingMusicRecommendations().catch(report)} type="button">Remove upcoming recommendations</button> : null}{onOpenPlaylists ? <button className="g-text-button" onClick={() => { setRoom(null); onOpenPlaylists(); }} type="button">Save or manage playlists</button> : null}<button className="g-text-button" disabled={Boolean(offlineProgress)} onClick={() => void saveOffline('queue')} type="button">Save queue offline{selections.queue.length > MAX_TRANSFER ? ` (next ${MAX_TRANSFER})` : ''}</button></div>{session.sharedEntries.some((entry) => entry.state && entry.state !== 'playable') ? <button className="g-text-button" onClick={() => void refreshMusicSharedSession(owner)} type="button">Refresh requested albums</button> : null}{session.sharedEntries.some((entry) => entry.state && entry.state !== 'playable') ? <section aria-label="Unavailable queue entries" className="music-queue-pending"><div className="music-queue-policy"><p>When a requested album is unavailable</p><MusicChoice label="Unavailable queue policy" disabled={Boolean(activeCast)} onChange={(value) => setMusicUnavailablePolicy(value === 'wait' ? 'wait' : 'skip')} value={session.unavailablePolicy} options={[{ value: 'skip', label: 'Skip it and continue' }, { value: 'wait', label: 'Wait here' }]} /></div><ul>{session.sharedEntries.filter((entry) => entry.state && entry.state !== 'playable').map((entry, entryIndex) => <li key={`${entry.kind}:${entry.kind === 'track' ? entry.item_id : entry.request_id}:${entryIndex}`}>{entry.kind === 'acquisition' ? entry.name || 'Requested album' : 'Track'} · {('message' in entry ? entry.message : undefined) || entry.state}</li>)}</ul><p>Refreshing never starts playback. Choose Play after an imported album appears.</p></section> : null}<ol>{queue.map((entry, queueIndex) => <li aria-current={queueIndex === index ? 'true' : undefined} key={`${entry.id}:${queueIndex}`}><button className="music-queue-track" onClick={() => void playMusicQueue(queue, queueIndex).catch(report)} type="button"><Artwork alt="" src={entry.artwork_url} /><span><strong>{entry.title}</strong><small>{entry.artist} · {entry.album}{originByOccurrence[queueIndex] ? ` · ${originByOccurrence[queueIndex]}` : ''}</small></span><span>{entry.duration ? formatDuration(entry.duration) : ''}</span></button>{!activeCast && !session.sharedConflict && queueIndex > playback.index ? <span><button aria-label={`Move ${entry.title} earlier`} className="g-icon-button" disabled={session.updatingRecommendations || queueIndex <= playback.index + 1} onClick={() => reorderMusic(queueIndex, queueIndex - 1)} type="button"><ChevronUp aria-hidden="true" /></button><button aria-label={`Move ${entry.title} later`} className="g-icon-button" disabled={session.updatingRecommendations || queueIndex === queue.length - 1} onClick={() => reorderMusic(queueIndex, queueIndex + 1)} type="button"><ChevronDown aria-hidden="true" /></button></span> : null}</li>)}</ol><button className="g-text-button" onClick={() => void stopMusicCast().then(async () => { await closeMusic(); setRoom(null); }).catch(report)} type="button">Clear queue</button></div> : null}
+      {room === 'options' && track ? <div className="music-room-details-body"><MusicMixButton enabled={mixEnabled} id={track.id} kind="track" name={track.title} /><div className="music-room-options">{mixEnabled ? <label><input checked={session.continuation} onChange={(event) => setMusicContinuation(event.target.checked)} type="checkbox" /> Continue after queue ends</label> : null}<label><input checked={session.normalize} disabled={Boolean(activeCast) || !hasGain} onChange={(event) => normalizeMusic(event.target.checked)} type="checkbox" /> Normalize loudness</label><MusicChoice label="Crossfade" disabled={Boolean(activeCast) || session.mode === 'streaming'} onChange={(value) => setMusicCrossfade(Number(value))} value={String(session.crossfadeSeconds)} options={[{ value: '0', label: 'Off' }, { value: '3', label: '3 seconds' }, { value: '6', label: '6 seconds' }, { value: '12', label: '12 seconds' }]} /><MusicChoice label="Sleep timer" disabled={Boolean(activeCast)} onChange={(value) => setMusicSleepTimer(value ? Number(value) : null)} value={session.sleepUntil ? String(Math.max(1, Math.round((session.sleepUntil - Date.now()) / 60_000))) : ''} displayValue={session.sleepUntil ? `${Math.max(1, Math.round((session.sleepUntil - Date.now()) / 60_000))} min left` : undefined} options={[{ value: '', label: 'Off' }, { value: '15', label: '15 minutes' }, { value: '30', label: '30 minutes' }, { value: '60', label: '1 hour' }]} />{phone ? <Volume cast={activeCast} onError={report} value={activeCast?.volume ?? session.volume} /> : null}</div><p className="music-normalize-note">{activeCast ? 'Loudness matching stays in this browser; crossfade and sleep timer are unavailable on Sonos.' : hasGain ? 'Uses saved ReplayGain or server analysis.' : 'No loudness data is available for this track.'}</p><OfflineActions albumCount={selections.album.length} currentSaved={savedIds.has(track.id)} onCancel={() => download.current?.abort()} onSave={saveOffline} progress={offlineProgress} queueCount={selections.queue.length} />{session.mode === 'gapless' && playback.error ? <button className="g-text-button" onClick={() => void streamMusicCurrent().catch(report)} type="button">Stream track</button> : null}</div> : null}
+      {room === 'output' ? <div className="music-output"><p className="music-output-summary">{outputLine}</p>
+        <dl aria-label="Signal path">
+          <dt>Source</dt><dd>{source}{track && savedIds.has(track.id) ? ' · Saved copy available' : ''}</dd>
+          <dt>Delivery</dt><dd>{output.delivery}</dd>
+          <dt>Processing</dt><dd>{output.processing}{!activeCast && !transferring && playback.playbackMode && !playback.loading && !playback.error && <>
+            {session.normalize && hasGain ? ' · Normalization enabled' : ' · No loudness matching'}
+            {session.mode === 'gapless' && session.crossfadeSeconds ? ` · Crossfade set to ${session.crossfadeSeconds} s` : ''}
+          </>}</dd>
+          <dt>System</dt><dd>{output.system}</dd>
+          <dt>Receiver</dt><dd>{output.receiver}</dd>
+        </dl>
+        <button aria-pressed={!activeCast} className="music-output-device" onClick={() => void playHere().catch(report)} type="button"><Speaker aria-hidden="true" /><span>This browser<small>{activeCast ? 'Return playback here' : output.delivery}</small></span></button><label className="music-compatibility"><input checked={compatibility} onChange={(event) => setCompatibility(event.target.checked)} type="checkbox" /> Compatibility mode <small>16-bit lossless for older Sonos S1 systems</small></label><header className="music-section-head"><h3>Sonos</h3><button className="g-text-button" disabled={discovering} onClick={() => void discover()} type="button">{discovering ? 'Looking for speakers…' : 'Refresh'}</button></header>{transferCount > MAX_TRANSFER ? <p className="music-note">Sonos will receive the next {MAX_TRANSFER} of {transferCount} queued tracks. Return here later to send the following set.</p> : <p className="music-note">Sonos will receive {transferCount} {transferCount === 1 ? 'track' : 'tracks'}.</p>}{speakers?.map((speaker) => <button className="music-output-device" disabled={discovering} key={speaker.id} onClick={() => void castTo(speaker)} type="button"><Speaker aria-hidden="true" /><span>{speaker.name}<small>{speaker.model} · {compatibility ? '16-bit compatibility' : 'up to 24-bit / 48 kHz'}</small></span></button>)}{speakers && !speakers.length ? <p className="music-note">No Sonos speakers found. Check that the server and speakers share a network, then refresh.</p> : null}</div> : null}{message || session.message || playback.error ? <p className="music-note" role="status">{message || playback.error || session.message}</p> : null}</dialog></>;
 }
 
-function Volume({ cast, value, onError }: { cast: MusicCastSession | null; value: number; onError: (error: unknown) => void }) { return <label className="music-volume"><Volume2 aria-hidden="true" /><span className="sr-only">Music volume</span><input max="1" min="0" onChange={(event) => { const next = Number(event.target.value); if (cast) void controlMusicCast(cast.ticket, 'volume', Math.round(next * 100)).then(() => setMusicCast({ ...cast, volume: next })).catch(onError); else setMusicVolume(next); }} step="0.01" type="range" value={value} /></label>; }
+function RecordSleeve({ track }: { track: MusicTrack }) {
+  const wash = useRef<HTMLCanvasElement>(null);
+  return <div className="music-room-cover" onLoadCapture={(event) => {
+    // Reuse the decoded sleeve once. Scaling a tiny canvas avoids a full-screen blur on each tick.
+    if (event.target instanceof HTMLImageElement) wash.current?.getContext('2d')?.drawImage(event.target, 0, 0, 3, 3);
+  }}>
+    <canvas aria-hidden="true" ref={wash} width={3} height={3} />
+    <Artwork alt={`Cover of ${track.album}`} className="music-room-art" src={track.artwork_url}
+      fallback={<span aria-hidden="true">{Array.from(track.album || track.title).slice(0, 2).join('')}</span>} />
+  </div>;
+}
+
+function TrackPosition({ waveformId, occurrence, duration, position, onSeek }: { waveformId?: string; occurrence: string; duration: number; position: number; onSeek: (seconds: number) => void }) {
+  const drag = useRef<{ id: number; target?: number; cancelled?: boolean } | null>(null);
+  const [preview, setPreview] = useState<number | null>(null);
+  const path = useMusicWaveform(waveformId);
+  const elapsed = Math.min(preview ?? position, duration || 0);
+  const waveformProgress = `${duration > 0 ? Math.max(0, Math.min(100, 100 * elapsed / duration)) : 0}%`;
+  function cancel() {
+    if (drag.current) drag.current.cancelled = true;
+    setPreview(null);
+  }
+  // Keep focus and capture on the same input, but discard the old occurrence's gesture.
+  useLayoutEffect(cancel, [occurrence]);
+  function interrupt(event: React.PointerEvent<HTMLInputElement>) {
+    if (drag.current?.id !== event.pointerId) return;
+    drag.current = null;
+    setPreview(null);
+  }
+  return <label className="music-dock-seek" data-preview={preview !== null || undefined}>
+    {path && duration > 0 ? <svg className="music-waveform" aria-hidden="true" viewBox="0 0 300 48" preserveAspectRatio="none">
+      <path className="music-waveform-base" d={path} />
+      <path className="music-waveform-played" d={path} style={{ '--music-waveform-progress': waveformProgress } as CSSProperties} />
+      <line x1={300 * elapsed / duration} x2={300 * elapsed / duration} y1="0" y2="48" className="music-playhead" />
+    </svg> : null}
+    <input aria-label="Track position" aria-valuetext={`${formatDuration(elapsed)} of ${formatDuration(duration)}`}
+      disabled={!duration} max={duration || 1} min={0} step="0.1" type="range" value={elapsed}
+      onPointerDown={(event) => {
+        if (event.button > 0 || event.isPrimary === false || drag.current) {
+          event.preventDefault();
+          return;
+        }
+        drag.current = { id: event.pointerId };
+        event.currentTarget.setPointerCapture?.(event.pointerId);
+      }}
+      onChange={(event) => {
+        const seconds = event.currentTarget.valueAsNumber;
+        if (!drag.current) onSeek(seconds);
+        else if (!drag.current.cancelled) {
+          drag.current.target = seconds;
+          setPreview(seconds);
+        }
+      }}
+      onPointerUp={(event) => {
+        const pending = drag.current;
+        if (!pending || event.pointerId !== pending.id) return;
+        drag.current = null;
+        setPreview(null);
+        if (!pending.cancelled && pending.target !== undefined) onSeek(pending.target);
+      }}
+      onPointerCancel={interrupt}
+      onLostPointerCapture={interrupt}
+      onBlur={cancel}
+      onKeyDown={(event) => {
+        if (event.key === 'Escape' && drag.current) {
+          event.preventDefault();
+          cancel();
+        }
+      }} />
+    <span aria-hidden="true" className="music-time"><span>{formatDuration(elapsed)}</span><span className="music-total"> / {formatDuration(duration)}</span><span className="music-remaining">−{formatDuration(Math.max(0, duration - elapsed))}</span></span>
+  </label>;
+}
+
+function Volume({ cast, value, onError }: { cast: MusicCastSession | null; value: number; onError: (error: unknown) => void }) { return <label className="music-volume"><Volume2 aria-hidden="true" /><span className="sr-only">Music volume</span><input max="1" min="0" onChange={(event) => { const next = Number(event.target.value); if (cast) void sendMusicCastControl(cast, 'volume', next).catch(onError); else setMusicVolume(next); }} step="0.01" type="range" value={value} /></label>; }
 
 function OfflineActions({ currentSaved, progress, queueCount, albumCount, onCancel, onSave }: { currentSaved: boolean; progress: { scope: OfflineScope; done: number; total: number; preparing: boolean } | null; queueCount: number; albumCount: number; onCancel: () => void; onSave: (scope: OfflineScope) => void }) {
   const status = progress ? progress.preparing ? 'Checking saved tracks…' : `Saved ${progress.done} of ${progress.total}` : null;

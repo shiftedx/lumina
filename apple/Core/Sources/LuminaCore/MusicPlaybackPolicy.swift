@@ -11,13 +11,19 @@ public enum MusicPlaybackPolicy {
         return duration * (Double(sampleRate) * Double(channels) + 48_000 * 2) * 4 + 8 <= Double(maximumTrackBytes)
     }
 
+    private static func validPeak(_ value: Double?) -> Double {
+        guard let value, value.isFinite, value > 0 else { return 0 }
+        return value
+    }
+
     public static func gain(enabled: Bool, manual: Bool, trackGain: Double?, albumGain: Double?,
                             peak: Double?, albumPeak: Double?, sequentialAlbum: Bool) -> Float {
         guard enabled else { return 1 }
         let album = !manual && sequentialAlbum && albumGain != nil
         let db = album ? albumGain : trackGain
         var value = db.flatMap { $0.isFinite ? pow(10, $0 / 20) : nil } ?? 1
-        if let limit = album ? albumPeak : peak, limit.isFinite, limit > 0 { value = min(value, 1 / limit) }
+        let limit = max(validPeak(peak), album ? validPeak(albumPeak) : 0)
+        value = min(value, limit > 0 ? 1 / limit : 1)
         return value.isFinite ? Float(min(value, Double(Float.greatestFiniteMagnitude))) : 1
     }
 
@@ -28,9 +34,14 @@ public enum MusicPlaybackPolicy {
             (a.disc ?? 1) < (b.disc ?? 1) || (a.disc ?? 1) == (b.disc ?? 1) && (a.number ?? Int.max) <= (b.number ?? Int.max)
         }
         let sequential = sameAlbum && ordered && !shuffle
+        // Keep one ceiling even when only individual track peaks are tagged.
+        let ceiling = sequential ? tracks.reduce(0.0) { largest, track in
+            let peak = max(validPeak(track.albumPeak), validPeak(track.peak))
+            return max(largest, peak > 0 ? peak : 1)
+        } : 0
         return tracks.map { track in
             gain(enabled: enabled, manual: track.gainIsManual, trackGain: track.gainDB,
-                 albumGain: track.albumGainDB, peak: track.peak, albumPeak: track.albumPeak, sequentialAlbum: sequential)
+                 albumGain: track.albumGainDB, peak: track.peak, albumPeak: ceiling, sequentialAlbum: sequential)
         }
     }
 

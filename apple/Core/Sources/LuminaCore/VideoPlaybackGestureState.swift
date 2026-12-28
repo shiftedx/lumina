@@ -76,8 +76,11 @@ public struct VideoSeekAuthority: Sendable {
     /// boundary; exact ties follow the caller's movement direction.
     public static func project(_ candidate: Double, into ranges: [VideoSeekRange], direction: VideoSeekDirection) -> Double? {
         guard candidate.isFinite else { return nil }
-        let normalized = normalizedRanges(ranges)
-        guard !normalized.isEmpty else { return nil }
+        return project(candidate, normalized: normalizedRanges(ranges), direction: direction)
+    }
+
+    fileprivate static func project(_ candidate: Double, normalized: [VideoSeekRange], direction: VideoSeekDirection) -> Double? {
+        guard candidate.isFinite, !normalized.isEmpty else { return nil }
         if let containing = normalized.first(where: { $0.contains(candidate) }) { return candidate.clamped(to: containing) }
         var best: (time: Double, distance: Double)?
         for range in normalized {
@@ -160,6 +163,38 @@ public struct VideoSeekAuthority: Sendable {
         inFlight = nil
         optimisticTarget = nil
         ranges = []
+    }
+}
+
+/// Preview a remote pan from a fixed playback position. Only the caller commits on release.
+public struct TVVideoScrub: Sendable {
+    public let origin: Double
+    private let ranges: [VideoSeekRange]
+    private let secondsPerWidth: Double
+
+    public static func accepts(horizontal: Double, vertical: Double) -> Bool {
+        horizontal.isFinite && vertical.isFinite
+            && abs(horizontal) >= 8 && abs(horizontal) >= 1.5 * abs(vertical)
+    }
+
+    public init?(origin: Double, ranges: [VideoSeekRange]) {
+        let playable = VideoSeekAuthority.normalizedRanges(ranges.filter { $0.duration > 0 })
+        guard let first = playable.first, let last = playable.last,
+              let start = VideoSeekAuthority.project(origin, normalized: playable, direction: .forward) else { return nil }
+        self.origin = start
+        self.ranges = playable
+        secondsPerWidth = min(300, last.upperBound - first.lowerBound)
+    }
+
+    /// Total translation in points, so reversing the pan retraces the same preview.
+    public func target(horizontal: Double, width: Double) -> Double? {
+        guard horizontal.isFinite, width.isFinite, width > 0 else { return nil }
+        let fraction = min(1, abs(horizontal) / width)
+        let offset = secondsPerWidth * fraction * fraction
+        return VideoSeekAuthority.project(
+            origin + (horizontal < 0 ? -offset : offset), normalized: ranges,
+            direction: horizontal < 0 ? .backward : .forward
+        )
     }
 }
 

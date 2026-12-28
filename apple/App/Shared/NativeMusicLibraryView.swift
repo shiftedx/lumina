@@ -232,7 +232,12 @@ struct NativeMusicLibraryView: View {
     }
 
     @ViewBuilder private var downloadSections: some View {
+        let details = store.offline.savedAudioDetails
         Section("Available on this device") {
+            Text("\(details.count) playable tracks")
+            if details.isEmpty && store.offline.pendingItems.filter(\.isAudio).isEmpty {
+                Text("Music download history unknown.").foregroundStyle(.secondary)
+            }
             Text("\(ByteCountFormatter.string(fromByteCount: store.offline.usedBytes, countStyle: .file)) of \(ByteCountFormatter.string(fromByteCount: store.offline.limitBytes, countStyle: .file))")
                 .font(.subheadline.monospacedDigit()).foregroundStyle(.secondary)
             Text("Downloaded music is private to this account. Signing out removes it from this device.")
@@ -251,7 +256,10 @@ struct NativeMusicLibraryView: View {
             ForEach(store.offline.downloadedItems.filter(\.isAudio)) { item in
                 HStack {
                     Button { playDownloads(at: store.offline.downloadedItems.filter(\.isAudio).firstIndex(of: item) ?? 0) } label: {
-                        NativeMusicTrackLabel(item: item, store: store)
+                        VStack(alignment: .leading) {
+                            NativeMusicTrackLabel(item: item, store: store)
+                            if let detail = details[item.id] { Text(detail).font(.caption) }
+                        }
                     }
                     .accessibilityIdentifier("downloadedTrack-\(item.id)")
                     Spacer()
@@ -266,7 +274,7 @@ struct NativeMusicLibraryView: View {
                           && store.offline.usedBytes == 0 && store.offline.errorMessage == nil)
         }
         if !store.offline.pendingItems.filter(\.isAudio).isEmpty {
-            Section("Downloads in progress") {
+            Section("Pending and unavailable downloads") {
                 ForEach(store.offline.pendingItems.filter(\.isAudio)) { item in
                     VStack(alignment: .leading, spacing: 10) {
                         Text(item.name).font(.headline)

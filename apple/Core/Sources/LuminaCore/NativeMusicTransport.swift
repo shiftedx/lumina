@@ -24,7 +24,7 @@ public final class NativeMusicTransport {
     }
     private struct Slot {
         let audio: PreparedAudio
-        let index: Int
+        var index: Int
         let node: Int
         var hostStart: UInt64
         let offset: Double
@@ -33,6 +33,23 @@ public final class NativeMusicTransport {
     }
     public enum Mode: Sendable { case decoded, progressive, streaming }
     public private(set) var mode = Mode.streaming
+
+    public enum Boundary: Equatable, Sendable {
+        case ready, preparing, ineligible(String)
+    }
+
+    /// Read the existing slots without requesting another asset or probing the route.
+    public var boundary: Boundary {
+        if blockedAdvance != nil { return .ineligible("Waiting for a library request") }
+        guard state.playing else { return .ineligible("Playback inactive") }
+        guard MusicPlaybackPolicy.nextIndex(current: state.index, count: tracks.count, repeatMode: repeatMode) != nil
+        else { return .ineligible("End of queue") }
+        if fallbackNext != nil { return .ineligible("Preload unavailable. Retrying at the boundary.") }
+        guard mode == .decoded else { return .ineligible("System player controls the transition") }
+        guard crossfade == 0 else { return .ineligible("Crossfade enabled") }
+        guard let next, let current else { return .preparing }
+        return next.hostStart == current.end ? .ready : .ineligible("Next track prepared late")
+    }
     public private(set) var state: State
     public var onChange: ((State) -> Void)?
     public var onNaturalEnd: ((Int) -> Void)?
@@ -41,6 +58,48 @@ public final class NativeMusicTransport {
     public private(set) var quality: MusicPlaybackQuality? {
         didSet { onQuality?(quality) }
     }
+    public var evidence: MusicEvidence? {
+        guard tracks.indices.contains(state.index) else { return nil }
+        if mode == .decoded {
+            guard current?.index == state.index else { return nil }
+        } else {
+            guard let item = streaming?.currentItem, item === currentStreamItem else { return nil }
+        }
+        let track = tracks[state.index]
+        let source = MusicEvidence.Format(codec: track.codec, sampleRate: track.sampleRate.map { Double($0) },
+                                          channels: track.channels, bitDepth: track.bitDepth)
+        let path: MusicEvidence.Mode = switch mode {
+        case .decoded: .decoded
+        case .progressive: .progressive
+        case .streaming: .streaming
+        }
+        var gain: Double?
+        if mode == .decoded, let current {
+            let stages = gainStages[current.node]
+            let db = Double(stages[0].globalGain + stages[1].globalGain)
+            if db.isFinite { gain = pow(10.0, db / 20) }
+        }
+        guard let request = requests[state.index] else { return nil }
+        let compatible = URLComponents(url: request.url, resolvingAgainstBaseURL: false)?
+            .queryItems?.contains { $0.name == "format" && $0.value == "flac" } == true
+        let snapshot = MusicEvidence.playback(
+            path: path, saved: request.url.isFileURL, compatible: compatible, source: source,
+            delivered: quality.map { MusicEvidence.Format($0.input).observation(.asset) }
+                ?? .init(qualityTask == nil ? .unknown : .pending, .asset),
+            processing: quality?.processed.map { MusicEvidence.Format($0) }, gain: gain)
+        #if os(iOS) || os(tvOS)
+        // Read the current route on demand. Never retain a receiver after disconnection.
+        let outputs = AVAudioSession.sharedInstance().currentRoute.outputs
+        if outputs.contains(where: { $0.portType == .airPlay }) {
+            return snapshot.withRoute(.init(.observed, .system, .airplay))
+        }
+        #if os(tvOS)
+        if !outputs.isEmpty { return snapshot.withRoute(.init(.observed, .system, .tv)) }
+        #endif
+        #endif
+        return snapshot
+    }
+
     public var onQuality: ((MusicPlaybackQuality?) -> Void)?
     private var qualityTask: Task<Void, Never>?
     private var qualityProbeID: ObjectIdentifier?
@@ -127,11 +186,47 @@ public final class NativeMusicTransport {
         engine?.mainMixerNode.outputVolume = self.volume
         streaming?.volume = self.volume
         if changed { invalidateLookahead() }
+        if gainsChanged, let next {
+            applyGain(index: next.index, node: next.node, envelope: self.crossfade > 0 ? 0 : 1)
+        }
         tick()
         requireProcessingIfNeeded()
     }
 
     public func start(playing: Bool = true) async { await start(playing: playing, reusing: nil) }
+
+    // Paused changes leave the scheduled audio intact until resume or cancellation.
+    public private(set) var pendingSourcePlayback: Bool?
+
+    private var bufferCurrent = false
+    public private(set) var bufferingUnavailable = false
+
+    private func resetPlaybackChoice() {
+        bufferCurrent = false
+        bufferingUnavailable = false
+        pendingSourcePlayback = nil
+    }
+
+    public var canSwitchSourcePlayback: Bool {
+        guard let request = requests[state.index], quality != nil, mode != .streaming, !bufferingUnavailable,
+              !request.url.isFileURL, request.methodLabel != "Compatible audio",
+              retiring == nil, !state.finished, state.error == nil else { return false }
+        return canUseSourcePlayer(request, index: state.index)
+    }
+
+    public func setSourcePlayback(_ enabled: Bool) async {
+        let index = state.index
+        tick()
+        guard index == state.index, canSwitchSourcePlayback, let request = requests[index] else { return }
+        pendingSourcePlayback = nil
+        guard enabled != (mode == .progressive) else { return }
+        guard wantsPlayback else {
+            pendingSourcePlayback = enabled
+            return
+        }
+        bufferCurrent = !enabled
+        await start(playing: true, reusing: request)
+    }
 
     private func start(playing: Bool, reusing request: PlaybackRequest?) async {
         stopRuntime()
@@ -152,7 +247,7 @@ public final class NativeMusicTransport {
                 onChange?(state)
                 return
             }
-            if !request.url.isFileURL, canUseSourcePlayer(request, index: state.index) {
+            if !bufferCurrent, !request.url.isFileURL, canUseSourcePlayer(request, index: state.index) {
                 mode = .progressive; onMode?(mode)
                 try await beginStreaming(request, playing: playing)
                 guard token == generation, !Task.isCancelled else { return }
@@ -163,7 +258,15 @@ public final class NativeMusicTransport {
                 if playing { try beginDecoded(audio, index: state.index, offset: state.position) }
             } else {
                 guard token == generation, !Task.isCancelled else { return }
-                mode = .streaming; onMode?(mode)
+                // Metadata admission does not guarantee a decodable, bounded input.
+                if bufferCurrent, !request.url.isFileURL, canUseSourcePlayer(request, index: state.index) {
+                    bufferCurrent = false
+                    bufferingUnavailable = true
+                    mode = .progressive
+                } else {
+                    mode = .streaming
+                }
+                onMode?(mode)
                 try await beginStreaming(request, playing: playing)
                 guard token == generation, !Task.isCancelled else { return }
             }
@@ -218,6 +321,14 @@ public final class NativeMusicTransport {
 
     public func resume() async {
         guard !wantsPlayback else { return }
+        if let enabled = pendingSourcePlayback {
+            pendingSourcePlayback = nil
+            if canSwitchSourcePlayback, let request = requests[state.index] {
+                bufferCurrent = !enabled
+                await start(playing: true, reusing: request)
+                return
+            }
+        }
         if mode == .progressive, let request = requests[state.index], !canUseSourcePlayer(request, index: state.index) {
             await start(playing: true, reusing: request)
             return
@@ -264,22 +375,41 @@ public final class NativeMusicTransport {
             await streaming.seek(to: CMTime(seconds: state.position, preferredTimescale: 600))
             guard token == generation else { return }
             onChange?(state)
-        } else { await start(playing: wasPlaying) }
+        } else {
+            if pendingSourcePlayback == true { bufferCurrent = false }
+            await start(playing: wasPlaying)
+        }
     }
     public func select(_ index: Int, position: Double = 0, playing: Bool = true) async {
         guard tracks.indices.contains(index) else { return }
+        resetPlaybackChoice()
         state.index = index; state.position = max(0, position)
         await start(playing: playing)
     }
-    public func replaceUpcoming(_ tracks: [MusicTrack]) {
+    // The same playing occurrence can move when Undo restores an earlier entry.
+    public func replaceUpcoming(_ tracks: [MusicTrack], currentIndex: Int? = nil) {
+        if let index = currentIndex, index != state.index {
+            guard tracks.indices.contains(index), self.tracks.indices.contains(state.index),
+                  tracks[index].id == self.tracks[state.index].id else { return }
+            let request = requests[state.index]
+            requests.removeAll()
+            requests[index] = request
+            state.index = index
+            current?.index = index
+            if let streamCurrentItem {
+                streamIndex = index
+                streamItems[streamCurrentItem] = index
+            }
+        }
         self.tracks = tracks
         rebuildGainPolicy()
         invalidateLookahead()
         requireProcessingIfNeeded()
     }
-    public func stop() { pause(); stopRuntime(); state.finished = true; onChange?(state) }
+    public func stop() { resetPlaybackChoice(); pause(); stopRuntime(); state.finished = true; onChange?(state) }
 
     private func stopRuntime() {
+        pendingSourcePlayback = nil
         qualityTask?.cancel(); qualityTask = nil; qualityProbeID = nil; quality = nil
         generation += 1
         wantsPlayback = false; blockedAdvance = nil; pausedAt = nil; playbackStartsAt = 0
@@ -343,6 +473,9 @@ public final class NativeMusicTransport {
         let input = progressiveAssets[identifier]
         qualityTask = Task { [weak self, weak item] in
             guard let item else { return }
+            defer {
+                if !Task.isCancelled, self?.qualityProbeID == identifier { self?.qualityTask = nil }
+            }
             do {
                 guard let track = try await item.asset.loadTracks(withMediaType: .audio).first,
                       let description = try await track.load(.formatDescriptions).first else { return }
@@ -390,6 +523,7 @@ public final class NativeMusicTransport {
                 let track = tracks[index]
                 guard MusicPlaybackPolicy.canBuffer(duration: track.duration, sampleRate: track.sampleRate, channels: track.channels),
                       let audio = try await Self.prepare(request.url) else {
+                    guard token == generation, lookaheadToken == lookaheadGeneration, !Task.isCancelled else { return }
                     fallbackNext = index
                     return
                 }
@@ -449,6 +583,9 @@ public final class NativeMusicTransport {
             guard let streaming else { return }
             state.playing = streaming.timeControlStatus == .playing
             if let item = streaming.currentItem, let index = streamItems[ObjectIdentifier(item)], ObjectIdentifier(item) != streamCurrentItem {
+                qualityTask?.cancel(); qualityTask = nil; qualityProbeID = nil
+                if quality != nil { quality = nil }
+                resetPlaybackChoice()
                 streamCurrentItem = ObjectIdentifier(item); currentStreamItem = item; streamIndex = index; state.index = index
                 let retained = Set(streaming.items().map { ObjectIdentifier($0) })
                 streamItems = streamItems.filter { retained.contains($0.key) }
@@ -486,7 +623,9 @@ public final class NativeMusicTransport {
                 onChange?(state)
             }
             retiring = current; current = queued; next = nil
+            resetPlaybackChoice()
             state.index = queued.index; state.position = 0
+            quality = nil
             if let request = requests[queued.index] { onTrack?(request, queued.index) }
             reportDecodedQuality(queued.audio, node: queued.node)
         }

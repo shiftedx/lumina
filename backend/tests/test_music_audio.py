@@ -146,6 +146,9 @@ def test_response_lease_pins_cache_before_open_and_releases_after_serving(
     playback = music_audio.playback_file(first_source, "flac")
     first_path = playback.path
     response = music_router._music_audio_response(playback, headers={"Cache-Control": "no-store"})
+    assert response.headers["content-type"] == "audio/flac"
+    assert response.headers["X-Lumina-Audio-Delivery"] == "converted"
+    assert json.loads(response.headers["X-Lumina-Music-Delivery"]) == {"state": "unknown", "origin": "asset"}
     started = threading.Event()
     proceed = threading.Event()
 
@@ -253,7 +256,32 @@ def test_wav_fallback_preserves_32_bit_source_precision(
     assert stream["codec_name"] == codec
     assert stream["sample_rate"] == "32000"
     assert stream["channels"] == 1
+    response = music_audio.audio_response(playback, headers={})
+    assert json.loads(response.headers["X-Lumina-Music-Delivery"]) == {
+        "state": "observed", "origin": "asset",
+        "value": {"codec": "PCM Float" if codec == "pcm_f32le" else "PCM",
+                  "sampleRate": 32000, "channels": 1, "bitDepth": 32},
+    }
     playback.release()
+
+
+@pytest.mark.skipif(not shutil.which("ffmpeg"), reason="FFmpeg is unavailable")
+def test_sonos_delivery_reports_converted_format_on_cache_hit(audio_cache: Path, tmp_path: Path) -> None:
+    del audio_cache
+    source = tmp_path / "source.wav"
+    subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "anullsrc=r=96000:cl=stereo",
+                    "-t", "0.1", str(source)], check=True)
+    for _ in range(2):
+        playback = music_audio.playback_file(source, "sonos_s1")
+        try:
+            response = music_audio.audio_response(playback, headers={})
+            assert response.headers["X-Lumina-Audio-Delivery"] == "converted"
+            assert json.loads(response.headers["X-Lumina-Music-Delivery"]) == {
+                "state": "observed", "origin": "asset",
+                "value": {"codec": "FLAC", "sampleRate": 48000, "channels": 2, "bitDepth": 16},
+            }
+        finally:
+            playback.release()
 
 
 @pytest.mark.parametrize("suffix", ["m4a", "m4b", "mp4"])
@@ -263,6 +291,8 @@ def test_native_mp4_audio_has_mp4_content_type(tmp_path: Path, suffix: str) -> N
     playback = music_audio.playback_file(source)
     assert playback.path == source
     assert playback.content_type == "audio/mp4"
+    response = music_audio.audio_response(playback, headers={})
+    assert response.headers["X-Lumina-Audio-Delivery"] == "original"
 
 
 def test_chromecast_audio_is_cached_as_stereo_aac_m4a(audio_cache: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

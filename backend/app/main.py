@@ -37,6 +37,7 @@ from app.routers import admin_media_server, connected_apps, device_pairing, jell
 from app.routers import two_factor as two_factor_routes
 from app.routers import household_transfer, jellyfin_history, plex_history, member_activity
 from app.services import omdb_ratings, title_metadata  # metadata workers
+from app.routers.session_responses import browser_session_response, session_response
 from app.services import member_access, provider_budget
 from app.services import resource_policy
 from app.services.storage_roots import mount_parents
@@ -1431,7 +1432,7 @@ def _complete_sign_in(db: Session, request: Request, response: Response, user: U
             if evicted not in joined:
                 revoke_token(db, evicted)
         apply_ring_cookie(response, joined)
-    return SessionResponse(user=UserService(db).serialize_user(user), csrf_token=csrf_token_for(token))
+    return browser_session_response(db, response, user, csrf_token=csrf_token_for(token))
 
 
 @app.post("/api/session/logout", status_code=204)
@@ -1536,7 +1537,7 @@ def switch_session(payload: SessionSwitchRequest, request: Request, response: Re
     if current is not None and current.id == user.id:  # already this member (an owner included): nothing to do
         if changed:
             apply_ring_cookie(response, kept)
-        return SessionResponse(user=UserService(db).serialize_user(user), csrf_token=csrf_token_for(current_token))
+        return browser_session_response(db, response, user, csrf_token=csrf_token_for(current_token))
     if user.role == "admin":  # a vault owner always proves their password; their entry is only a marker
         rate_limiter.check("session_login", ip_key)
         return _ring_refusal(401, "password_required", kept, changed)
@@ -1556,7 +1557,7 @@ def switch_session(payload: SessionSwitchRequest, request: Request, response: Re
         revoke_token(db, current_token)  # leaving an un-remembered member (or any vault owner) signs them out
     apply_session_cookie(response, session, token)
     apply_ring_cookie(response, kept)
-    return SessionResponse(user=UserService(db).serialize_user(user), csrf_token=csrf_token_for(token))
+    return browser_session_response(db, response, user, csrf_token=csrf_token_for(token))
 
 
 @app.post("/api/session/forget", status_code=204)
@@ -1579,23 +1580,24 @@ def forget_device_member(payload: DeviceForgetRequest, request: Request, respons
 
 
 @app.get("/api/session/me", response_model=SessionResponse)
-def get_session(request: Request, current_user: User = Depends(get_current_user), db: Session = Depends(get_db, scope="function")) -> SessionResponse:
+def get_session(
+    request: Request, response: Response, current_user: User = Depends(get_current_user), db: Session = Depends(get_db, scope="function"),
+) -> SessionResponse | JSONResponse:
     session_id = request.cookies.get(settings.session_cookie_name)
-    return SessionResponse(
-        user=UserService(db).serialize_user(current_user),
-        csrf_token=csrf_token_for(session_id) if session_id else None,
-    )
+    return session_response(db, request, response, current_user, csrf_token=csrf_token_for(session_id) if session_id else None)
 
 
 @app.put("/api/session/me", response_model=SessionResponse)
 def update_session(
     payload: UserSelfUpdateRequest,
+    request: Request,
+    response: Response,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db, scope="function"),
-) -> SessionResponse:
+) -> SessionResponse | JSONResponse:
     service = UserService(db)
     updated = service.update_current_user(current_user, payload)
-    return SessionResponse(user=service.serialize_user(updated))
+    return session_response(db, request, response, updated)
 
 
 @app.post("/api/me/password", response_model=SessionResponse)
@@ -1621,7 +1623,7 @@ def change_my_password(
         session, token = create_app_session(db, current_user, request)
         apply_session_cookie(response, session, token)
         csrf_token = csrf_token_for(token)
-    return SessionResponse(user=service.serialize_user(current_user), csrf_token=csrf_token)
+    return browser_session_response(db, response, current_user, csrf_token=csrf_token)
 
 
 @app.post("/api/password-reset/redeem", status_code=204, dependencies=[Depends(rate_limit_dependency("account_token_redeem"))])
@@ -2360,7 +2362,6 @@ def resolve_youtube_channel(
         raise HTTPException(status_code=504, detail="YouTube did not respond in time.") from exc
     except yt_dlp.utils.DownloadError as exc:
         raise HTTPException(status_code=502, detail=YtDlpService.explain_download_error(str(exc))) from exc
-
 
 
 @app.get("/api/discovery/interests", response_model=MemberInterestsResponse)

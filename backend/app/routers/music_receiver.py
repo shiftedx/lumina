@@ -134,6 +134,10 @@ def renew_native(ticket_id: str, user: User, db: Session, *, issuer_device_id: s
     _items, tracks = _tracks(db, user, item_ids)
     screen_time.enforce(db, user, fresh=True)
     with write_transaction(db, name="music_receiver_renew"):
+        # Queue validation and writer admission can outlive the original grant.
+        ticket = db.get(MusicReceiverTicket, ticket_id, populate_existing=True)
+        if ticket is None or ticket.expires_at <= utcnow() or ticket.user_id != user.id or ticket.issuer_device_id != issuer_device_id:
+            raise HTTPException(404, "Music receiver ticket not found")
         ticket.expires_at = _expiry(tracks)
     return {"ticket_id": ticket.id, "expires_at": ticket.expires_at.isoformat() + "Z"}
 

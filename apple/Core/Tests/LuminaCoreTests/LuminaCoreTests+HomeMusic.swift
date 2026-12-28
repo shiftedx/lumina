@@ -5,6 +5,54 @@ import XCTest
 @testable import LuminaCore
 
 extension LuminaCoreTests {
+    func testAudioRefreshKeepsSameKindResultsOnFailureOrCancellationWithoutRetainingThemPastSignOut() async {
+        let failing = Flag()
+        let cancelling = Flag()
+        MockURLProtocol.handler = { request in
+            let query = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?.queryItems ?? []
+            func value(_ name: String) -> String? { query.first { $0.name == name }?.value }
+            switch request.url!.path {
+            case "/Users/Me": return coreResponse(request, json: ["Id": "user-1", "Name": "member"])
+            case "/Items" where ["MusicAlbum", "MusicArtist"].contains(value("IncludeItemTypes") ?? ""):
+                if cancelling.isSet { throw URLError(.cancelled) }
+                if failing.isSet { throw URLError(.cannotConnectToHost) }
+                let search = value("SearchTerm") ?? ""
+                return coreResponse(request, json: page(items: [["Id": "album-\(search)", "Name": "Album \(search)", "Type": "MusicAlbum"]]))
+            case "/Items", "/UserItems/Resume", "/Shows/NextUp": return coreResponse(request, json: page(items: []))
+            default: return coreResponse(request, status: 404)
+            }
+        }
+        let store = LuminaStore(client: LuminaClient(configuration: mockConfiguration()),
+                                credentials: TestCredentials(session: syntheticKeychainSession()),
+                                connectivity: LuminaConnectivity(status: .online, monitoringEnabled: false))
+        await store.restore()
+        await store.loadAudio(kind: .albums, search: "first")
+        XCTAssertEqual(store.audioItems.map(\.id), ["album-first"])
+        XCTAssertTrue(store.hasLoadedAudio(kind: .albums, search: "first"))
+
+        failing.isSet = true
+        await store.loadAudio(kind: .albums, search: "second")
+        XCTAssertEqual(store.audioItems.map(\.id), ["album-first"], "A failed same-kind refresh must retain the visible album.")
+        XCTAssertFalse(store.hasLoadedAudio(kind: .albums, search: "second"), "Retained results must not masquerade as a completed new search.")
+        XCTAssertEqual(store.errorMessage, "Could not reach the Lumina server.")
+
+        failing.isSet = false
+        cancelling.isSet = true
+        await store.loadAudio(kind: .albums, search: "cancelled")
+        XCTAssertEqual(store.audioItems.map(\.id), ["album-first"], "A cancelled refresh must leave the visible album intact.")
+        XCTAssertNil(store.errorMessage, "Cancellation is not a server failure.")
+        XCTAssertFalse(store.hasLoadedAudio(kind: .albums, search: "cancelled"))
+
+        cancelling.isSet = false
+        failing.isSet = true
+        await store.loadAudio(kind: .artists, search: "second")
+        XCTAssertTrue(store.audioItems.isEmpty, "Albums must not remain visible while an artist search fails.")
+
+        await store.signOut()
+        XCTAssertTrue(store.audioItems.isEmpty, "A former member's retained music must not survive sign-out.")
+        XCTAssertFalse(store.hasLoadedAudio(kind: .albums, search: "first"))
+    }
+
     func testHomeLoadsShelvesConcurrentlyWithTheSameFirstShelfTime() async throws {
         let saved = LuminaSession(serverURL: URL(string: "http://127.0.0.1:8765")!, accessToken: "test-token", userID: "user-1", username: "member", serverName: "Lumina", deviceID: "test-device")
         let store = LuminaStore(client: LuminaClient(configuration: homeConfiguration()), credentials: TestCredentials(session: saved))

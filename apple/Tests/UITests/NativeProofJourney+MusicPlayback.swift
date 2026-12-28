@@ -15,8 +15,17 @@ import Vision
 #endif
 
 extension NativeProofJourney {
+    private func assertMusicControlFrame(_ control: XCUIElement, matches expected: CGRect) {
+        XCTAssertTrue(hasVisibleFrame(control), "Expected visible control \(control.identifier)")
+        let actual = control.frame
+        XCTAssertEqual(actual.midX, expected.midX, accuracy: 2, control.identifier)
+        XCTAssertEqual(actual.midY, expected.midY, accuracy: 2, control.identifier)
+        XCTAssertEqual(actual.width, expected.width, accuracy: 2, control.identifier)
+        XCTAssertEqual(actual.height, expected.height, accuracy: 2, control.identifier)
+    }
+
     #if os(iOS)
-    private func seekOnVisibleTimeline() throws {
+    func seekOnVisibleTimeline() throws {
         let slider = application!.sliders["Track position"]
         try waitForExistence(slider, timeout: 10, named: "track position")
         let window = try applicationWindow()
@@ -28,13 +37,18 @@ extension NativeProofJourney {
         }
         // MusicTimelineSlider accepts touch anywhere on its track, even when
         // XCTest reports no activation point for its invisible idle thumb.
-        func point(_ fraction: CGFloat) -> XCUICoordinate {
+        func point(_ fraction: CGFloat, dy: CGFloat = 0) -> XCUICoordinate {
             window.coordinate(withNormalizedOffset: CGVector(
                 dx: (frame.minX + frame.width * fraction - bounds.minX) / bounds.width,
-                dy: (frame.midY - bounds.minY) / bounds.height
+                dy: (frame.midY + dy - bounds.minY) / bounds.height
             ))
         }
+        let seeks = element("audioTimelineSeeks")
+        let before = try waitForPlaybackValue(seeks, timeout: 5) { _ in true }
+        point(0.3).press(forDuration: 0.1, thenDragTo: point(0.7, dy: -120))
+        XCTAssertEqual(try waitForPlaybackValue(seeks, timeout: 5) { _ in true }, before)
         point(0.3).press(forDuration: 0.1, thenDragTo: point(0.6))
+        XCTAssertEqual(try waitForPlaybackValue(seeks, timeout: 5) { $0 > before }, before + 1)
     }
     #endif
 
@@ -86,30 +100,29 @@ extension NativeProofJourney {
         #if os(tvOS)
         let window = application!.windows.firstMatch.frame
         let artwork = element("audioAlbumArtwork")
-        try waitForExistence(artwork, timeout: 15, named: "TV full-screen album artwork")
+        try waitForExistence(artwork, timeout: 15, named: "TV album sleeve")
         XCTAssertTrue(waitUntil(timeout: 10) { artwork.hasFocus },
                       "The artwork surface must initially own Siri Remote movement.")
         try attachFrame(named: "Now Playing with artwork focused")
-        XCTAssertLessThanOrEqual(artwork.frame.minX, window.minX + 3)
-        XCTAssertGreaterThanOrEqual(artwork.frame.maxX, window.maxX - 3)
-        XCTAssertLessThanOrEqual(artwork.frame.minY, window.minY + 3)
-        XCTAssertGreaterThanOrEqual(artwork.frame.maxY, window.maxY - 3,
-                                    "Focused album artwork must cover the first TV viewport bezel to bezel without gaps.")
+        let title = element("nowPlayingTitle")
         let timeline = element("audioTimeline")
-        try waitForExistence(timeline, timeout: 15, named: "TV bottom artwork timeline")
-        XCTAssertGreaterThan(timeline.frame.minY, window.minY + window.height * 0.72)
-        XCTAssertLessThanOrEqual(timeline.frame.maxY, window.maxY - 50)
-        XCTAssertLessThanOrEqual(timeline.frame.minX, window.minX + 82)
-        XCTAssertGreaterThanOrEqual(timeline.frame.maxX, window.maxX - 82,
-                                    "TV progress must span the available artwork width inside safe margins.")
-        XCTAssertFalse(hasVisibleFrame(element("nowPlayingTitle")),
-                       "Track metadata must begin below the first artwork viewport.")
+        try waitForExistence(title, timeout: 10, named: "playing track beside the sleeve")
+        try waitForExistence(timeline, timeout: 15, named: "TV track timeline")
+        XCTAssertEqual(artwork.frame.width, artwork.frame.height, accuracy: 4)
+        XCTAssertGreaterThan(artwork.frame.width, window.width * 0.25)
+        XCTAssertGreaterThanOrEqual(artwork.frame.minX, window.minX + 50)
+        XCTAssertLessThanOrEqual(artwork.frame.maxY, window.maxY - 40)
+        XCTAssertTrue(hasVisibleFrame(title))
+        XCTAssertLessThan(artwork.frame.maxX, title.frame.minX)
+        XCTAssertLessThan(title.frame.maxY, timeline.frame.minY)
+        XCTAssertGreaterThan(timeline.frame.minX, artwork.frame.maxX)
+        XCTAssertGreaterThan(timeline.frame.width, window.width * 0.25)
+        XCTAssertLessThanOrEqual(timeline.frame.maxX, window.maxX - 50)
         let lyrics = element("audioLyrics")
         let listeningOptions = element("audioListeningOptions")
         try waitForExistence(lyrics, timeout: 10, named: "collapsed TV lyrics")
         try waitForExistence(listeningOptions, timeout: 10, named: "collapsed TV listening options")
-        XCTAssertFalse(hasVisibleFrame(lyrics),
-                       "Lyrics must begin below the first artwork viewport.")
+        XCTAssertFalse(lyrics.hasFocus, "The lyrics disclosure must not steal initial focus.")
         XCTAssertEqual(lyrics.value as? String, "Collapsed")
         XCTAssertEqual(listeningOptions.value as? String, "Collapsed")
         XCTAssertFalse(element("audioCurrentLyric").exists, "Lyrics must have one collapsed presentation.")
@@ -137,44 +150,71 @@ extension NativeProofJourney {
             try waitForExistence(control, timeout: 10, named: "TV listening control \(control.identifier)")
             XCTAssertTrue(hasVisibleFrame(control), "The persistent TV listening rail must stay visible.")
         }
-        XCTAssertEqual(queue.frame.midX, transport.frame.midX, accuracy: 4)
-        XCTAssertEqual(transport.frame.midX, repeatButton.frame.midX, accuracy: 4)
-        XCTAssertEqual(repeatButton.frame.midX, stop.frame.midX, accuracy: 4)
-        XCTAssertLessThan(queue.frame.midY, transport.frame.midY)
-        XCTAssertLessThan(transport.frame.midY, repeatButton.frame.midY)
-        XCTAssertLessThan(repeatButton.frame.midY, stop.frame.midY,
+        XCTAssertLessThan(timeline.frame.maxY, queue.frame.midY)
+        XCTAssertEqual(queue.frame.midY, transport.frame.midY, accuracy: 6)
+        XCTAssertEqual(transport.frame.midY, repeatButton.frame.midY, accuracy: 6)
+        XCTAssertEqual(repeatButton.frame.midY, stop.frame.midY, accuracy: 6)
+        XCTAssertLessThan(queue.frame.midX, transport.frame.midX)
+        XCTAssertLessThan(transport.frame.midX, repeatButton.frame.midX)
+        XCTAssertLessThan(repeatButton.frame.midX, stop.frame.midX,
                           "TV controls must read Queue, Play/Pause, Repeat, Stop.")
+        let titleBeforeQueue = currentAudioTitle()
+        let occurrenceBeforeQueue = queue.value as? String
+        XCTAssertNotNil(occurrenceBeforeQueue)
+        let queueClock = try waitForPlaybackValue(element("playbackTime"), timeout: 5) { $0 >= 2 }
+        let queueStart = Date()
+        let focusedQueueFrame = queue.frame
         try activate(queue)
         try waitForExistence(element("audioQueueScreen"), timeout: 15, named: "TV play queue")
+        for id in ["audioPreviousButton", "audioNextButton", "audioSeekBackwardButton", "audioSeekForwardButton"] {
+            XCTAssertTrue(hasVisibleFrame(element(id)), "Queue must expose \(id)")
+        }
         XCUIRemote.shared.press(.menu)
         guard disappears(element("audioQueueScreen"), timeout: 10),
               hasVisibleFrame(element("playbackScreen")),
               waitUntil(timeout: 10, condition: { queue.hasFocus }) else {
             throw ProofFailure.ui("Back from the TV queue must keep the player open and restore Queue focus.")
         }
-        XCUIRemote.shared.press(.up)
+        XCTAssertEqual(currentAudioTitle(), titleBeforeQueue)
+        XCTAssertEqual(queue.value as? String, occurrenceBeforeQueue)
+        let returnedClock = try waitForPlaybackValue(element("playbackTime"), timeout: 5) { _ in true }
+        XCTAssertGreaterThanOrEqual(returnedClock, queueClock)
+        XCTAssertLessThanOrEqual(returnedClock, queueClock + Date().timeIntervalSince(queueStart) + 2)
+        assertMusicControlFrame(queue, matches: focusedQueueFrame)
+        try attachFrame(named: "TV Queue focus restored after Menu")
+        XCUIRemote.shared.press(.left)
         XCTAssertTrue(waitUntil(timeout: 5) { artwork.hasFocus },
-                      "Up from Queue must return to the artwork-owned listening surface.")
+                      "Left from Queue must return to the artwork-owned listening surface.")
         XCUIRemote.shared.press(.down)
         XCTAssertTrue(waitUntil(timeout: 5) { queue.hasFocus })
-        XCUIRemote.shared.press(.down)
+        XCUIRemote.shared.press(.right)
         XCTAssertTrue(waitUntil(timeout: 5) { transport.hasFocus })
         XCTAssertEqual(currentAudioTitle(), fixture.audioTrackTitle,
                        "Directional focus inside controls must not skip the queue.")
-        XCUIRemote.shared.press(.down)
+        XCUIRemote.shared.press(.right)
         XCTAssertTrue(waitUntil(timeout: 5) { repeatButton.hasFocus })
-        XCUIRemote.shared.press(.down)
+        XCUIRemote.shared.press(.right)
         XCTAssertTrue(waitUntil(timeout: 5) { stop.hasFocus })
-        XCUIRemote.shared.press(.down)
+        XCUIRemote.shared.press(.up)
         XCTAssertTrue(waitUntil(timeout: 5) { timeline.hasFocus },
-                      "Remote Down from Stop must reach the full-width track timeline.")
+                      "Up from Stop must reach the timeline above the controls.")
 
         XCUIRemote.shared.press(.playPause)
         XCTAssertTrue(waitUntil(timeout: 8) { transport.label == "Play" },
                       "The remote must pause before validating timeline seeking.")
         let pausedBeforeSeek = try waitForPlaybackValue(element("playbackTime"), timeout: 5) { _ in true }
         XCUIRemote.shared.press(.right)
-        let sought = try waitForPlaybackValue(element("playbackTime"), timeout: 8) { $0 >= pausedBeforeSeek + 14 }
+        XCTAssertTrue(waitUntil(timeout: 5) { (timeline.value as? String)?.hasPrefix("Preview") == true })
+        XCTAssertEqual(try waitForPlaybackValue(element("playbackTime"), timeout: 5) { _ in true }, pausedBeforeSeek)
+        XCUIRemote.shared.press(.menu)
+        XCTAssertTrue(waitUntil(timeout: 5) { timeline.hasFocus && (timeline.value as? String)?.hasPrefix("Preview") == false })
+        XCTAssertEqual(try waitForPlaybackValue(element("playbackTime"), timeout: 5) { _ in true }, pausedBeforeSeek)
+        XCUIRemote.shared.press(.right)
+        XCUIRemote.shared.press(.right)
+        XCTAssertEqual(try waitForPlaybackValue(element("playbackTime"), timeout: 5) { _ in true }, pausedBeforeSeek)
+        XCUIRemote.shared.press(.select)
+        let sought = try waitForPlaybackValue(element("playbackTime"), timeout: 8) { $0 >= pausedBeforeSeek + 29 }
+        XCTAssertLessThanOrEqual(sought, pausedBeforeSeek + 31)
         try await Task.sleep(for: .seconds(2))
         let stillPausedAfterSeek = try waitForPlaybackValue(element("playbackTime"), timeout: 5) { _ in true }
         XCTAssertLessThanOrEqual(stillPausedAfterSeek, sought + 0.5,
@@ -187,13 +227,13 @@ extension NativeProofJourney {
                       "Remote Up from the timeline must return to the artwork surface.")
         XCUIRemote.shared.press(.down)
         XCTAssertTrue(waitUntil(timeout: 5) { queue.hasFocus })
-        for control in [transport, repeatButton, stop, timeline] {
-            XCUIRemote.shared.press(.down)
-            XCTAssertTrue(waitUntil(timeout: 5) { control.hasFocus })
-        }
+        XCUIRemote.shared.press(.up)
+        XCTAssertTrue(waitUntil(timeout: 5) { timeline.hasFocus })
+        XCUIRemote.shared.press(.down)
+        XCTAssertTrue(waitUntil(timeout: 5) { transport.hasFocus })
         XCUIRemote.shared.press(.down)
         XCTAssertTrue(waitUntil(timeout: 8) { lyrics.hasFocus },
-                      "Remote Down from the timeline must reach Lyrics without a focus trap.")
+                      "Remote Down from the transport must reach Lyrics without a focus trap.")
         for control in [queue, transport, repeatButton, stop] {
             XCTAssertTrue(hasVisibleFrame(control), "The TV listening rail must persist while options scroll.")
         }
@@ -240,12 +280,14 @@ extension NativeProofJourney {
             let previous = element("audioPreviousButton")
             let next = element("audioNextButton")
             let close = element("closePlayerButton")
-            let airPlay = element("audioAirPlayButton")
-            let cast = element("musicChromecastButton")
+            let output = element("audioOutputButton")
+            let shuffle = element("audioShuffleButton")
+            let favorite = element("audioFavoriteButton")
+            let repeatMode = element("audioRepeatButton")
             let quality = element("audioQualityButton")
             XCTAssertGreaterThanOrEqual(close.frame.minY, window.minY + 44,
                                        "The phone player header must clear the status area.")
-            for control in [title, timeline, transport, previous, next, queue, close, airPlay, cast, quality] {
+            for control in [title, timeline, transport, previous, next, queue, close, output, shuffle, favorite, repeatMode, quality] {
                 try waitForExistence(control, timeout: 15, named: "phone player \(control.identifier)")
                 XCTAssertTrue(hasVisibleFrame(control), "Phone player must show \(control.identifier) without scrolling.")
                 XCTAssertGreaterThanOrEqual(control.frame.minY, window.minY)
@@ -260,6 +302,20 @@ extension NativeProofJourney {
                                  "The utility row should use the bottom of the phone viewport.")
             XCTAssertTrue(waitUntil(timeout: 10) { (quality.value as? String)?.contains("kbps") == true },
                           "Playback quality must come from the active native stream.")
+            XCTAssertGreaterThan(artwork.frame.width, window.width * 0.76)
+            XCTAssertGreaterThan(favorite.frame.minX, title.frame.maxX)
+            XCTAssertEqual(shuffle.frame.midY, transport.frame.midY, accuracy: 2)
+            XCTAssertEqual(repeatMode.frame.midY, transport.frame.midY, accuracy: 2)
+            XCTAssertEqual(output.frame.midY, queue.frame.midY, accuracy: 2)
+            try attachFrame(named: "Phone listening room with playback format and waveform")
+            try activateMediaControl(output)
+            for picker in [element("audioAirPlayButton"), element("musicChromecastButton")] {
+                try waitForExistence(picker, timeout: 10, named: "phone route picker")
+                XCTAssertTrue(hasVisibleFrame(picker))
+            }
+            try activate(element("audioOutputDone"))
+            let qualityFrame = quality.frame
+            XCTAssertEqual(quality.label, "Playback quality")
             try activateMediaControl(quality)
             try waitForExistence(element("audioPlaybackFormat"), timeout: 10, named: "active playback format")
             XCTAssertTrue(element("audioSourceQuality").exists)
@@ -268,18 +324,29 @@ extension NativeProofJourney {
             XCTAssertTrue(hasVisibleFrame(timeline), "Phone track progress must remain visible while idle.")
             try activateMediaControl(transport)
             XCTAssertTrue(waitUntil(timeout: 8) { transport.label == "Play" })
+            assertMusicControlFrame(quality, matches: qualityFrame)
+            let pausedFrame = transport.frame
             try seekOnVisibleTimeline()
             _ = try waitForPlaybackValue(element("playbackTime"), timeout: 10) { $0 >= 45 }
             try activateMediaControl(transport)
             XCTAssertTrue(waitUntil(timeout: 8) { transport.label == "Pause" })
+            assertMusicControlFrame(transport, matches: pausedFrame)
             try activateMediaControl(next)
             XCTAssertTrue(waitUntil(timeout: 20) { self.currentAudioTitle() == fixture.audioSecondTrackTitle })
             try activateMediaControl(previous)
             XCTAssertTrue(waitUntil(timeout: 20) { self.currentAudioTitle() == fixture.audioTrackTitle })
+            let ordinal = try XCTUnwrap(queue.value as? String)
+            let beforeQueue = try waitForPlaybackValue(element("playbackTime"), timeout: 8) { $0 >= 2 }
+            let opened = Date()
             try activateMediaControl(queue)
             try waitForExistence(element("audioQueueScreen"), timeout: 10, named: "phone play queue")
             try activateMediaControl(element("audioQueueDoneButton"))
             XCTAssertTrue(disappears(element("audioQueueScreen"), timeout: 10))
+            XCTAssertEqual(currentAudioTitle(), fixture.audioTrackTitle)
+            XCTAssertEqual(queue.value as? String, ordinal)
+            let afterQueue = try waitForPlaybackValue(element("playbackTime"), timeout: 5) { _ in true }
+            XCTAssertGreaterThanOrEqual(afterQueue, beforeQueue)
+            XCTAssertLessThanOrEqual(afterQueue, beforeQueue + Date().timeIntervalSince(opened) + 2)
             artwork.swipeLeft()
             XCTAssertTrue(waitUntil(timeout: 20) { self.currentAudioTitle() == fixture.audioSecondTrackTitle })
             artwork.swipeRight()
@@ -566,122 +633,6 @@ extension NativeProofJourney {
     }
     #endif
 
-    /// UI readiness proxies for the Music Rework baseline. These timings begin
-    /// at a user action and finish when the next actionable UI state is visible
-    /// or its playback clock advances. They intentionally do not claim output
-    /// route or acoustic latency.
-    func journeyMusicBaselineTiming() async throws {
-        var completed = false
-        defer { captureScreenshot(succeeded: completed) }
-        let fixture = try loadFixture()
-        try launchAndResetSession()
-        try signIn(using: fixture)
-
-        let browseStarted = ContinuousClock.now
-        emitPerformanceMarker(phase: "music_baseline_browse", event: "begin", started: browseStarted)
-        try selectTourAudioRoot()
-        let album = try revealMusicAlbum(fixture, named: "baseline music album")
-        #if os(iOS)
-        try revealInLibraryViewport([album], in: element("audioScreen"))
-        #endif
-        emitPerformanceMarker(phase: "music_baseline_browse", event: "ready", started: browseStarted)
-
-        try activateMediaControl(album, in: "audioScreen")
-        try waitForExistence(element("musicCollectionScreen"), timeout: 25, named: "baseline album tracks")
-        let firstTrack = element("musicItem-\(fixture.audioTrackID)")
-        try waitForExistence(firstTrack, timeout: 20, named: "baseline first album track")
-        #if os(iOS)
-        let app = try XCTUnwrap(application)
-        let albumPlay = app.buttons.matching(identifier: "musicPlayButton").firstMatch
-        try waitForExistence(albumPlay, timeout: 20, named: "baseline album play action")
-        guard waitUntil(timeout: 20, condition: { albumPlay.isEnabled }) else {
-            throw ProofFailure.timeout("Timed out waiting for the baseline album play action to become enabled.")
-        }
-        #endif
-        let firstAudioStarted = ContinuousClock.now
-        emitPerformanceMarker(phase: "music_baseline_first_audio", event: "begin", started: firstAudioStarted)
-        #if os(iOS)
-        try activateMediaControl(albumPlay, in: "musicCollectionScreen")
-        #else
-        try activate(firstTrack)
-        #endif
-        #if os(tvOS)
-        let nowPlaying = element("nowPlayingBar")
-        try waitForExistence(nowPlaying, timeout: 30, named: "baseline inline now playing")
-        try activate(nowPlaying)
-        #endif
-        let clock = element("playbackTime")
-        try waitForExistence(clock, timeout: 20, named: "baseline playback clock")
-        _ = try waitForPlaybackValue(clock, timeout: 20) { $0 >= 1 }
-        emitPerformanceMarker(phase: "music_baseline_first_audio", event: "ready", started: firstAudioStarted)
-
-        #if os(tvOS)
-        // The full-player control is intentionally not exposed on tvOS. Return
-        // to the inline bar, whose Next action is the TV queue-transition
-        // contract, before starting the timed intent interval.
-        XCUIRemote.shared.press(.menu)
-        guard waitUntil(timeout: 15, condition: {
-            self.hasVisibleFrame(nowPlaying) && !self.hasVisibleFrame(self.element("playbackScreen"))
-        }) else {
-            throw ProofFailure.ui("Timed out returning to the TV inline now-playing bar.")
-        }
-        #endif
-
-        let nextStarted = ContinuousClock.now
-        emitPerformanceMarker(phase: "music_baseline_manual_next", event: "begin", started: nextStarted)
-        #if os(tvOS)
-        let next = element("nowPlayingNextButton")
-        try revealMusicControl(next)
-        try activate(next)
-        #else
-        let next = application!.buttons.matching(identifier: "audioNextButton").firstMatch
-        try activateMediaControl(next)
-        #endif
-        #if os(tvOS)
-        guard waitUntil(timeout: 20, condition: {
-            nowPlaying.label.contains(fixture.audioSecondTrackTitle)
-                && (self.element("musicItem-\(fixture.audioSecondTrackID)").value as? String) == "Playing"
-        }) else {
-            throw ProofFailure.timeout("Timed out waiting for the TV inline successor after manual Next.")
-        }
-        #else
-        guard waitUntil(timeout: 20, condition: { self.currentAudioTitle() == fixture.audioSecondTrackTitle }) else {
-            throw ProofFailure.timeout("Timed out waiting for the successor track after manual Next.")
-        }
-        _ = try waitForPlaybackValue(clock, timeout: 10) { $0 >= 1 }
-        #endif
-        emitPerformanceMarker(phase: "music_baseline_manual_next", event: "ready", started: nextStarted)
-
-        #if os(tvOS)
-        XCUIRemote.shared.press(.playPause)
-        #else
-        let transport = application!.buttons.matching(identifier: "audioPlayPauseButton").firstMatch
-        try activateMediaControl(transport)
-        XCTAssertTrue(waitUntil(timeout: 10) { transport.label == "Play" },
-                      "Timing cleanup must leave playback paused.")
-        #endif
-        completed = true
-    }
-
-    #if os(iOS)
-    func journeyMusicHomeReadyTiming() throws {
-        let fixture = try loadFixture()
-        try launchAndResetSession()
-        try signIn(using: fixture)
-
-        let started = ContinuousClock.now
-        emitPerformanceMarker(phase: "music_home_ready", event: "begin", started: started)
-        try selectTourAudioRoot()
-        let resume = application!.buttons.matching(identifier: "musicHomeResumeButton").firstMatch
-        guard waitUntil(timeout: 20, condition: { self.hasVisibleFrame(resume) && resume.isEnabled }) else {
-            throw ProofFailure.ui("The Music Home checkpoint did not become actionable.")
-        }
-        emitPerformanceMarker(phase: "music_home_ready", event: "ready", started: started)
-        XCTAssertFalse(element("audioPlayerStage").exists, "Music Home must remain paused before explicit Resume.")
-    }
-
-    #endif
-
     func journeyAudioAlbumTrackPlaybackReportsProgress() async throws {
         var completed = false
         defer { if !completed { captureScreenshot(succeeded: false) } }
@@ -705,6 +656,28 @@ extension NativeProofJourney {
         }
         #endif
         try selectDestination("Audio", screen: "audioScreen")
+        #if os(iOS)
+        try browseFromMusicHome()
+        func switchBrowse(to label: String) throws {
+            if UIDevice.current.userInterfaceIdiom == .pad {
+                let picker = element("audioKindPicker")
+                try waitForExistence(picker, timeout: 15, named: "local Music switcher")
+                try activateMediaControl(picker.buttons[label])
+            } else {
+                try activateMediaControl(element("musicOptionsMenu"))
+                try activateMediaControl(menuAction(label))
+            }
+        }
+        try switchBrowse(to: "Tracks")
+        let libraryTrack = element("audioItem-\(fixture.audioTrackID)")
+        try waitForExistence(libraryTrack, timeout: 25, named: "Tracks destination")
+        application!.terminate()
+        application!.launch()
+        try waitForExistence(element("homeScreen"), timeout: 40, named: "Home after Music relaunch")
+        try selectDestination("Audio", screen: "audioScreen")
+        try waitForExistence(libraryTrack, timeout: 25, named: "remembered Tracks after relaunch")
+        try switchBrowse(to: "Albums")
+        #endif
         let album = try revealMusicAlbum(fixture, named: "imported synthetic album")
         XCTAssertTrue(album.label.contains(fixture.audioAlbumTitle))
         try attachFrame(named: "Audio albums with synthetic artwork")
@@ -713,12 +686,39 @@ extension NativeProofJourney {
         let track = element("musicItem-\(fixture.audioSecondTrackID)")
         #if os(iOS)
         let albumScreen = element("musicCollectionScreen")
+        let next = element("musicPlayNextButton")
+        try waitForExistence(next, timeout: 20, named: "Play next")
+        XCTAssertTrue(waitUntil(timeout: 20) { next.isEnabled })
+        let beforeNext = try await api.musicJSON(identity: identity, path: "session") as? [String: Any]
+        let baseRevision = try XCTUnwrap(beforeNext?["revision"] as? Int)
+        var expectedQueue = try XCTUnwrap(beforeNext?["queue"] as? [[String: Any]]).compactMap { $0["id"] as? String }
+        let insertion = (beforeNext?["current_index"] as? Int ?? -1) + 1
+        guard (0...expectedQueue.count).contains(insertion) else { throw ProofFailure.ui("Invalid queue cursor before Play next.") }
+        expectedQueue.insert(contentsOf: [fixture.audioTrackID, fixture.audioSecondTrackID], at: insertion)
+        try activateMediaControl(next, in: "musicCollectionScreen")
+        try waitForExistence(menuAction("Album queued next."), timeout: 20, named: "album queued without playing")
+        XCTAssertFalse(element("audioPlayerStage").exists)
+        let accepted = try await api.musicJSON(identity: identity, path: "session") as? [String: Any]
+        XCTAssertGreaterThan(try XCTUnwrap(accepted?["revision"] as? Int), baseRevision)
+        let acceptedQueue = try XCTUnwrap(accepted?["queue"] as? [[String: Any]]).compactMap { $0["id"] as? String }
+        XCTAssertEqual(acceptedQueue.map { $0.replacingOccurrences(of: "-", with: "").lowercased() },
+                       expectedQueue.map { $0.replacingOccurrences(of: "-", with: "").lowercased() },
+                       "Play next must preserve existing occurrences around the inserted album.")
+        try activateMediaControl(element("musicShuffleButton"), in: "musicCollectionScreen")
+        let warning = application!.alerts["Replace your queue?"]
+        try waitForExistence(warning, timeout: 10, named: "queue replacement warning")
+        try activate(warning.buttons["Cancel"])
+        XCTAssertFalse(element("audioPlayerStage").exists)
         for _ in 0..<4 where !track.exists { albumScreen.swipeUp() }
         #endif
         try waitForExistence(track, timeout: 20, named: "second synthetic album track")
         XCTAssertTrue(track.label.contains(fixture.audioSecondTrackTitle))
         try attachFrame(named: "Album track list")
         try activateMediaControl(track, in: "musicCollectionScreen")
+        #if os(iOS)
+        // An existing fixture queue plus Play next differs from this album.
+        if warning.waitForExistence(timeout: 2) { try activate(warning.buttons["Replace queue"]) }
+        #endif
         #if os(tvOS)
         let nowPlaying = element("nowPlayingBar")
         try waitForExistence(nowPlaying, timeout: 30, named: "inline now-playing bar after selecting an album track")
@@ -760,7 +760,34 @@ extension NativeProofJourney {
         let viewport = try applicationViewport()
         let usesWideAudioLayout = !UIApplication.shared.preferredContentSizeCategory.isAccessibilityCategory
             && viewport.width >= 640 && viewport.height >= 560
-        if usesWideAudioLayout {
+        let usesListeningRoom = !UIApplication.shared.preferredContentSizeCategory.isAccessibilityCategory
+            && viewport.width >= 600 && viewport.height >= 520
+            && (UIDevice.current.userInterfaceIdiom == .phone || viewport.width > viewport.height)
+        if usesListeningRoom {
+            let queue = element("audioQueueButton")
+            let lyrics = element("audioLyricsButton")
+            let transport = element("audioPlayPauseButton")
+            let title = currentAudioTitle()
+            let ordinal = try XCTUnwrap(queue.value as? String)
+            let frame = transport.frame
+            let start = Date()
+            let before = try waitForPlaybackValue(time, timeout: 5) { _ in true }
+            try activateMediaControl(queue)
+            try waitForExistence(element("audioQueueScreen"), timeout: 15, named: "listening room queue")
+            try activate(element("audioQueueDoneButton"))
+            try activateMediaControl(lyrics)
+            let cue = menuAction(try XCTUnwrap(fixture.audioLyric))
+            try waitForExistence(cue, timeout: 15, named: "listening room lyric")
+            XCTAssertTrue(hasVisibleFrame(cue))
+            try activate(application!.buttons["Done"].firstMatch)
+            try waitForExistence(transport, timeout: 10, named: "transport after closing lyrics")
+            assertMusicControlFrame(transport, matches: frame)
+            XCTAssertEqual(currentAudioTitle(), title)
+            XCTAssertEqual(queue.value as? String, ordinal)
+            let after = try waitForPlaybackValue(time, timeout: 5) { _ in true }
+            XCTAssertGreaterThanOrEqual(after, before)
+            XCTAssertLessThanOrEqual(after, before + Date().timeIntervalSince(start) + 2)
+        } else if usesWideAudioLayout {
             let artwork = element("audioAlbumArtwork")
             let title = element("nowPlayingTitle")
             let timeline = element("audioTimeline")
@@ -809,11 +836,20 @@ extension NativeProofJourney {
             XCTAssertGreaterThan(lyricCue.frame.minX, primaryRight,
                                  "The prominent fixture lyric must occupy the right companion pane beside the primary controls.")
 
+            let queueFrame = queue.frame
+            let transportFrame = transport.frame
+            XCTAssertEqual(lyrics.label, "Lyrics")
+            XCTAssertEqual(queue.label, "Queue")
+            let paneOrdinal = try XCTUnwrap(queue.value as? String)
+            let paneTitle = currentAudioTitle()
+            let paneStart = Date()
             let beforePaneSwitch = try waitForPlaybackValue(time, timeout: 5) { _ in true }
             try activateMediaControl(queue)
             let queueScreen = element("audioQueueScreen")
             try waitForExistence(queueScreen, timeout: 15, named: "inline wide audio queue")
             XCTAssertTrue(hasVisibleFrame(queueScreen))
+            XCTAssertTrue(queue.isSelected && !lyrics.isSelected)
+            assertMusicControlFrame(transport, matches: transportFrame)
             XCTAssertGreaterThan(queueScreen.frame.midX, primaryRight,
                                  "Wide Queue must replace the right companion content inline.")
             XCTAssertFalse(hasVisibleFrame(element("audioOptionsSheet")),
@@ -823,7 +859,13 @@ extension NativeProofJourney {
             try waitForExistence(lyricCue, timeout: 15, named: "fixture lyric after returning from Queue")
             XCTAssertGreaterThan(lyricCue.frame.minX, primaryRight,
                                  "Lyrics must return to the right companion pane after closing the inline queue.")
+            XCTAssertTrue(lyrics.isSelected && !queue.isSelected)
+            assertMusicControlFrame(queue, matches: queueFrame)
+            assertMusicControlFrame(transport, matches: transportFrame)
             let afterPaneSwitch = try waitForPlaybackValue(time, timeout: 5) { _ in true }
+            XCTAssertEqual(currentAudioTitle(), paneTitle)
+            XCTAssertEqual(queue.value as? String, paneOrdinal)
+            XCTAssertLessThanOrEqual(afterPaneSwitch, beforePaneSwitch + Date().timeIntervalSince(paneStart) + 2)
             XCTAssertGreaterThanOrEqual(afterPaneSwitch, beforePaneSwitch,
                                         "Changing wide companion content must not rewind playback.")
             try attachFrame(named: "Wide audio player keeps playback beside inline Lyrics and Queue")
@@ -957,6 +999,13 @@ extension NativeProofJourney {
         try activate(album)
         try waitForExistence(track, timeout: 20, named: "Music browse track after return")
         try activate(track)
+        let warning = application!.alerts["Replace your queue?"]
+        try waitForExistence(warning, timeout: 10, named: "replacement of the reversed queue")
+        try activate(warning.buttons["Cancel"])
+        XCTAssertTrue(waitUntil(timeout: 5) { track.hasFocus }, "Cancel must return to the original track.")
+        XCUIRemote.shared.press(.select)
+        try waitForExistence(warning, timeout: 10, named: "confirmed queue replacement")
+        try activate(warning.buttons["Replace queue"])
         try waitForExistence(element("nowPlayingBar"), timeout: 30, named: "Music playback")
         try activate(element("nowPlayingBar"))
         try waitForExistence(element("audioPlayerStage"), timeout: 20, named: "Music player")
@@ -1088,13 +1137,14 @@ extension NativeProofJourney {
         let albumMix = element("tvInstantMix-current")
         try waitForExistence(albumMix, timeout: 20, named: "album Instant Mix")
         func activateAlbumInstantMix() throws {
-            // The real remote path from the track/file-detail column enters the
-            // album action rail through Play, then moves down to Instant Mix.
+            // Walk the action rail in display order.
             let play = element("musicPlayButton")
-            XCUIRemote.shared.press(.left)
+            if !play.hasFocus { XCUIRemote.shared.press(.left) }
             XCTAssertTrue(waitUntil(timeout: 10) { play.hasFocus }, "Left must enter the album action rail at Play.")
             XCUIRemote.shared.press(.down)
-            XCTAssertTrue(waitUntil(timeout: 10) { albumMix.hasFocus }, "Down from Play must reach album Instant Mix.")
+            XCTAssertTrue(waitUntil(timeout: 10) { self.element("musicPlayNextButton").hasFocus })
+            XCUIRemote.shared.press(.down)
+            XCTAssertTrue(waitUntil(timeout: 10) { albumMix.hasFocus }, "Down from Play next must reach album Instant Mix.")
             XCUIRemote.shared.press(.select)
         }
         let before = try await api.musicJSON(identity: identity, path: "session") as? [String: Any]
@@ -1132,20 +1182,20 @@ extension NativeProofJourney {
         XCUIRemote.shared.press(.select)
         let track = element("musicItem-\(fixture.audioTrackID)")
         let radio = element("tvTrackRadio-\(fixture.audioTrackID)")
-        try waitForExistence(radio, timeout: 20, named: "track radio")
+        XCTAssertTrue(waitUntil(timeout: 20) { self.element("musicPlayButton").hasFocus })
+        XCTAssertTrue(element("musicPlayNextButton").exists)
         let beforeTrack = try await api.musicJSON(identity: identity, path: "session") as? [String: Any]
         XCTAssertTrue(focus(track, timeout: 15), "The first track must be reachable from the album header.")
-        XCUIRemote.shared.press(.right)
-        XCTAssertTrue(waitUntil(timeout: 5) { radio.hasFocus })
+        XCUIRemote.shared.press(.select, forDuration: 1.2)
+        try waitForExistence(radio, timeout: 5, named: "track radio")
+        XCTAssertTrue(radio.hasFocus)
         XCUIRemote.shared.press(.select)
         try waitForExistence(element("nativeMixPreview"), timeout: 20, named: "album track radio preview")
         XCUIRemote.shared.press(.menu)
-        XCTAssertTrue(waitUntil(timeout: 5) { radio.hasFocus }, "Closing a detail Track Radio preview returns focus to the initiating control.")
+        XCTAssertTrue(waitUntil(timeout: 5) { track.hasFocus }, "Closing a detail Track Radio preview returns focus to the initiating control.")
         let afterTrack = try await api.musicJSON(identity: identity, path: "session") as? [String: Any]
         XCTAssertEqual(beforeTrack?["revision"] as? Int, afterTrack?["revision"] as? Int, "Dismissing a detail Track Radio preview must leave the queue unchanged.")
 
-        XCUIRemote.shared.press(.left)
-        XCTAssertTrue(waitUntil(timeout: 5) { track.hasFocus })
         XCUIRemote.shared.press(.select)
         let bar = element("nowPlayingBar")
         try waitForExistence(bar, timeout: 30, named: "Now Playing bar")
@@ -1287,6 +1337,16 @@ extension NativeProofJourney {
         try selectDestination("Audio", screen: "audioScreen")
         try waitForExistence(element("tvMusicHomeUnavailable"), timeout: 30, named: "recoverable missing download")
         XCTAssertFalse(element("tvMusicHomeResume").exists, "A purged file cannot offer offline Resume.")
+        try activate(element("tvMusicHomeDownloads"))
+        try waitForExistence(element("playDownloadsButton"), timeout: 20, named: "remaining offline music")
+        let first = element("downloadedTrack-\(fixture.audioTrackID)")
+        let second = element("downloadedTrack-\(fixture.audioSecondTrackID)")
+        XCTAssertTrue(waitUntil(timeout: 10) { first.exists != second.exists },
+                      "Exactly one saved track should remain playable after the purge.")
+        try activate(first.exists ? first : second)
+        try waitForExistence(element("audioPlayerStage"), timeout: 30, named: "remaining downloaded track")
+        XCTAssertEqual(element("audioPlaybackMethod").label, "Downloaded audio")
+        _ = try waitForPlaybackValue(element("playbackTime"), timeout: 20) { $0 >= 2 }
     }
 
     func journeyTVMusicBrowseAndAutoHideBar() async throws {

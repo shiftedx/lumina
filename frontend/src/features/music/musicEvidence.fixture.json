@@ -1,0 +1,86 @@
+[
+  {
+    "input": {"path": "decoded", "saved": false, "compatible": false, "asset": "flac", "engine": true, "route": "tv", "receiver": null},
+    "expected": {
+      "mode": {"state": "observed", "origin": "transport", "value": "decoded"},
+      "source": {"state": "observed", "origin": "manifest", "value": {"sampleRate": 96000, "channels": 2}},
+      "delivered": {"state": "observed", "origin": "asset", "value": {"codec": "FLAC", "bitDepth": 24, "sampleRate": 96000, "channels": 2}},
+      "processing": {"state": "observed", "origin": "engine", "value": {"codec": "PCM Float", "bitDepth": 32, "sampleRate": 48000, "channels": 2}},
+      "gainLinear": {"state": "observed", "origin": "engine", "value": 1},
+      "systemRoute": {"state": "observed", "origin": "system", "value": "tv"},
+      "receiver": {"state": "unknown", "origin": "receiver"}
+    }
+  },
+  {
+    "input": {"path": "progressive", "saved": false, "compatible": false, "asset": "flac", "engine": false, "route": "airplay", "receiver": "unavailable"},
+    "expected": {
+      "mode": {"state": "observed", "origin": "transport", "value": "progressive"},
+      "source": {"state": "observed", "origin": "manifest", "value": {"sampleRate": 96000, "channels": 2}},
+      "delivered": {"state": "observed", "origin": "asset", "value": {"codec": "FLAC", "bitDepth": 24, "sampleRate": 96000, "channels": 2}},
+      "processing": {"state": "unknown", "origin": "engine"},
+      "gainLinear": {"state": "unknown", "origin": "engine"},
+      "systemRoute": {"state": "observed", "origin": "system", "value": "airplay"},
+      "receiver": {"state": "unavailable", "origin": "receiver"}
+    }
+  },
+  {
+    "input": {"path": "streaming", "saved": false, "compatible": false, "asset": "pending", "engine": false, "route": "requestCast", "receiver": null},
+    "expected": {
+      "mode": {"state": "observed", "origin": "transport", "value": "streaming"},
+      "source": {"state": "observed", "origin": "manifest", "value": {"sampleRate": 96000, "channels": 2}},
+      "delivered": {"state": "pending", "origin": "asset"},
+      "processing": {"state": "unknown", "origin": "engine"},
+      "gainLinear": {"state": "unknown", "origin": "engine"},
+      "systemRoute": {"state": "requested", "origin": "user", "value": "cast"},
+      "receiver": {"state": "unknown", "origin": "receiver"}
+    }
+  },
+  {
+    "input": {"path": "decoded", "saved": false, "compatible": true, "asset": "unavailable", "engine": true, "route": null, "receiver": null},
+    "expected": {
+      "mode": {"state": "observed", "origin": "transport", "value": "compatible"},
+      "source": {"state": "observed", "origin": "manifest", "value": {"sampleRate": 96000, "channels": 2}},
+      "delivered": {"state": "unavailable", "origin": "asset"},
+      "processing": {"state": "observed", "origin": "engine", "value": {"codec": "PCM Float", "bitDepth": 32, "sampleRate": 48000, "channels": 2}},
+      "gainLinear": {"state": "observed", "origin": "engine", "value": 1},
+      "systemRoute": {"state": "unknown", "origin": "system"},
+      "receiver": {"state": "unknown", "origin": "receiver"}
+    }
+  },
+  {
+    "input": {"path": "decoded", "saved": true, "compatible": false, "asset": "flac", "engine": false, "route": "local", "receiver": null},
+    "expected": {
+      "mode": {"state": "observed", "origin": "transport", "value": "saved"},
+      "source": {"state": "observed", "origin": "manifest", "value": {"sampleRate": 96000, "channels": 2}},
+      "delivered": {"state": "observed", "origin": "asset", "value": {"codec": "FLAC", "bitDepth": 24, "sampleRate": 96000, "channels": 2}},
+      "processing": {"state": "unknown", "origin": "engine"},
+      "gainLinear": {"state": "unknown", "origin": "engine"},
+      "systemRoute": {"state": "observed", "origin": "system", "value": "local"},
+      "receiver": {"state": "unknown", "origin": "receiver"}
+    }
+  },
+  {
+    "input": {"path": "streaming", "saved": false, "compatible": false, "asset": "unknown", "engine": false, "route": "sonos", "receiver": "cd"},
+    "expected": {
+      "mode": {"state": "observed", "origin": "transport", "value": "streaming"},
+      "source": {"state": "observed", "origin": "manifest", "value": {"sampleRate": 96000, "channels": 2}},
+      "delivered": {"state": "unknown", "origin": "asset"},
+      "processing": {"state": "unknown", "origin": "engine"},
+      "gainLinear": {"state": "unknown", "origin": "engine"},
+      "systemRoute": {"state": "observed", "origin": "receiver", "value": "sonos"},
+      "receiver": {"state": "observed", "origin": "receiver", "value": {"sampleRate": 44100}}
+    }
+  },
+  {
+    "input": {"path": "streaming", "saved": false, "compatible": true, "asset": "aac", "engine": false, "route": "cast", "receiver": "unavailable"},
+    "expected": {
+      "mode": {"state": "observed", "origin": "transport", "value": "compatible"},
+      "source": {"state": "observed", "origin": "manifest", "value": {"sampleRate": 96000, "channels": 2}},
+      "delivered": {"state": "observed", "origin": "asset", "value": {"codec": "AAC", "channels": 2, "sampleRate": 48000}},
+      "processing": {"state": "unknown", "origin": "engine"},
+      "gainLinear": {"state": "unknown", "origin": "engine"},
+      "systemRoute": {"state": "observed", "origin": "receiver", "value": "cast"},
+      "receiver": {"state": "unavailable", "origin": "receiver"}
+    }
+  }
+]

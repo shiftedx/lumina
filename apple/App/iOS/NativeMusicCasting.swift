@@ -49,7 +49,7 @@ final class NativeMusicCasting: NSObject {
 
     func detach() {
         lifecycleGeneration &+= 1
-        castIntent = false
+        castIntent = false; isReturning = false
         handoffTask?.cancel(); handoffTask = nil
         statusTask?.cancel(); renewalTask?.cancel()
         if let receipt, ownsReceiverMedia(receipt) {
@@ -63,7 +63,7 @@ final class NativeMusicCasting: NSObject {
     }
 
     func requestCastFromUser() {
-        guard audio?.isSonos != true, !isRemoteOutput, !canReturnToDevice else { return }
+        guard handoffTask == nil, audio?.isSonos != true, !isRemoteOutput, !canReturnToDevice else { return }
         lifecycleGeneration &+= 1
         castIntent = true
         errorMessage = nil
@@ -73,15 +73,22 @@ final class NativeMusicCasting: NSObject {
         }
     }
 
+    func cancelPendingHandoff() {
+        guard castIntent, !isRemoteOutput else { return }
+        castIntent = false
+        handoffTask?.cancel()
+    }
+
     func togglePlayback() {
         guard isRemoteOutput else { return }
+        if isReturning { audio?.pause(); return }
         if isPlaying { remoteMediaClient?.pause() } else { remoteMediaClient?.play() }
     }
 
     func pause() { guard isRemoteOutput else { return }; remoteMediaClient?.pause() }
 
     func seek(to value: Double) {
-        guard isRemoteOutput, value.isFinite else { return }
+        guard isRemoteOutput, !isReturning, value.isFinite else { return }
         let seek = GCKMediaSeekOptions()
         seek.interval = max(0, value); seek.relative = false
         seek.resumeState = isPlaying ? .play : .pause
@@ -101,7 +108,7 @@ final class NativeMusicCasting: NSObject {
     }
 
     func step(by offset: Int) async {
-        guard isRemoteOutput else { return }
+        guard isRemoteOutput, !isReturning else { return }
         if offset < 0 { remoteMediaClient?.queuePreviousItem() }
         else { remoteMediaClient?.queueNextItem() }
     }
@@ -110,11 +117,12 @@ final class NativeMusicCasting: NSObject {
         guard canReturnToDevice, !isReturning, let audio else { return }
         guard let savedReceipt = receipt, let savedTicket = ticket else { return }
         let generation = lifecycleGeneration
-        isReturning = true
         update(from: remoteMediaClient?.mediaStatus)
-        let savedIndex = ticketIndex ?? audio.musicCastState()?.index
-        let savedPosition = remoteMediaClient?.approximateStreamPosition() ?? position
-        let savedPlaying = remoteMediaClient?.mediaStatus?.playerState == .playing
+        isReturning = true
+        let savedIndex = ticketIndex
+        let returningClient = isRemoteOutput ? remoteMediaClient : nil
+        let savedPlaying = isRemoteOutput && isPlaying
+        let intent = audio.pauseRevision
         handoffTask = Task { [weak self, weak audio] in
             guard let self, let audio else { return }
             defer {
@@ -124,30 +132,70 @@ final class NativeMusicCasting: NSObject {
                 }
             }
             do {
-                let ownsTicket = self.ownsReceiverMedia(savedReceipt)
-                if ownsTicket, let client = self.remoteMediaClient {
+                guard let savedIndex else { throw NativeMusicCastError.unavailable }
+                let savedPosition: Double
+                if let client = returningClient {
+                    guard client === self.remoteMediaClient, self.ownsReceiverMedia(savedReceipt) else {
+                        throw NativeMusicCastError.unavailable
+                    }
+                    if client.mediaStatus?.playerState != .paused {
+                        try await self.awaitCompletion(client.pause())
+                    }
+                    guard self.lifecycleGeneration == generation, self.isRemoteOutput,
+                          let sample = self.pausedPosition(client, index: savedIndex) else {
+                        throw NativeMusicCastError.unavailable
+                    }
+                    savedPosition = sample
+                    self.position = sample
+                    self.isPlaying = false
+                } else {
+                    savedPosition = self.position
+                }
+                guard self.lifecycleGeneration == generation, self.ticket?.ticketID == savedTicket.ticketID else { return }
+                guard await audio.returnFromMusicCast(index: savedIndex, position: savedPosition, playing: false) else {
+                    throw NativeMusicCastError.returnFailed
+                }
+                guard self.lifecycleGeneration == generation, self.ticket?.ticketID == savedTicket.ticketID else { return }
+                if let client = returningClient {
+                    guard self.isRemoteOutput, let sample = self.pausedPosition(client, index: savedIndex),
+                          abs(sample - savedPosition) <= 0.25 else { throw NativeMusicCastError.unavailable }
                     try await self.awaitCompletion(client.stop())
                 }
                 guard self.lifecycleGeneration == generation,
                       self.ticket?.ticketID == savedTicket.ticketID,
                       self.receipt?.ticket.ticketID == savedReceipt.ticket.ticketID else { return }
-                guard let savedIndex else { throw NativeMusicCastError.unavailable }
+                let resume = self.isRemoteOutput && savedPlaying && intent == audio.pauseRevision
+                self.statusTask?.cancel()
+                self.renewalTask?.cancel()
                 self.isRemoteOutput = false
                 self.canReturnToDevice = false
                 self.isPlaying = false
                 self.revoke(savedTicket)
-                guard await audio.returnFromMusicCast(index: savedIndex, position: savedPosition,
-                                                      playing: savedPlaying) else {
-                    throw NativeMusicCastError.returnFailed
+                if self.isConnected(to: returningClient) {
+                    _ = self.sessionManager?.endSessionAndStopCasting(true)
+                    if resume { await audio.toggle() }
                 }
-                guard self.lifecycleGeneration == generation else { return }
-                if ownsTicket { _ = self.sessionManager?.endSessionAndStopCasting(true) }
             } catch {
                 if self.lifecycleGeneration == generation {
+                    self.isReturning = false
+                    self.update(from: self.remoteMediaClient?.mediaStatus)
                     self.errorMessage = "Couldn’t return playback to this device."
                 }
             }
         }
+    }
+
+    private func isConnected(to client: GCKRemoteMediaClient?) -> Bool {
+        client != nil && client === remoteMediaClient
+    }
+
+    private func pausedPosition(_ client: GCKRemoteMediaClient, index: Int) -> Double? {
+        guard client === remoteMediaClient, let status = client.mediaStatus, status.playerState == .paused,
+              queueItemIndexes[status.currentItemID] == index,
+              let entry = queueEntries.first(where: { $0.index == index }),
+              entry.entry.mediaURL == status.mediaInformation?.contentURL else { return nil }
+        let sample = status.streamPosition
+        return sample.isFinite && sample >= 0 ? sample : nil
     }
 
     private func beginHandoff() {
@@ -159,7 +207,7 @@ final class NativeMusicCasting: NSObject {
         handoffTask = Task { [weak self, weak audio] in
             guard let self, let audio else { return }
             defer {
-                if self.lifecycleGeneration == generation { self.handoffTask = nil }
+                if self.lifecycleGeneration == generation { self.handoffTask = nil; self.castIntent = false }
             }
             var issuedReceipt: MusicReceiverTicket?
             do {
@@ -182,32 +230,44 @@ final class NativeMusicCasting: NSObject {
                     self.revoke(ticket)
                     return
                 }
+                guard let source = audio.musicCastState(), source.playing == state.playing else {
+                    self.revoke(ticket)
+                    return
+                }
+                // Freeze the local clock, retaining the transport until the paused queue is confirmed.
+                audio.beginMusicCastHandoff()
+                guard let frozen = audio.musicCastState(), frozen.index == state.index else {
+                    self.revoke(ticket)
+                    return
+                }
+                self.queueItemIndexes.removeAll()
                 self.ticket = ticket; self.ticketIndex = state.index
                 self.receipt = issued
                 self.queueEntries = zip(projection, issued.queue).map { (index: $0.0.index, entry: $0.1) }
                 self.queueLimit = issued.queueLimit
                 self.queueLimited = audio.musicCastQueueIsLimited(from: state.index, limit: issued.queueLimit)
                 try await self.load(ticket: ticket, queue: self.queueEntries,
-                                    position: state.position, playing: state.playing)
+                                    position: frozen.position, playing: false)
                 guard self.canContinueHandoff(generation, audio: audio, playback: playback,
                                                state: state, projection: projection),
                       self.ticket?.ticketID == ticket.ticketID else {
                     self.stopAndRevokeOwned(issued)
                     return
                 }
-                let acknowledgement = try await self.waitForAcknowledgement(ticket: ticket, audio: audio)
+                try await self.waitForAcknowledgement(ticket: ticket, audio: audio, position: frozen.position)
                 guard self.canContinueHandoff(generation, audio: audio, playback: playback,
                                                state: state, projection: projection),
-                      self.ticket?.ticketID == ticket.ticketID else {
+                      self.ticket?.ticketID == ticket.ticketID, let client = self.remoteMediaClient,
+                      let sample = self.pausedPosition(client, index: state.index),
+                      abs(sample - frozen.position) <= 0.25 else {
                     self.stopAndRevokeOwned(issued)
                     return
                 }
-                self.position = acknowledgement.position; self.isPlaying = acknowledgement.playing
+                self.position = sample; self.isPlaying = false
                 self.isRemoteOutput = true; self.canReturnToDevice = true; self.castIntent = false
-                audio.beginMusicCastHandoff()
-                audio.receiveMusicCastStatus(index: state.index, position: acknowledgement.position,
-                                             playing: acknowledgement.playing)
+                audio.receiveMusicCastStatus(index: state.index, position: sample, playing: false)
                 self.startMaintenance(ticket: ticket)
+                if source.playing { client.play() }
             } catch {
                 guard self.lifecycleGeneration == generation else { return }
                 if let issuedReceipt, self.receipt?.ticket.ticketID == issuedReceipt.ticket.ticketID {
@@ -215,7 +275,7 @@ final class NativeMusicCasting: NSObject {
                 } else if let issuedReceipt {
                     self.revoke(issuedReceipt.ticket)
                 }
-                self.errorMessage = "Couldn’t start Chromecast music playback. Local playback is still active."
+                self.errorMessage = "Couldn’t start Chromecast music playback. Check playback on this device."
             }
         }
     }
@@ -247,7 +307,7 @@ final class NativeMusicCasting: NSObject {
             info.metadata = metadata
             let item = GCKMediaQueueItemBuilder()
             item.mediaInformation = info.build()
-            item.autoplay = playing
+            item.autoplay = offset > 0 || playing
             item.startTime = offset == 0 ? max(0, position) : 0
             item.preloadTime = 10
             item.customData = ["app_index": value.index]
@@ -265,35 +325,18 @@ final class NativeMusicCasting: NSObject {
     }
 
     private func waitForAcknowledgement(ticket: ChromecastTicket,
-                                        audio: NativeAudioSession) async throws -> MusicAcknowledgement {
+                                        audio: NativeAudioSession, position: Double) async throws {
         let deadline = ContinuousClock.now.advanced(by: .seconds(30))
         while ContinuousClock.now < deadline {
             try Task.checkCancellation()
-            guard let client = remoteMediaClient, let state = audio.musicCastState() else {
+            guard let client = remoteMediaClient, let state = audio.musicCastState(),
+                  !state.playing, abs(state.position - position) <= 0.25 else {
                 throw NativeMusicCastError.unavailable
             }
-            let status = client.mediaStatus
-            let url = status?.mediaInformation?.contentURL as URL?
-            let receiverPosition = client.approximateStreamPosition()
-            let receiverState = status?.playerState
-            let receiverPlaying = receiverState == .playing
-            if (receiverState == .playing || receiverState == .paused),
-               ChromecastHandoff.acknowledges(expectedMediaURL: ticket.mediaURL, receiverMediaURL: url,
-                                               localPosition: state.position, receiverPosition: receiverPosition,
-                                               localPlaying: state.playing, receiverPlaying: receiverPlaying) {
-                return MusicAcknowledgement(position: receiverPosition, playing: receiverPlaying)
-            }
-            if url == ticket.mediaURL {
-                if abs(receiverPosition - state.position) > 1.5 {
-                    let seek = GCKMediaSeekOptions()
-                    seek.interval = max(0, state.position)
-                    seek.relative = false
-                    seek.resumeState = state.playing ? .play : .pause
-                    client.seek(with: seek)
-                }
-                if state.playing, receiverState == .paused { client.play() }
-                if !state.playing, receiverState == .playing { client.pause() }
-            }
+            if client.mediaStatus?.mediaInformation?.contentURL == ticket.mediaURL,
+               queueItemIndexes.count == queueEntries.count,
+               let sample = pausedPosition(client, index: state.index),
+               abs(sample - position) <= 0.25 { return }
             try await Task.sleep(for: .milliseconds(250))
         }
         throw NativeMusicCastError.unavailable
@@ -328,31 +371,33 @@ final class NativeMusicCasting: NSObject {
                       UIApplication.shared.applicationState == .active,
                       let store = self.audio?.playback?.store else { continue }
                 do { try await store.renewMusicReceiver(ticketID: ticket.ticketID) }
-                catch { self.errorMessage = "Chromecast music access expired. Return to this device to continue." }
+                catch {
+                    guard !Task.isCancelled, self.ticket?.ticketID == ticket.ticketID else { return }
+                    if case LuminaError.http(let code) = error, [401, 403, 404].contains(code) {
+                        if let receipt = self.receipt, self.ownsReceiverMedia(receipt) { self.remoteMediaClient?.stop() }
+                        self.lostReceiver("Chromecast access expired. Return to this device to continue.")
+                        return
+                    }
+                    self.errorMessage = "Couldn’t refresh Chromecast access."
+                }
             }
         }
     }
 
     private func update(from status: GCKMediaStatus?) {
-        guard let status, ticket != nil else { return }
+        guard isRemoteOutput, !isReturning, let status, ticket != nil else { return }
         let receiverURL = status.mediaInformation?.contentURL as URL?
-        let mappedIndex = queueItemIndexes[status.currentItemID]
-        let entry = mappedIndex.flatMap { index in queueEntries.first(where: { $0.index == index }) }
-            ?? ticketIndex.flatMap { index in
-                queueEntries.first(where: { $0.index == index && $0.entry.mediaURL == receiverURL })
-            }
-            ?? ({
-                let matches = queueEntries.filter { $0.entry.mediaURL == receiverURL }
-                return matches.count == 1 ? matches[0] : nil
-            }())
-        guard let entry, entry.entry.mediaURL == receiverURL else {
-            if isRemoteOutput { lostReceiver("Chromecast changed media. Return to this device to continue.") }
+        guard let mappedIndex = queueItemIndexes[status.currentItemID],
+              let entry = queueEntries.first(where: { $0.index == mappedIndex }),
+              entry.entry.mediaURL == receiverURL else {
+            if let receipt, ownsReceiverMedia(receipt) { remoteMediaClient?.pause() }
+            lostReceiver("Chromecast changed media. Return to this device to continue.")
             return
         }
-        if status.currentItemID != kGCKMediaQueueInvalidItemID {
-            queueItemIndexes[status.currentItemID] = entry.index
-        }
-        position = remoteMediaClient?.approximateStreamPosition() ?? status.streamPosition
+        guard status.playerState == .playing || status.playerState == .paused else { return }
+        let sample = remoteMediaClient?.approximateStreamPosition() ?? status.streamPosition
+        guard sample.isFinite, sample >= 0 else { return }
+        position = sample
         isPlaying = status.playerState == .playing
         volume = Double(status.volume); isMuted = status.isMuted
         ticketIndex = entry.index
@@ -360,7 +405,13 @@ final class NativeMusicCasting: NSObject {
     }
 
     private func lostReceiver(_ message: String) {
+        guard isRemoteOutput, let ticketIndex else {
+            cancelPendingHandoff()
+            errorMessage = message
+            return
+        }
         isRemoteOutput = false; isPlaying = false; canReturnToDevice = true
+        audio?.receiveMusicCastStatus(index: ticketIndex, position: position, playing: false)
         statusTask?.cancel(); renewalTask?.cancel(); errorMessage = message
     }
 
@@ -389,7 +440,6 @@ final class NativeMusicCasting: NSObject {
     }
 }
 
-private struct MusicAcknowledgement { let position: Double; let playing: Bool }
 private enum NativeMusicCastError: Error { case unavailable; case returnFailed }
 
 extension NativeMusicCasting: @preconcurrency GCKSessionManagerListener, @preconcurrency GCKRemoteMediaClientListener {
@@ -399,20 +449,31 @@ extension NativeMusicCasting: @preconcurrency GCKSessionManagerListener, @precon
     func sessionManager(_: GCKSessionManager, didResume session: GCKCastSession) { bind(to: session) }
     func sessionManager(_: GCKSessionManager, didEnd _: GCKCastSession, withError _: Error?) {
         remoteMediaClient?.remove(self); remoteMediaClient = nil
-        if !isReturning, ticket != nil || isRemoteOutput || canReturnToDevice || castIntent {
+        if ticket != nil || isRemoteOutput || canReturnToDevice || castIntent {
             lostReceiver("Chromecast disconnected. Return to this device when you’re ready.")
         }
     }
     func sessionManager(_: GCKSessionManager, didFailToStart _: GCKCastSession, withError _: Error) {
         castIntent = false; errorMessage = "Couldn’t connect to that Chromecast."
     }
-    func remoteMediaClient(_: GCKRemoteMediaClient, didUpdate status: GCKMediaStatus?) { update(from: status) }
-    func remoteMediaClient(_: GCKRemoteMediaClient, didReceive queueItems: [GCKMediaQueueItem]) {
-        for item in queueItems {
-            let rawIndex = (item.customData as? [String: Any])?["app_index"] as? NSNumber
-                ?? (item.customData as? [String: Int])?["app_index"].map(NSNumber.init(value:))
-            if let rawIndex { queueItemIndexes[item.itemID] = rawIndex.intValue }
+    func remoteMediaClient(_ client: GCKRemoteMediaClient, didUpdate status: GCKMediaStatus?) {
+        guard client === remoteMediaClient else { return }
+        update(from: status)
+    }
+    func remoteMediaClient(_ client: GCKRemoteMediaClient, didReceive queueItems: [GCKMediaQueueItem]) {
+        guard client === remoteMediaClient, ticket != nil else { return }
+        // Publish only a complete ordered snapshot. Partial callbacks cannot prove queue order.
+        queueItemIndexes.removeAll()
+        guard queueItems.count == queueEntries.count else { return }
+        var indexes: [UInt: Int] = [:]
+        for (item, expected) in zip(queueItems, queueEntries) {
+            guard item.itemID != kGCKMediaQueueInvalidItemID, indexes[item.itemID] == nil,
+                  let index = (item.customData as? [String: Any])?["app_index"] as? NSNumber,
+                  CFGetTypeID(index) != CFBooleanGetTypeID(), index.doubleValue == Double(expected.index),
+                  expected.entry.mediaURL == item.mediaInformation.contentURL else { return }
+            indexes[item.itemID] = expected.index
         }
+        queueItemIndexes = indexes
     }
     func sessionManager(_: GCKSessionManager, castSession _: GCKCastSession,
                         didReceiveDeviceVolume volume: Float, muted: Bool) {

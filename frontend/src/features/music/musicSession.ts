@@ -1,9 +1,11 @@
+import { EMPTY_PLAYBACK, createMusicContext, messageForStatus, predictedDecodedBytes, readAudioBuffer } from './musicBuffer';
 import { useSyncExternalStore } from 'react';
 
 import { ApiRequestError, getContextualMusicMix, getMusicQueue, updatePlaybackProgress } from '../../api';
 import { shuffled } from '../gallery/albumQueue';
-import { forgetMusicCast, musicCast, restoreSharedMusicCast, stopMusicCast } from './musicCastSession';
-import { MAX_AUDIO_BYTES, MAX_DECODED_AUDIO_BYTES, MusicEngine, type MusicEngineState, type MusicRepeatMode, type MusicSource } from './musicEngine';
+import { forgetMusicCast, musicCast, restoreSharedMusicCast, sonosEvidence, stopMusicCast } from './musicCastSession';
+import { MAX_AUDIO_BYTES, MAX_DECODED_AUDIO_BYTES, MusicPlaybackEngine as MusicEngine, type MusicEngineState, type MusicRepeatMode, type MusicSource } from './musicEngine';
+import { bindOfflineMusicOwner, musicStorageGeneration } from './musicOfflineStore';
 import { offlineTrack } from './musicOffline';
 import { readMusicCheckpoint, storeMusicCheckpoint } from './musicCheckpoint';
 import { recordMusicListening, setListeningExportOwner } from './musicListeningExport';
@@ -22,6 +24,12 @@ export interface MusicSession {
   repeat: MusicRepeatMode;
   shuffle: boolean;
   sharedRevision: number | null;
+  /** A local or server-confirmed manual queue edit. */
+  queueEdited?: boolean;
+  updatingRecommendations?: boolean;
+  history?: { generation: number; summary?: string | null; remote: boolean };
+  undoing?: boolean;
+  lastMove?: { from: number; to: number; summary: string } | null;
   sharedConflict: MusicSharedSnapshot | null;
   crossfadeSeconds: number;
   sleepUntil: number | null;
@@ -47,20 +55,30 @@ interface PlaybackController {
   dispose(): void;
 }
 
-const EMPTY_PLAYBACK: MusicEngineState = { index: -1, position: 0, duration: 0, playing: false, loading: false, error: null };
-let state: MusicSession = { owner: null, queue: [], playback: EMPTY_PLAYBACK, mode: 'gapless', volume: 0.8, normalize: true, repeat: 'off', shuffle: false, sharedRevision: null, sharedConflict: null, crossfadeSeconds: 0, sleepUntil: null, message: null, sharedEntries: [], sharedEntryIndex: null, unavailablePolicy: 'skip', continuation: false };
+function emptyQueue() {
+  return { queue: [], playback: EMPTY_PLAYBACK, mode: 'gapless' as const, message: null, sharedEntries: [], sharedEntryIndex: null };
+}
+
+function emptySession(owner: string | null): MusicSession {
+  return { ...emptyQueue(), owner, volume: 0.8, normalize: true, repeat: 'off', shuffle: false, sharedRevision: null,
+    queueEdited: false, sharedConflict: null, crossfadeSeconds: 0, sleepUntil: null, unavailablePolicy: 'skip', continuation: false };
+}
+
+let state = emptySession(null);
 let generation = 0;
+let appliedStorageGeneration = musicStorageGeneration();
 let continuationIntent = 0;
 let continuationArmed = false;
 let continuationRequest: AbortController | null = null;
 let recentRecommendations: string[] = [];
 try { state.continuation = localStorage.getItem('lumina:music:continuation') === 'true'; } catch { /* device preference */ }
-export function cancelMusicContinuation(): void {
+function resetContinuation(armed: boolean): void {
   continuationIntent += 1;
-  continuationArmed = false;
+  continuationArmed = armed;
   continuationRequest?.abort();
   continuationRequest = null;
 }
+export function cancelMusicContinuation(): void { resetContinuation(false); }
 export function setMusicContinuation(enabled: boolean): void {
   if (!enabled) cancelMusicContinuation();
   else if (state.playback.playing && !musicCast()) continuationArmed = true;
@@ -75,16 +93,50 @@ let checkpointAt = 0;
 let accessStopped = false;
 let lastCompleted: string | null = null;
 let sharedDirty = false;
+// Entry objects survive moves, including moves made while an insertion is saving.
+export const moveGenerations = new WeakMap<NonNullable<MusicSession['lastMove']>, number>();
+const occurrences = new WeakMap<MusicQueueEntry, string>();
+function queueHistory(snapshot: MusicSharedSnapshot, entries = snapshot.entries ?? state.sharedEntries): MusicSession['history'] {
+  const ids = snapshot.occurrence_ids;
+  if (!ids || snapshot.queue_generation == null || ids.length !== entries.length) return undefined;
+  entries.forEach((entry, index) => occurrences.set(entry, ids[index]));
+  return { generation: snapshot.queue_generation, summary: snapshot.undo_summary, remote: snapshot.active_output.kind !== 'browser' };
+}
+
+let localChange = 0;
 let sharedWrite: Promise<void> | null = null;
 let sharedQueued = false;
-let outputTransfer = false;
+let outputTransfer: number | null = null;
 let adoptingShared = false;
 let sleepTimer: ReturnType<typeof globalThis.setTimeout> | null = null;
 const listeners = new Set<() => void>();
-const emit = (patch: Partial<MusicSession>) => { state = { ...state, ...patch }; listeners.forEach((listener) => listener()); };
+const emit = (patch: Partial<MusicSession>) => {
+  if (state.history && !('history' in patch) && ((patch.sharedEntries && patch.sharedEntries !== state.sharedEntries)
+    || patch.unavailablePolicy)) patch.history = { ...state.history, summary: null };
+  const move = state.lastMove;
+  if (move && (patch.sharedConflict || (patch.queue && !patch.lastMove)
+    || (patch.playback && patch.playback.index >= Math.min(move.from, move.to)))) {
+    patch.lastMove = null;
+  }
+  state = { ...state, ...patch };
+  listeners.forEach((listener) => listener());
+};
 const subscribe = (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; };
-export const useMusicSession = (): MusicSession => useSyncExternalStore(subscribe, () => state);
+export function useMusicSession(): MusicSession {
+  return useSyncExternalStore(subscribe, musicSession);
+}
+// Album tables only need to render when the current track changes.
+export const useCurrentMusicTrack = (owner?: string) => useSyncExternalStore(subscribe,
+  () => owner && owner === state.owner ? state.queue[state.playback.index]?.id : undefined);
 export const musicSession = (): MusicSession => state;
+
+/** Replacing a queue needs confirmation only when structured state says it is disruptive. */
+export function requiresMusicQueueReplacementConfirmation(owner: string): boolean {
+  if (owner !== state.owner) return false;
+  if (!state.queue.length && !state.sharedEntries.length) return false;
+  return state.queueEdited === true || state.sharedEntries.some((entry) =>
+    entry.kind === 'acquisition' && entry.state !== 'playable' && entry.state !== 'failed');
+}
 if (typeof window !== 'undefined') window.addEventListener('online', () => { if (state.owner) void restoreMusicSharedSession(state.owner); });
 
 const sourceFor = (track: MusicTrack): MusicSource => ({
@@ -92,22 +144,25 @@ const sourceFor = (track: MusicTrack): MusicSource => ({
   url: track.audio_url,
   fallbackUrl: `${track.audio_url}?format=wav`,
   duration: track.duration ?? undefined,
+  codec: track.codec ?? undefined,
+  bitDepth: track.bit_depth ?? undefined,
   sampleRate: track.sample_rate ?? undefined,
   channels: track.channels ?? undefined,
 });
-const predictedDecodedBytes = (track: MusicTrack): number | null => {
-  const facts = [track.duration, track.sample_rate, track.channels];
-  if (!facts.every((value) => typeof value === 'number' && Number.isFinite(value) && value > 0)) return null;
-  const bytes = track.duration! * track.sample_rate! * track.channels! * Float32Array.BYTES_PER_ELEMENT;
-  return Number.isFinite(bytes) && bytes > 0 ? bytes : null;
-};
 const queueNeedsStreaming = (queue: readonly MusicTrack[]): boolean => queue.some((track) => {
-  const bytes = predictedDecodedBytes(track);
+  const bytes = predictedDecodedBytes(track.duration, track.sample_rate, track.channels);
   return bytes === null || bytes > MAX_DECODED_AUDIO_BYTES;
 });
 const activeController = (): PlaybackController | null => state.mode === 'streaming' ? stream : engine;
 
-function persist(localOutput = !musicCast() && !outputTransfer): void {
+export function musicPlaybackEvidence() {
+  if (!state.owner || outputTransfer !== null) return null;
+  const remote = musicCast();
+  if (remote) return remote.owner === state.owner ? sonosEvidence() : null;
+  return (state.mode === 'streaming' ? stream : engine)?.getEvidence() ?? null;
+}
+
+function persist(localOutput = !musicCast() && outputTransfer === null): void {
   if (!state.owner) return;
   storeMusicCheckpoint(state.owner, {
     queue: state.queue, index: state.playback.index, position: state.playback.position,
@@ -117,19 +172,25 @@ function persist(localOutput = !musicCast() && !outputTransfer): void {
   });
 }
 
+function disposePlayback(): void {
+  engine?.dispose();
+  stream?.dispose();
+  engine = null;
+  stream = null;
+  context = null;
+}
+
 export function setMusicOwner(owner: string | null): void {
-  if (state.owner === owner) return;
+  const storageGeneration = musicStorageGeneration();
+  if (state.owner === owner && appliedStorageGeneration === storageGeneration) return;
+  appliedStorageGeneration = storageGeneration;
   cancelMusicContinuation();
   recentRecommendations = [];
   const previousOwner = state.owner;
   generation += 1;
   if (previousOwner) forgetMusicCast(previousOwner);
   setListeningExportOwner(owner);
-  engine?.dispose();
-  stream?.dispose();
-  engine = null;
-  stream = null;
-  context = null;
+  disposePlayback();
   accessStopped = false;
   checkpointAt = 0;
   lastCompleted = null;
@@ -140,10 +201,10 @@ export function setMusicOwner(owner: string | null): void {
   if (!owner && previousOwner) {
     try { localStorage.removeItem(`lumina:music:sleep:${previousOwner}`); } catch { /* local preference only */ }
   }
-  if (owner) {
-    try { localStorage.setItem('lumina:music:offline-owner', owner); } catch { /* private browsing may deny storage */ }
-  }
-  state = { ...state, owner, queue: [], playback: EMPTY_PLAYBACK, mode: 'gapless', shuffle: false, sharedRevision: null, sharedConflict: null, sleepUntil: null, message: null, sharedEntries: [], sharedEntryIndex: null, unavailablePolicy: 'skip', continuation: false };
+  bindOfflineMusicOwner(owner, () => setMusicOwner(null));
+  outputTransfer = null;
+  state = { ...emptySession(owner), volume: state.volume, normalize: state.normalize, crossfadeSeconds: state.crossfadeSeconds,
+    history: undefined, undoing: false, updatingRecommendations: false, lastMove: null };
   if (owner) {
     const stored = readMusicCheckpoint(owner);
     if (stored) {
@@ -166,7 +227,9 @@ export function setMusicOwner(owner: string | null): void {
 }
 
 function sharedPayload(base_revision: number) {
-  return { base_revision, item_ids: state.queue.map((track) => track.id), current_index: state.queue.length ? Math.max(0, Math.min(state.playback.index, state.queue.length - 1)) : null, position_seconds: Math.max(0, state.playback.position), repeat: state.repeat, shuffle: state.shuffle, active_output: { kind: 'browser' as const },
+  return { base_revision,
+    occurrence_ids: state.history ? state.sharedEntries.map(entry => occurrences.get(entry) ?? null) : undefined,
+    item_ids: state.queue.map((track) => track.id), current_index: state.queue.length ? Math.max(0, Math.min(state.playback.index, state.queue.length - 1)) : null, position_seconds: Math.max(0, state.playback.position), repeat: state.repeat, shuffle: state.shuffle, active_output: { kind: 'browser' as const },
     entries: state.sharedEntries.length ? state.sharedEntries.map((entry) => entry.kind === 'track'
       ? { kind: 'track' as const, item_id: entry.item_id, ...(entry.provenance && { provenance: entry.provenance }) }
       : { kind: 'acquisition' as const, request_id: entry.request_id }) : undefined,
@@ -174,28 +237,48 @@ function sharedPayload(base_revision: number) {
 }
 
 export function applyMusicSharedSnapshot(snapshot: MusicSharedSnapshot): void {
+  if (snapshot.active_output.kind === 'sonos') {
+    const indices = snapshot.active_output.queue_indices;
+    if (!Array.isArray(indices) || !indices.length || indices.length > 100 ||
+        indices.some((index, i) => !Number.isInteger(index) || !snapshot.queue[index] || (i > 0 && index <= indices[i - 1]))) {
+      throw new Error('The speaker did not confirm the queue order. Refresh the shared queue.');
+    }
+  }
   // Canonical restore is deliberately paused. Dispose first so a later toggle
   // cannot resume a stale decoded queue after a conflict or an import refresh.
   cancelMusicContinuation();
   adoptingShared = true;
   generation += 1;
   try {
-    engine?.dispose();
-    stream?.dispose();
-    engine = null;
-    stream = null;
-    context = null;
-    emit({ queue: snapshot.queue, repeat: snapshot.repeat, shuffle: snapshot.shuffle, sharedRevision: snapshot.revision, sharedConflict: null, sharedEntries: snapshot.entries ?? snapshot.queue.map((track) => ({ kind: 'track' as const, item_id: track.id, state: 'playable' as const, tracks: [track] })), sharedEntryIndex: snapshot.entry_index ?? snapshot.current_index, unavailablePolicy: snapshot.unavailable_policy ?? 'skip', playback: { ...EMPTY_PLAYBACK, index: snapshot.current_index ?? -1, position: snapshot.position_seconds } });
+    disposePlayback();
+    const entries = snapshot.entries ?? trackRefs(snapshot.queue);
+    emit({ history: queueHistory(snapshot, entries), queue: snapshot.queue, repeat: snapshot.repeat, shuffle: snapshot.shuffle,
+      sharedRevision: snapshot.revision, sharedConflict: null, sharedEntries: entries, sharedEntryIndex: snapshot.entry_index ?? snapshot.current_index,
+      queueEdited: snapshot.queue_edited ?? false, unavailablePolicy: snapshot.unavailable_policy ?? 'skip', playback: { ...EMPTY_PLAYBACK, index: snapshot.current_index ?? -1, position: snapshot.position_seconds } });
   } finally { adoptingShared = false; }
   if (state.owner && snapshot.active_output.kind === 'sonos') {
     const indices = snapshot.active_output.queue_indices;
     const index = indices[0] ?? snapshot.current_index ?? 0;
+    const owner = state.owner;
     void restoreSharedMusicCast({ owner: state.owner, ticket: snapshot.active_output.ticket_id, name: 'Sonos speaker', playing: false, queueIndices: indices,
       baseIndex: index, index, position: snapshot.position_seconds, duration: snapshot.queue[index]?.duration ?? 0,
-      volume: null, queued: Math.max(1, indices.length) });
+      volume: null, queued: Math.max(1, indices.length),
+      onAccessLost: (lastIndex, position) => {
+        if (state.owner !== owner || state.queue !== snapshot.queue || !indices.includes(lastIndex)) return;
+        cancelMusicContinuation();
+        generation += 1;
+        activeController()?.pause();
+        emit({ playback: { ...EMPTY_PLAYBACK, index: lastIndex, position, duration: state.queue[lastIndex].duration ?? 0 },
+          sharedEntryIndex: entryForFlatIndex(state.sharedEntries, lastIndex),
+          message: 'Speaker access ended. Check that the speaker stopped, then choose Play to resume here.' });
+      } });
   }
   sharedDirty = false;
   persist(snapshot.active_output.kind === 'browser');
+}
+
+export function reportConflict(conflict: MusicSharedSnapshot): void {
+  emit({ sharedConflict: conflict, message: 'Your saved queue differs from the server. Choose which queue to keep.' });
 }
 
 function conflictSnapshot(error: unknown): MusicSharedSnapshot | null {
@@ -207,28 +290,16 @@ function conflictSnapshot(error: unknown): MusicSharedSnapshot | null {
 }
 
 /** Re-resolve logical acquisition entries without starting browser playback. */
-export async function refreshMusicSharedSession(owner: string): Promise<void> {
-  if (owner !== state.owner) return;
-  if (sharedDirty) { await restoreMusicSharedSession(owner); return; }
-  const current = generation;
-  try {
-    const server = await getMusicSharedSession();
-    if (current !== generation || owner !== state.owner) return;
-    applyMusicSharedSnapshot(server);
-    emit({ message: server.queue.length ? 'Requested albums refreshed. Choose Play when you are ready.' : 'Requested albums are still waiting for import.' });
-  } catch (error) {
-    if (current === generation && owner === state.owner) emit({ message: 'Requested albums could not refresh. Your saved queue is still available.' });
-  }
-}
-
 export async function restoreMusicSharedSession(owner: string): Promise<void> {
-  const current = generation;
+  if (sharedWrite || state.sharedConflict) return;
+  const current = generation, submitted = localChange, revision = state.sharedRevision;
   try {
     const server = await getMusicSharedSession();
-    if (current !== generation || owner !== state.owner) return;
+    if (current !== generation || owner !== state.owner || (revision !== null && submitted !== localChange)
+      || revision !== state.sharedRevision || sharedWrite || state.sharedConflict) return;
     if (sharedDirty && state.sharedRevision === server.revision) { await syncMusicSharedSession(); return; }
     if (sharedDirty && state.sharedRevision === null && server.revision === 0) { state = { ...state, sharedRevision: 0 }; await syncMusicSharedSession(); return; }
-    if (sharedDirty && state.sharedRevision === null) { applyMusicSharedSnapshot(server); return; }
+    if (sharedDirty && state.sharedRevision === null && submitted === localChange) { applyMusicSharedSnapshot(server); return; }
     if (sharedDirty && state.sharedRevision !== server.revision) { emit({ sharedConflict: server, message: 'Your saved queue differs from the server. Choose which queue to keep.' }); return; }
     applyMusicSharedSnapshot(server);
   } catch (error) {
@@ -240,61 +311,109 @@ export async function restoreMusicSharedSession(owner: string): Promise<void> {
 }
 
 export async function syncMusicSharedSession(): Promise<void> {
-  if (!state.owner || !navigator.onLine || accessStopped || state.sharedRevision === null) return sharedWrite ?? Promise.resolve();
+  if (state.sharedConflict || !state.owner || !navigator.onLine || accessStopped || state.sharedRevision === null) return sharedWrite ?? Promise.resolve();
   sharedQueued = true;
   if (sharedWrite) return sharedWrite;
   const run = async (): Promise<void> => {
     while (sharedQueued && state.owner && navigator.onLine && !accessStopped && state.sharedRevision !== null) {
       sharedQueued = false;
-      const owner = state.owner, current = generation, payload = sharedPayload(state.sharedRevision);
+      const owner = state.owner, current = generation, submitted = localChange, payload = sharedPayload(state.sharedRevision);
+      const submittedEntries = state.sharedEntries, move = state.lastMove;
       try {
         const saved = await putMusicSharedSession(payload);
         if (current !== generation || owner !== state.owner) return;
+        // Only the first acknowledgment of this move can identify its inverse.
+        if (move && !moveGenerations.has(move) && saved.queue_generation === saved.revision && saved.undo_summary) {
+          moveGenerations.set(move, saved.revision);
+        }
+        // Never replay a pending edit over a visibility change.
+        if (saved.removed_count) {
+          sharedQueued = false;
+          emit({ message: 'Some queue entries are no longer available. Review the updated queue.' });
+        } else if (submitted !== localChange) {
+          // A newer edit or rewind owns the live cursor. Keep its entries and bind acknowledged IDs to the submitted objects.
+          const history = queueHistory(saved, submittedEntries);
+          if (history && (submittedEntries !== state.sharedEntries || payload.unavailable_policy !== state.unavailablePolicy)) {
+            history.summary = null;
+          }
+          emit({ history, sharedRevision: saved.revision });
+          persist();
+          continue;
+        }
+        const unchangedOrder = state.lastMove && !saved.removed_count && saved.queue.length === state.queue.length
+          && saved.queue.every((track, index) => track.id === state.queue[index].id);
         const updatedUpcoming = applySharedUpcoming(saved);
-        if (!updatedUpcoming && activeController()) {
+        if (!updatedUpcoming && (activeController() || saved.removed_count
+          || (state.undoing && saved.current_index !== state.playback.index))) {
           applyMusicSharedSnapshot(saved);
         } else {
-          emit({ queue: saved.queue, repeat: saved.repeat, shuffle: saved.shuffle, sharedRevision: saved.revision, sharedConflict: null,
+          emit({ history: queueHistory(saved), queue: saved.queue, lastMove: unchangedOrder ? state.lastMove : null, repeat: saved.repeat, shuffle: saved.shuffle, sharedRevision: saved.revision, sharedConflict: null,
             sharedEntries: saved.entries ?? state.sharedEntries, sharedEntryIndex: saved.entry_index ?? state.sharedEntryIndex,
+            queueEdited: saved.queue_edited ?? state.queueEdited,
             unavailablePolicy: saved.unavailable_policy ?? state.unavailablePolicy,
             playback: state.playback });
+          if (updatedUpcoming) applyGain();
         }
         sharedDirty = false;
         persist();
       } catch (error) {
         if (current !== generation || owner !== state.owner) return;
         const conflict = conflictSnapshot(error);
-        if (conflict) emit({ sharedConflict: conflict, message: 'Your saved queue differs from the server. Choose which queue to keep.' });
+        if (conflict) reportConflict(conflict);
         else if (error instanceof ApiRequestError && (error.status === 401 || error.status === 403)) stopForAccess(error);
         else emit({ message: 'Music queue sync is unavailable. Changes stay on this device until reconnect.' });
         return;
       }
     }
   };
-  sharedWrite = run().finally(() => { sharedWrite = null; });
+  const operation = run().finally(() => { if (sharedWrite === operation) sharedWrite = null; });
+  sharedWrite = operation;
   return sharedWrite;
 }
 
 function markSharedDirty(): void {
   if (adoptingShared) return;
+  localChange += 1;
   sharedDirty = true;
   persist();
-  if (!outputTransfer) void syncMusicSharedSession();
+  if (outputTransfer === null) void syncMusicSharedSession();
 }
 
-export function useServerMusicSession(): void { if (state.sharedConflict) applyMusicSharedSnapshot(state.sharedConflict); }
 export async function keepDeviceMusicSession(): Promise<void> {
-  if (!state.sharedConflict) return;
-  state = { ...state, sharedRevision: state.sharedConflict.revision, sharedConflict: null };
+  const conflict = state.sharedConflict;
+  if (!conflict) return;
+  const ids = conflict.occurrence_ids;
+  const entries = state.sharedEntries.length ? state.sharedEntries : trackRefs(state.queue);
+  let history: MusicSession['history'];
+  if (ids && conflict.queue_generation != null) {
+    const server = conflict.entries ?? trackRefs(conflict.queue);
+    const known = new Map(ids.map((id, index) => [id, server[index]]));
+    if (ids.length !== server.length || known.size !== ids.length) {
+      emit({ message: 'Server queue identities are inconsistent. Review the server queue.' });
+      return;
+    }
+    const unmatched = entries.filter(entry => {
+      const id = occurrences.get(entry);
+      const ref = id && known.get(id);
+      if (!id || !ref || !(entry.kind === 'track'
+        ? ref.kind === 'track' && ref.item_id === entry.item_id
+        : ref.kind === 'acquisition' && ref.request_id === entry.request_id)) return true;
+      known.delete(id);
+      return false;
+    });
+    if (unmatched.length && !window.confirm('Some queue entries cannot be matched to the server. Keep all device entries and assign new identities to unmatched entries?')) return;
+    unmatched.forEach(entry => occurrences.delete(entry));
+    history = { generation: conflict.queue_generation, remote: conflict.active_output.kind !== 'browser' };
+  } else if (state.history || ids || conflict.queue_generation != null) {
+    emit({ message: 'Server queue identities are missing. Review the server queue before continuing.' });
+    return;
+  }
+  state = { ...state, sharedEntries: entries, history, sharedRevision: conflict.revision, sharedConflict: null };
   sharedDirty = true;
   await syncMusicSharedSession();
 }
 
-/** The browser is already playing when this is called; only then may a remote ticket be revoked. */
-export async function acknowledgeMusicBrowserOutput(ticket: string): Promise<void> {
-  if (!state.owner || state.sharedRevision === null) return;
-  const saved = await putMusicSharedSession({ ...sharedPayload(state.sharedRevision), acknowledged_output_ticket: ticket });
-  emit({ sharedRevision: saved.revision, sharedConflict: null });
+export function finishOutputTransfer(): void {
   sharedDirty = false;
   persist();
 }
@@ -313,7 +432,8 @@ function reportTrack(track: MusicTrack, playback: MusicEngineState, complete: bo
 function entryForFlatIndex(entries: readonly MusicQueueEntry[], index: number): number | null {
   let offset = 0;
   for (let entryIndex = 0; entryIndex < entries.length; entryIndex++) {
-    const count = entries[entryIndex].state === 'playable' ? entries[entryIndex].tracks?.length ?? (entries[entryIndex].kind === 'track' ? 1 : 0) : 0;
+    const entry = entries[entryIndex];
+    const count = entry.kind === 'track' ? 1 : entry.state === 'playable' ? entry.tracks?.length ?? 0 : 0;
     if (index >= offset && index < offset + count) return entryIndex;
     offset += count;
   }
@@ -324,15 +444,61 @@ function trackRefs(queue: readonly MusicTrack[]): MusicQueueEntry[] {
   return queue.map((track) => ({ kind: 'track' as const, item_id: track.id, state: 'playable' as const, tracks: [track] }));
 }
 
+// Keep the logical queue intact while a Wait edit is awaiting its server revision.
+function playableSources(queue: MusicTrack[], index: number, entries = state.sharedEntries, policy = state.unavailablePolicy) {
+  if (policy === 'wait') {
+    let offset = 0;
+    for (const entry of entries) {
+      if (waitingForImport(entry) && offset > index) {
+        return queue.slice(0, offset).map(sourceFor);
+      }
+      if (entry.state === 'playable') offset += entry.tracks?.length ?? (entry.kind === 'track' ? 1 : 0);
+      else if (entry.kind === 'track' && !entry.state) offset++;
+    }
+  }
+  return queue.map(sourceFor);
+}
+
+const waitingForImport = (entry: MusicQueueEntry) => entry.kind === 'acquisition' && entry.state !== 'playable';
+
+function controllerRepeat(entries = state.sharedEntries, policy = state.unavailablePolicy, repeat = state.repeat) {
+  // A canonical Wait queue may already end at the barrier.
+  return repeat === 'all' && policy === 'wait'
+    && entries.some(waitingForImport) ? 'off' : repeat;
+}
+
+function replaceSuccessors(controller: PlaybackController, sources: MusicSource[], repeat: MusicRepeatMode) {
+  if (engine && controller === engine) {
+    engine.replaceUpcoming(sources, repeat);
+  } else {
+    controller.setRepeat(repeat);
+    controller.replaceUpcoming(sources);
+  }
+}
+
 function applySharedUpcoming(snapshot: MusicSharedSnapshot): boolean {
   const controller = activeController();
   const index = state.playback.index;
-  if (!controller || index < 0 || snapshot.current_index === null || snapshot.queue[index]?.id !== state.queue[index]?.id) return false;
-  try { controller.replaceUpcoming(snapshot.queue.map(sourceFor)); return true; }
+  if (!controller || index < 0 || snapshot.current_index !== index) return false;
+  // A matching ID alone may be a different occurrence after pruning.
+  for (let i = 0; i <= index; i++) {
+    if (snapshot.queue[i]?.id !== state.queue[i]?.id) return false;
+  }
+  try {
+    replaceSuccessors(controller, playableSources(snapshot.queue, index, snapshot.entries, snapshot.unavailable_policy),
+      controllerRepeat(snapshot.entries, snapshot.unavailable_policy, snapshot.repeat));
+    return true;
+  }
   catch { return false; }
 }
 
 function playbackChanged(playback: MusicEngineState): void {
+  if (playback.playing && state.mode === 'streaming') {
+    playback = { ...playback, boundary: 'ineligible', boundaryReason: 'streaming' };
+  } else if (playback.boundaryReason === 'queue end' && state.unavailablePolicy === 'wait'
+      && state.sharedEntries.some(waitingForImport)) {
+    playback = { ...playback, boundaryReason: 'waiting for import' };
+  }
   const previous = state.playback;
   if (previous.index !== playback.index && previous.index >= 0) {
     const track = state.queue[previous.index];
@@ -350,32 +516,32 @@ function playbackChanged(playback: MusicEngineState): void {
 function primeEngine(): MusicEngine {
   if (stream) { stream.dispose(); stream = null; }
   if (!context) {
-    const Context = globalThis.AudioContext ?? (globalThis as typeof globalThis & { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
-    if (!Context) throw new Error('This browser cannot start the music player.');
-    context = new Context();
+    context = createMusicContext();
+    if (!context) throw new Error('This browser cannot start the music player.');
   }
   void context.resume().catch(() => undefined);
   if (!engine) engine = new MusicEngine({
+    gainFor,
     createContext: () => context!,
-    getAudio: async (source: MusicSource, signal: AbortSignal) => {
+    getAudio: async (source: MusicSource, signal: AbortSignal, report?: (input: 'saved' | Headers) => void) => {
       const owner = state.owner;
       const local = owner && !source.url.includes('?format=') ? await offlineTrack(owner, source.id).catch(() => undefined) : undefined;
       signal.throwIfAborted();
       if (owner !== state.owner) throw new DOMException('Member changed', 'AbortError');
-      if (local) return local.audio;
+      if (local) { report?.('saved'); return local.audio; }
       const response = await fetch(source.url, { credentials: 'same-origin', signal });
       if (!response.ok) {
-        const error = Object.assign(new Error(response.status === 401 ? 'Sign in again to continue listening.' : response.status === 403 ? 'Listening access is currently unavailable.' : 'This track is unavailable.'), { status: response.status });
+        const error = Object.assign(new Error(messageForStatus(response.status)), { status: response.status });
         if (owner === state.owner && (response.status === 401 || response.status === 403)) stopForAccess(error);
         throw error;
       }
+      report?.(response.headers);
       return readMusicAudio(response, signal);
     },
     onChange: playbackChanged,
     onNaturalEnd: continueAfterNaturalEnd,
   });
   engine.setVolume(state.volume);
-  engine.setRepeat(state.repeat);
   engine.setCrossfade(state.crossfadeSeconds);
   return engine;
 }
@@ -384,7 +550,6 @@ function primeStream(): MusicStream {
   if (engine) { engine.dispose(); engine = null; context = null; }
   if (!stream) stream = new MusicStream({ onChange: playbackChanged, onNaturalEnd: continueAfterNaturalEnd, onAccessDenied: stopForAccess });
   stream.setVolume(state.volume);
-  stream.setRepeat(state.repeat);
   return stream;
 }
 
@@ -415,75 +580,55 @@ function stopForAccess(error: Error): void {
   cancelMusicContinuation();
   accessStopped = true;
   activeController()?.pause();
-  emit({ message: error.message });
+  emit({ message: error.message, lastMove: null });
 }
 
 export async function readMusicAudio(response: Response, signal: AbortSignal): Promise<ArrayBuffer> {
   const tooLarge = () => new Error('This track is too large for the gapless buffer. Choose streaming playback.');
-  if (Number(response.headers.get('content-length') || 0) > MAX_AUDIO_BYTES) {
-    await response.body?.cancel().catch(() => undefined);
-    throw tooLarge();
-  }
-  if (!response.body) {
-    const bytes = await response.arrayBuffer();
-    signal.throwIfAborted();
-    if (bytes.byteLength > MAX_AUDIO_BYTES) throw tooLarge();
-    return bytes;
-  }
-  const reader = response.body.getReader();
-  const chunks: Uint8Array[] = [];
-  let total = 0;
-  let completedRead = false;
-  let cancellation: Promise<void> | null = null;
-  const cancel = (): Promise<void> => cancellation ??= reader.cancel().catch(() => undefined);
-  const abort = () => { void cancel(); };
-  signal.addEventListener('abort', abort, { once: true });
-  try {
-    while (true) {
-      signal.throwIfAborted();
-      const part = await reader.read();
-      signal.throwIfAborted();
-      if (part.done) break;
-      total += part.value.byteLength;
-      if (total > MAX_AUDIO_BYTES) throw tooLarge();
-      chunks.push(part.value.slice());
+  return readAudioBuffer(response, signal, MAX_AUDIO_BYTES, tooLarge, () => signal.throwIfAborted());
+}
+
+const validPeak = (peak?: number | null) => peak && Number.isFinite(peak) && peak > 0 ? peak : 0;
+const albumCeilings = new WeakMap<MusicTrack[], number>();
+
+function orderedAlbumPeak(queue: MusicTrack[]): number {
+  const cached = albumCeilings.get(queue);
+  if (cached !== undefined) return cached;
+  const albumId = queue[0]?.album_id;
+  let largest = 0;
+  for (const [index, track] of queue.entries()) {
+    const previous = queue[index - 1];
+    if (!albumId || track.album_id !== albumId || (previous && (
+      (previous.disc ?? 1) > (track.disc ?? 1)
+      || (previous.disc ?? 1) === (track.disc ?? 1) && (previous.number ?? Infinity) > (track.number ?? Infinity)
+    ))) {
+      largest = 0;
+      break;
     }
-    completedRead = true;
-  } finally {
-    signal.removeEventListener('abort', abort);
-    if (!completedRead) await cancel();
-    reader.releaseLock();
+    largest = Math.max(largest, Math.max(validPeak(track.album_peak), validPeak(track.peak)) || 1);
   }
-  const bytes = new Uint8Array(total);
-  let offset = 0;
-  for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength; }
-  return bytes.buffer as ArrayBuffer;
+  albumCeilings.set(queue, largest);
+  return largest;
+}
+
+function gainFor(index: number): number {
+  if (!state.normalize) return 1;
+  const track = state.queue[index];
+  const albumPeak = state.shuffle ? 0 : orderedAlbumPeak(state.queue);
+  const useManual = track?.gain_is_manual && track.gain_db != null;
+  const useAlbum = !useManual && albumPeak > 0 && track?.album_gain_db != null;
+  const gainDb = useAlbum ? track?.album_gain_db : track?.gain_db;
+  const peak = useAlbum ? albumPeak : validPeak(track?.peak);
+  const gain = typeof gainDb === 'number' && Number.isFinite(gainDb) ? 10 ** (gainDb / 20) : 1;
+  return Math.min(Number.isFinite(gain) ? gain : 1, peak ? 1 / peak : 1);
 }
 
 function applyGain(): void {
-  const track = state.queue[state.playback.index];
-  const albumId = track?.album_id;
-  const oneAlbum = Boolean(albumId && state.queue.every((entry) => entry.album_id === albumId));
-  const sequential = state.queue.every((entry, index, queue) => {
-    if (index === 0) return true;
-    const previous = queue[index - 1];
-    return (previous.disc ?? 1) < (entry.disc ?? 1)
-      || (previous.disc ?? 1) === (entry.disc ?? 1) && (previous.number ?? Number.MAX_SAFE_INTEGER) <= (entry.number ?? Number.MAX_SAFE_INTEGER);
-  });
-  const useManual = track?.gain_is_manual && track.gain_db != null;
-  const useAlbum = !useManual && oneAlbum && sequential && track?.album_gain_db != null;
-  const gainDb = useAlbum ? track?.album_gain_db : track?.gain_db;
-  const peak = useAlbum ? track?.album_peak : track?.peak;
-  let gain = state.normalize && typeof gainDb === 'number' && Number.isFinite(gainDb) ? 10 ** (gainDb / 20) : 1;
-  if (state.normalize && typeof peak === 'number' && Number.isFinite(peak) && peak > 0) gain = Math.min(gain, 1 / peak);
-  activeController()?.setGain(gain);
+  activeController()?.setGain(gainFor(state.playback.index));
 }
 
-export function currentMusicSampleRate(): number | null {
-  return state.mode === 'gapless' && context && Number.isFinite(context.sampleRate) ? context.sampleRate : null;
-}
-
-async function stopCastForBrowserPlayback(owner: string | null, isCurrent: () => boolean): Promise<boolean> {
+async function stopCastForBrowserPlayback(owner: string | null, current: number): Promise<boolean> {
+  const isCurrent = () => current === generation && state.owner === owner;
   try { await stopMusicCast(owner ?? undefined); }
   catch (error) {
     if (isCurrent()) emit({ message: error instanceof Error ? error.message : 'The speaker session could not be stopped.' });
@@ -494,10 +639,9 @@ async function stopCastForBrowserPlayback(owner: string | null, isCurrent: () =>
 
 export async function playMusic(owner: string, request: { item_ids?: string[]; title_id?: string }, startId?: string, position = 0, shuffle = false): Promise<void> {
   setMusicOwner(owner);
-  cancelMusicContinuation();
-  continuationArmed = true;
+  resetContinuation(true);
   const current = ++generation;
-  if (!await stopCastForBrowserPlayback(owner, () => current === generation && state.owner === owner)) return;
+  if (!await stopCastForBrowserPlayback(owner, current)) return;
   const player = primeEngine();
   accessStopped = false;
   player.pause();
@@ -506,68 +650,34 @@ export async function playMusic(owner: string, request: { item_ids?: string[]; t
     const loaded = await getMusicQueue(request);
     const queue = shuffle ? shuffled(loaded) : loaded;
     if (current !== generation || owner !== state.owner) return;
+    emit({ shuffle });
     await startMusicQueue(queue, Math.max(0, queue.findIndex((track) => track.id === startId)), position);
   } catch (error) {
     if (current === generation) emit({ message: error instanceof Error ? error.message : 'Music could not load.', playback: { ...state.playback, loading: false } });
   }
 }
 
-async function startMusicQueue(queue: MusicTrack[], index: number, position: number, preserveLogical = false): Promise<void> {
-  if (!queue.length) { emit({ message: 'No tracks are available in this queue.' }); return; }
-  if (queueNeedsStreaming(queue)) {
-    await startStreamQueue(queue, index, position, preserveLogical);
-  } else {
-    const player = primeEngine();
-    emit({ queue, message: null, mode: 'gapless', sharedEntries: preserveLogical ? state.sharedEntries : trackRefs(queue), sharedEntryIndex: preserveLogical ? entryForFlatIndex(state.sharedEntries, index) : index });
-    accessStopped = false;
-    lastCompleted = null;
-    await player.play(queue.map(sourceFor), index, position);
-    applyGain();
-    markSharedDirty();
-  }
-}
-
-export async function playMusicQueue(queue: MusicTrack[], index = 0, position = 0): Promise<void> {
-  cancelMusicContinuation(); continuationArmed = true;
+export async function playMusicQueue(queue: MusicTrack[], index = 0, position = 0, forceStream = false): Promise<void> {
+  resetContinuation(true);
   const owner = state.owner;
   const current = ++generation;
-  if (!await stopCastForBrowserPlayback(owner, () => current === generation && state.owner === owner)) return;
-  await startMusicQueue(queue, index, position);
+  if (!await stopCastForBrowserPlayback(owner, current)) return;
+  if (!forceStream) emit({ shuffle: false });
+  await startMusicQueue(queue, index, position, queue === state.queue && !!state.sharedEntries.length, forceStream);
 }
 
-export async function resumeMusicFromCast(queue: MusicTrack[], index: number, position: number): Promise<void> {
-  cancelMusicContinuation();
-  const current = ++generation;
-  outputTransfer = true;
-  try {
-    await startMusicQueue(queue, index, position, true);
-    if (current !== generation) throw new Error('Browser playback was superseded before transfer completed.');
-  } finally {
-    outputTransfer = false;
-  }
-}
-
-async function startStreamQueue(queue: MusicTrack[], index: number, position: number, preserveLogical = false): Promise<void> {
+async function startMusicQueue(queue: MusicTrack[], index: number, position: number, preserveLogical = false, forceStream = false): Promise<void> {
   if (!queue.length) { emit({ message: 'No tracks are available in this queue.' }); return; }
-  const player = primeStream();
-  emit({ queue, message: null, mode: 'streaming', sharedEntries: preserveLogical ? state.sharedEntries : trackRefs(queue), sharedEntryIndex: preserveLogical ? entryForFlatIndex(state.sharedEntries, index) : index });
+  const streaming = forceStream || queueNeedsStreaming(queue);
+  const player = streaming ? primeStream() : primeEngine();
+  emit({ queue, message: null, mode: streaming ? 'streaming' : 'gapless', sharedEntries: preserveLogical ? state.sharedEntries : trackRefs(queue),
+    sharedEntryIndex: preserveLogical ? entryForFlatIndex(state.sharedEntries, index) : index, queueEdited: preserveLogical ? state.queueEdited : false });
   accessStopped = false;
   lastCompleted = null;
-  await player.play(queue.map(sourceFor), index, position);
+  player.setRepeat(controllerRepeat());
+  await player.play(playableSources(queue, index), index, position);
   applyGain();
   markSharedDirty();
-}
-
-export async function streamMusicQueue(queue: MusicTrack[], index = 0, position = 0): Promise<void> {
-  cancelMusicContinuation(); continuationArmed = true;
-  const owner = state.owner;
-  const current = ++generation;
-  if (!await stopCastForBrowserPlayback(owner, () => current === generation && state.owner === owner)) return;
-  await startStreamQueue(queue, index, position);
-}
-
-export async function streamMusicCurrent(): Promise<void> {
-  await streamMusicQueue(state.queue, Math.max(0, state.playback.index), state.playback.position);
 }
 
 /** A callback from the playback engine, never from pause, manual Next or restore. */
@@ -576,7 +686,7 @@ function continueAfterNaturalEnd(): void {
   const valid = () => Boolean(owner && owner === state.owner && intent === continuationIntent && current === generation
     && continuationArmed && state.continuation && navigator.onLine && !accessStopped && !state.sharedConflict
     && !musicCast() && state.repeat === 'off' && !state.playback.playing && !state.playback.loading
-    && !(state.unavailablePolicy === 'wait' && state.sharedEntries.some((entry) => entry.kind === 'acquisition' && entry.state !== 'playable')));
+    && !(state.unavailablePolicy === 'wait' && state.sharedEntries.some(waitingForImport)));
   const atEnd = () => valid() && state.playback.index === state.queue.length - 1;
   if (!atEnd()) return;
   const anchor = state.queue[state.playback.index];
@@ -602,58 +712,65 @@ function continueAfterNaturalEnd(): void {
   })();
 }
 
-/** Remove only generated entries after the selected logical occurrence. */
-export async function removeUpcomingMusicRecommendations(): Promise<void> {
-  const owner = state.owner;
-  if (!owner || musicCast()?.owner === owner) throw new Error('Return playback to this browser before changing the queue.');
-  if (sharedWrite) await sharedWrite;
-  if (owner !== state.owner || state.sharedRevision === null || state.sharedConflict || !navigator.onLine) throw new Error('Restore your shared queue before removing recommendations.');
-  cancelMusicContinuation();
-  const current = generation, revision = state.sharedRevision, payload = sharedPayload(revision);
-  const entries = payload.entries ?? [];
-  const selected = payload.entry_index ?? -1;
-  const retained = entries.filter((entry, index) => index <= selected || entry.kind !== 'track' || !entry.provenance);
-  if (retained.length === entries.length) return;
-  const run = async () => {
-    try {
-      const saved = await putMusicSharedSession({ ...payload, entries: retained });
-      if (current !== generation || owner !== state.owner || revision !== state.sharedRevision) return;
-      if (activeController() && !applySharedUpcoming(saved)) throw new Error('The queue changed while removing tracks. Refresh your queue.');
-      emit({ queue: saved.queue, sharedRevision: saved.revision, sharedEntries: saved.entries ?? [], sharedEntryIndex: saved.entry_index ?? null });
-      persist();
-    } catch (error) {
-      const conflict = conflictSnapshot(error);
-      if (conflict && current === generation && owner === state.owner) emit({ sharedConflict: conflict, message: 'Your saved queue differs from the server. Choose which queue to keep.' });
-      throw error;
-    }
-  };
-  sharedWrite = run().finally(() => { sharedWrite = null; if (sharedQueued && !state.sharedConflict) void syncMusicSharedSession(); });
-  await sharedWrite;
+async function serializeQueueEdit(run: () => Promise<void>): Promise<void> {
+  const operation = run().finally(() => {
+    if (sharedWrite !== operation) return;
+    sharedWrite = null;
+    emit({ updatingRecommendations: false });
+    if (sharedQueued && !state.sharedConflict) void syncMusicSharedSession();
+  });
+  sharedWrite = operation;
+  emit({ updatingRecommendations: true });
+  await operation;
 }
 
 /** Append a generated batch against the current revision without disturbing the active occurrence. */
 export async function appendMusicMix(owner: string, items: MusicMixPreview['items'], guard?: { revision: number; valid: () => boolean }): Promise<void> {
   if (!items.length) return;
+  return insertUpcoming(owner, { mix: items }, guard);
+}
+
+export async function playAlbumNext(owner: string, ids: string[]): Promise<void> {
+  if (!ids.length) return;
+  return insertUpcoming(owner, { album: ids });
+}
+
+async function insertUpcoming(owner: string, batch: { album: string[] } | { mix: MusicMixPreview['items'] }, guard?: { revision: number; valid: () => boolean }): Promise<void> {
   if (owner !== state.owner || musicCast()?.owner === owner) throw new Error('Return playback to this browser before changing the queue.');
-  if (sharedWrite) await sharedWrite;
+  const intent = generation;
+  while (sharedWrite) await sharedWrite;
   if (guard && (!guard.valid() || guard.revision !== state.sharedRevision)) return;
-  if (owner !== state.owner || state.sharedRevision === null || state.sharedConflict || !navigator.onLine) throw new Error('Restore your shared queue before adding tracks.');
+  if (intent !== generation || accessStopped || musicCast()?.owner === owner || owner !== state.owner || state.sharedRevision === null || state.sharedConflict || !navigator.onLine) throw new Error('Restore your shared queue before adding tracks.');
   const current = generation, revision = state.sharedRevision;
   const payload = sharedPayload(revision);
   const entries = payload.entries ?? state.queue.map((track) => ({ kind: 'track' as const, item_id: track.id }));
-  const existing = new Set(state.queue.map((track) => track.id));
-  for (const entry of entries) if (entry.kind === 'track') existing.add(entry.item_id);
-  const additions = items.filter((item) => {
-    if (existing.has(item.id)) return false;
-    existing.add(item.id);
-    return true;
-  }).slice(0, Math.max(0, 5000 - entries.length))
-    .map((item) => ({ kind: 'track' as const, item_id: item.id, provenance: { source: 'contextual_mix' as const, reason: item.reason.code } }));
-  if (!additions.length) return;
+  const cursor = payload.entry_index ?? payload.current_index;
+  if ('album' in batch) {
+    if (entries.length + batch.album.length > 5000) throw new Error('The full album will not fit in the queue.');
+    if (entries.length && (cursor === null || !entries[cursor])) throw new Error('Select a track before adding this album.');
+    cancelMusicContinuation();
+    payload.occurrence_ids?.splice((cursor ?? -1) + 1, 0, ...batch.album.map(() => null));
+    entries.splice((cursor ?? -1) + 1, 0, ...batch.album.map(item_id => ({ kind: 'track' as const, item_id })));
+  } else {
+    const existing = new Set(state.queue.map((track) => track.id));
+    for (const entry of entries) if (entry.kind === 'track') existing.add(entry.item_id);
+    const additions = batch.mix.filter((item) => {
+      if (existing.has(item.id)) return false;
+      existing.add(item.id);
+      return true;
+    }).slice(0, Math.max(0, 5000 - entries.length))
+      .map((item) => ({ kind: 'track' as const, item_id: item.id, provenance: { source: 'contextual_mix' as const, reason: item.reason.code } }));
+    if (!additions.length) return;
+    payload.occurrence_ids?.push(...additions.map(() => null));
+    entries.push(...additions);
+  }
+  const original = state.queue;
+  let accepted = false;
   const run = async () => {
     try {
-      const write = { ...payload, entries: [...entries, ...additions], entry_index: payload.entry_index ?? payload.current_index };
+      const write = { ...payload, entries, entry_index: cursor ?? 0 };
       const saved = await putMusicSharedSession(write);
+      if (write.unavailable_policy !== state.unavailablePolicy) saved.unavailable_policy = state.unavailablePolicy;
       if (owner !== state.owner || revision !== state.sharedRevision) return;
       if (current !== generation || (guard && !guard.valid())) {
         // Stop or a newer play can win locally while the server accepts the append.
@@ -662,27 +779,37 @@ export async function appendMusicMix(owner: string, items: MusicMixPreview['item
         persist();
         return;
       }
+      // A skip or reorder during the write can change the selected occurrence,
+      // even when the new track has the same ID.
+      if ('album' in batch && (state.queue !== original || state.sharedEntryIndex !== payload.entry_index
+        || (cursor !== null && (saved.current_index !== payload.current_index || state.playback.index !== payload.current_index))
+        || saved.removed_count > 0)) {
+        emit({ sharedConflict: saved, message: 'The queue changed while adding this album. Choose which queue to keep.' });
+        throw new Error('Review the changed queue in the player.');
+      }
+      if ('album' in batch && cursor === null) {
+        applyMusicSharedSnapshot(saved);
+        accepted = true;
+        return;
+      }
       if (activeController() && !applySharedUpcoming(saved)) {
         emit({ sharedConflict: saved, message: 'The shared queue changed while playing. Choose which queue to keep.' });
         throw new Error('The queue changed while adding tracks.');
       }
-      emit({ queue: saved.queue, sharedRevision: saved.revision, sharedEntries: saved.entries ?? [], sharedEntryIndex: saved.entry_index ?? null, unavailablePolicy: saved.unavailable_policy ?? state.unavailablePolicy });
+      emit({ history: queueHistory(saved), queue: saved.queue, sharedRevision: saved.revision, sharedEntries: saved.entries ?? [], sharedEntryIndex: saved.entry_index ?? null, queueEdited: saved.queue_edited ?? state.queueEdited, unavailablePolicy: saved.unavailable_policy ?? state.unavailablePolicy });
+      applyGain();
       if (!sharedQueued) sharedDirty = false;
       persist();
+      accepted = true;
     } catch (error) {
       if (current !== generation || owner !== state.owner) return;
       const conflict = conflictSnapshot(error);
-      if (conflict) emit({ sharedConflict: conflict, message: 'Your saved queue differs from the server. Choose which queue to keep.' });
+      if (conflict) reportConflict(conflict);
       throw error;
     }
   };
-  const operation = run().finally(() => {
-    if (sharedWrite !== operation) return;
-    sharedWrite = null;
-    if (sharedQueued && !state.sharedConflict) void syncMusicSharedSession();
-  });
-  sharedWrite = operation;
-  await operation;
+  await serializeQueueEdit(run);
+  if ('album' in batch && !accepted) throw new Error('The queue changed. Check it before trying again.');
 }
 
 /** Start exactly the previewed order, retaining the generated reason on each entry. */
@@ -691,7 +818,7 @@ export async function playMusicMix(owner: string, items: MusicMixPreview['items'
   if (owner !== state.owner || musicCast()?.owner === owner) throw new Error('Return playback to this browser before changing the queue.');
   if (sharedWrite) await sharedWrite;
   if (owner !== state.owner || state.sharedRevision === null || state.sharedConflict) throw new Error('Restore your shared queue before playing a mix.');
-  cancelMusicContinuation(); continuationArmed = true;
+  resetContinuation(true);
   const current = ++generation;
   const refs: MusicQueueEntry[] = items.map((item) => ({ kind: 'track', item_id: item.id, state: 'playable', tracks: [item], provenance: { source: 'contextual_mix', reason: item.reason.code } }));
   if (current !== generation || owner !== state.owner) return;
@@ -701,47 +828,34 @@ export async function playMusicMix(owner: string, items: MusicMixPreview['items'
 
 export async function enqueueMusicRequest(owner: string, requestId: string): Promise<void> {
   if (owner !== state.owner || !/^[0-9a-f]{8}-[0-9a-f-]{27}$/i.test(requestId)) return;
-  state = { ...state, sharedEntries: [...state.sharedEntries, { kind: 'acquisition', request_id: requestId }], sharedEntryIndex: state.sharedEntryIndex ?? 0 };
+  while (state.updatingRecommendations && sharedWrite) {
+    try { await sharedWrite; } catch { break; }
+  }
+  if (owner !== state.owner || accessStopped) return;
+  const entries = state.sharedEntries.length ? state.sharedEntries : trackRefs(state.queue);
+  emit({ lastMove: null, sharedEntries: [...entries, { kind: 'acquisition', request_id: requestId }],
+    sharedEntryIndex: state.sharedEntryIndex ?? Math.max(0, state.playback.index) });
+  activeController()?.setRepeat(controllerRepeat());
   markSharedDirty();
 }
 
-export function setMusicUnavailablePolicy(policy: 'skip' | 'wait'): void {
-  if (policy !== 'skip' && policy !== 'wait') return;
-  emit({ unavailablePolicy: policy });
-  markSharedDirty();
-}
-
-export const pauseMusic = (): void => { cancelMusicContinuation(); activeController()?.pause(); void checkpointMusic(); };
+export const pauseMusic = (): void => {
+  cancelMusicContinuation();
+  if (outputTransfer) generation += 1;
+  activeController()?.pause();
+  if (!outputTransfer && !musicCast()) void checkpointMusic();
+};
 export async function toggleMusic(): Promise<void> {
   if (state.playback.playing) { pauseMusic(); return; }
   const owner = state.owner;
-  cancelMusicContinuation(); continuationArmed = true;
+  resetContinuation(true);
   const current = ++generation;
-  if (!await stopCastForBrowserPlayback(owner, () => current === generation && state.owner === owner)) return;
+  if (!await stopCastForBrowserPlayback(owner, current)) return;
   const controller = activeController();
   if (controller && controller.getState().index >= 0) await controller.resume();
-  else if (state.mode === 'streaming') await startStreamQueue(state.queue, Math.max(0, state.playback.index), state.playback.position, true);
-  else await startMusicQueue(state.queue, Math.max(0, state.playback.index), state.playback.position, true);
+  else await startMusicQueue(state.queue, Math.max(0, state.playback.index), state.playback.position, true, state.mode === 'streaming');
 }
-export const seekMusic = async (position: number): Promise<void> => { const playing = state.playback.playing; cancelMusicContinuation(); continuationArmed = playing; await (state.mode === 'streaming' ? primeStream() : primeEngine()).seek(position); };
-export const stepMusic = async (direction: 1 | -1): Promise<void> => {
-  cancelMusicContinuation(); continuationArmed = true;
-  const controller = activeController();
-  if (!controller) {
-    const index = Math.max(0, state.playback.index + direction);
-    if (state.mode === 'streaming') await streamMusicQueue(state.queue, index);
-    else await playMusicQueue(state.queue, index);
-    return;
-  }
-  if (direction === 1) await controller.next(); else await controller.previous();
-};
-export const setMusicVolume = (volume: number): void => { emit({ volume: Math.max(0, Math.min(1, volume)) }); activeController()?.setVolume(state.volume); };
-export const normalizeMusic = (normalize: boolean): void => { emit({ normalize }); applyGain(); };
-export const setMusicCrossfade = (seconds: number): void => {
-  const crossfadeSeconds = Number.isFinite(seconds) ? Math.max(0, Math.min(12, seconds)) : 0;
-  emit({ crossfadeSeconds });
-  engine?.setCrossfade(crossfadeSeconds);
-};
+export const seekMusic = async (position: number): Promise<void> => { resetContinuation(state.playback.playing); await (state.mode === 'streaming' ? primeStream() : primeEngine()).seek(position); };
 export function setMusicSleepTimer(minutes: number | null): void {
   if (sleepTimer !== null) { globalThis.clearTimeout(sleepTimer); sleepTimer = null; }
   if (!state.owner || minutes === null || !Number.isFinite(minutes) || minutes <= 0) {
@@ -759,13 +873,6 @@ export function setMusicSleepTimer(minutes: number | null): void {
   }, Math.max(0, sleepUntil - Date.now()));
   emit({ sleepUntil });
 }
-export const repeatMusic = (): void => {
-  const playing = state.playback.playing;
-  cancelMusicContinuation(); continuationArmed = playing;
-  emit({ repeat: state.repeat === 'off' ? 'all' : state.repeat === 'all' ? 'one' : 'off' });
-  activeController()?.setRepeat(state.repeat);
-  markSharedDirty();
-};
 export async function closeMusic(): Promise<void> {
   cancelMusicContinuation();
   const owner = state.owner;
@@ -774,28 +881,26 @@ export async function closeMusic(): Promise<void> {
   await sharedWrite?.catch(() => undefined);
   if (owner !== state.owner) return;
   generation += 1;
-  engine?.dispose();
-  stream?.dispose();
-  engine = null;
-  stream = null;
-  context = null;
-  emit({ queue: [], playback: EMPTY_PLAYBACK, mode: 'gapless', message: null, sharedEntries: [], sharedEntryIndex: null });
+  disposePlayback();
+  emit(emptyQueue());
   markSharedDirty();
   await syncMusicSharedSession();
 }
-export function reorderMusic(from: number, to: number): void {
-  if (from <= state.playback.index || to <= state.playback.index || to < 0 || to >= state.queue.length) return;
-  const queue = [...state.queue];
-  const [track] = queue.splice(from, 1);
-  queue.splice(to, 0, track);
-  if (state.sharedEntries.some((entry) => entry.kind !== 'track')) {
-    emit({ message: 'Reorder tracks after requested albums finish importing or choose Skip.' });
-    return;
-  }
-  const entries = state.sharedEntries.length ? [...state.sharedEntries] : trackRefs(state.queue);
-  const [entry] = entries.splice(from, 1);
-  entries.splice(to, 0, entry);
-  activeController()?.replaceUpcoming(queue.map(sourceFor));
-  emit({ queue, sharedEntries: entries, sharedEntryIndex: entryForFlatIndex(entries, state.playback.index) });
-  markSharedDirty();
+
+// Live bindings keep player commands on the same revision and playback clock across awaits.
+export {
+  resetContinuation, engine, context, state, generation, localChange, sharedDirty, sharedWrite, outputTransfer, accessStopped, occurrences,
+  emit, activeController, applyGain, persist, markSharedDirty, stopForAccess, queueHistory, sharedPayload,
+  conflictSnapshot, applySharedUpcoming, serializeQueueEdit, trackRefs, entryForFlatIndex, playableSources,
+  replaceSuccessors, controllerRepeat, startMusicQueue,
+};
+
+export function beginOutputTransfer(): number {
+  if (outputTransfer) throw new Error('A speaker transfer is already in progress.');
+  outputTransfer = ++generation;
+  return outputTransfer;
+}
+
+export function endOutputTransfer(current: number): void {
+  if (outputTransfer === current) outputTransfer = null;
 }

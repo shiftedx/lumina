@@ -63,7 +63,9 @@ async function timePlayback(page, button, intent, title) {
 async function verifyDownload(page, context) {
   const player = page.getByRole('region', { name: 'Music player' });
   await player.getByRole('button', { name: `Open listening room for ${second}`, exact: true }).click();
-  const room = page.getByRole('dialog', { name: 'Listening room' });
+  await page.getByRole('dialog', { name: 'Listening room' })
+    .getByRole('button', { name: 'Listening controls', exact: true }).click();
+  const room = page.getByRole('dialog', { name: 'Listening controls', exact: true });
   await room.getByRole('button', { name: 'Save album', exact: true }).click();
   await room.getByRole('button', { name: 'Track available offline', exact: true }).waitFor();
   await page.goto('/music-offline.html');

@@ -23,7 +23,18 @@ enum NativeBackgroundCheckpoint {
 }
 
 extension NativeAudioSession {
+    private func hasCurrentAudioOwner() -> Bool {
+        guard let identity else { return false }
+        guard identity == store?.music.sessionIdentity else {
+            stop()
+            if let store { restoreFromRoot(store: store) }
+            return false
+        }
+        return true
+    }
+
     func connectivityDidChange() {
+        guard hasCurrentAudioOwner() else { return }
         if store?.isOffline == true {
             cancelContinuation()
             lyricsTask?.cancel()
@@ -31,26 +42,33 @@ extension NativeAudioSession {
             syncTask?.cancel(); syncTask = nil
             lyricsLoading = false
         } else {
-            Task { await refreshSharedQueue() }
+            Task { [weak self, owner = identity] in
+                guard let self, self.identity == owner, self.hasCurrentAudioOwner() else { return }
+                await self.refreshSharedQueue()
+            }
         }
     }
 
     func enterBackground() {
+        rememberBackgroundOutputs()
         isForeground = false
+        guard hasCurrentAudioOwner() else { return }
         lyricsTask?.cancel(); lyricsTask = nil
         lyricsLoading = false
         statusTask?.cancel(); statusTask = nil
     }
 
     func resumeAfterActivation() {
+        checkBackgroundOutputs()
         isForeground = true
+        guard hasCurrentAudioOwner() else { return }
         enforceSleepDeadline()
         if isSonos { startStatusPolling() }
         if playback != nil, lyrics?.refreshing != false { loadLyrics() }
     }
 
     func flushCheckpoint() async {
-        guard let store, identity == store.music.sessionIdentity else { return }
+        guard hasCurrentAudioOwner(), let store else { return }
         persist()
         await NativeBackgroundCheckpoint.run(name: "Music checkpoint") {
             await store.music.flushCheckpoint()

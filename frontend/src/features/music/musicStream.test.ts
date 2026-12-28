@@ -3,6 +3,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import type { MusicEngineState, MusicSource } from './musicEngine';
+import { musicOutput } from './musicEngine';
 import { MusicStream } from './musicStream';
 
 const source = (id: string): MusicSource => ({
@@ -53,6 +54,8 @@ describe('MusicStream', () => {
     expect(fetchMock).toHaveBeenCalledWith(source('a').url, expect.objectContaining({ method: 'HEAD', credentials: 'same-origin', signal: expect.any(AbortSignal) }));
     expect(body.cancel).toHaveBeenCalledOnce();
     expect(fake.audio.src).toMatch(/\/api\/music\/tracks\/a\/audio$/);
+    expect(stream.getEvidence()?.mode.value).toBe('streaming');
+    expect(stream.getEvidence()?.processing.state).toBe('unknown');
     expect(fake.audio.preload).toBe('metadata');
     expect(fake.play).toHaveBeenCalledOnce();
     expect(states.at(-1)).toMatchObject({ index: 0, position: 12, duration: 180, playing: true, playbackMode: 'native' });
@@ -70,11 +73,17 @@ describe('MusicStream', () => {
       probe: async (url) => { probes.push(url); },
     });
 
-    await stream.play([source('a')]);
+    const started = stream.play([source('a')]);
+    expect(stream.getState().playbackMode).toBeUndefined();
+    await started;
+    expect(musicOutput(stream.getState(), false, true, 48000)).toMatchObject({
+      delivery: 'Automatic PCM fallback · WAV', system: 'Unknown', receiver: 'Unknown',
+    });
 
     expect(probes).toEqual([source('a').url, source('a').fallbackUrl]);
     expect(fake.play).toHaveBeenCalledTimes(2);
     expect(stream.getState()).toMatchObject({ playing: true, playbackMode: 'fallback', error: null });
+    expect(stream.getEvidence()?.mode.value).toBe('compatible');
     expect(fake.audio.src).toContain('format=wav');
   });
 

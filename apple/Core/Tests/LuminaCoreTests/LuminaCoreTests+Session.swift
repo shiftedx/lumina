@@ -73,6 +73,20 @@ extension LuminaCoreTests {
         XCTAssertEqual(try credentials.load()?.accessToken, saved.accessToken)
     }
 
+    func testRestoreRejectsDifferentMemberForRetainedCredential() async throws {
+        let credentials = TestCredentials(session: syntheticKeychainSession())
+        let store = LuminaStore(client: LuminaClient(configuration: mockConfiguration()), credentials: credentials)
+        MockURLProtocol.handler = { request in
+            coreResponse(request, json: ["Id": "different-member", "Name": "Other"])
+        }
+
+        await store.restore()
+
+        XCTAssertNil(store.session)
+        XCTAssertNil(store.music.sessionIdentity)
+        XCTAssertNil(credentials.stored)
+    }
+
     func testUnauthorizedRestoreClearsStoredSessionAndExplainsAppPassword() async throws {
         let credentials = TestCredentials(session: LuminaSession(serverURL: URL(string: "http://127.0.0.1:8765")!, accessToken: "expired-token", userID: "user-1", username: "member", serverName: "Lumina", deviceID: "test-device"))
         let store = LuminaStore(client: LuminaClient(configuration: mockConfiguration()), credentials: credentials)

@@ -13,7 +13,8 @@ public enum NavigationLoadState: Equatable, Sendable {
     public private(set) var playbackOwnerID = UUID()
     public private(set) var session: LuminaSession? {
         didSet {
-            if oldValue?.serverURL != session?.serverURL || oldValue?.accessToken != session?.accessToken || oldValue?.userID != session?.userID {
+            if oldValue?.serverURL != session?.serverURL || oldValue?.accessToken != session?.accessToken || oldValue?.userID != session?.userID
+                || oldValue?.deviceID != session?.deviceID {
                 playbackOwnerID = UUID()
                 stopServerChecks()
                 ArtworkImageCache.shared.removeAll(includingDisk: oldValue != nil)
@@ -30,6 +31,7 @@ public enum NavigationLoadState: Equatable, Sendable {
                 navigationGeneration += 1
                 librarySnapshots.removeAll()
                 loadedLibraryQuery = nil
+                loadedAudioQuery = nil
                 if oldValue != nil {
                     cancelCatalogPreload()
                     libraryTask?.cancel()
@@ -45,6 +47,8 @@ public enum NavigationLoadState: Equatable, Sendable {
                     resumeItems = []
                     nextUpItems = []
                     audioItems = []
+                    audioHasMore = false
+                    isAudioBusy = false
                     libraryAlphabet = []
                     hasMore = false
                     nextIndex = 0
@@ -139,6 +143,18 @@ public enum NavigationLoadState: Equatable, Sendable {
         var alphabet: [LibraryAlphabetAnchor]
     }
 
+    private struct AudioQuery: Equatable {
+        let kind: MusicBrowseKind
+        let search: String
+    }
+
+    private struct AudioSnapshot {
+        let query: AudioQuery
+        let items: [MediaItem]
+        let nextIndex: Int
+        let hasMore: Bool
+    }
+
     private var loadedLibraryQuery: LibraryQuery? {
         didSet {
             if var query = loadedLibraryQuery {
@@ -161,6 +177,7 @@ public enum NavigationLoadState: Equatable, Sendable {
     private var musicKind = MusicBrowseKind.albums
     private var audioSearch = ""
     private var audioIndex = 0
+    private var loadedAudioQuery: AudioQuery?
     private var audioGeneration = 0
     private var homeGeneration = 0
     private var homeTask: Task<Void, Never>?
@@ -412,6 +429,7 @@ public enum NavigationLoadState: Equatable, Sendable {
         do {
             let checked = try await client.me(origin: active.serverURL, token: active.accessToken, deviceID: active.deviceID)
             guard isCurrent(active) else { return }
+            guard checked.id == active.userID else { clearSession(); return }
             guard connectivity.status != .offline else { goOffline(); return }
             session = LuminaSession(serverURL: active.serverURL, accessToken: active.accessToken,
                                     userID: checked.id, username: checked.name, serverName: active.serverName,
@@ -468,21 +486,13 @@ public enum NavigationLoadState: Equatable, Sendable {
         do {
             let checked = try await client.me(origin: saved.serverURL, token: saved.accessToken, deviceID: saved.deviceID)
             guard isCurrent(saved) else { return }
+            guard checked.id == saved.userID else { clearSession(); return }
             guard connectivity.status != .offline else { goOffline(); return }
             session = LuminaSession(serverURL: saved.serverURL, accessToken: saved.accessToken, userID: checked.id, username: checked.name, serverName: saved.serverName, deviceID: saved.deviceID)
             await refresh()
         } catch {
-            if case LuminaError.http(401) = error {
-                offline.clear(session: saved)
-                credentials.deleteSession()
-                session = nil
-            } else if case LuminaError.http(403) = error {
-                offline.clear(session: saved)
-                credentials.deleteSession()
-                session = nil
-            } else {
-                goOffline()
-            }
+            guard !Task.isCancelled, isCurrent(saved) else { return }
+            handleServerCheckFailure(error)
             errorMessage = Self.message(for: error, signingIn: false)
         }
     }
@@ -532,6 +542,7 @@ public enum NavigationLoadState: Equatable, Sendable {
         audioItems = []
         audioHasMore = false
         isAudioBusy = false
+        loadedAudioQuery = nil
         isHomeBusy = false
         isBusy = false
         nextUpItems = []
@@ -1362,18 +1373,28 @@ public enum NavigationLoadState: Equatable, Sendable {
     }
 
     public func hasLoadedAudio(kind: MusicBrowseKind, search: String) -> Bool {
-        !audioItems.isEmpty && musicKind == kind && audioSearch == search
+        !audioItems.isEmpty && loadedAudioQuery == AudioQuery(kind: kind, search: search)
     }
 
     public func loadAudio(kind: MusicBrowseKind = .albums, search: String = "") async {
+        guard !Task.isCancelled, let active = session else { return }
+        let query = AudioQuery(kind: kind, search: search)
+        let retained: AudioSnapshot? = if let loadedAudioQuery, loadedAudioQuery.kind == kind {
+            AudioSnapshot(query: loadedAudioQuery, items: audioItems, nextIndex: audioIndex, hasMore: audioHasMore)
+        } else {
+            nil
+        }
         audioGeneration += 1
         errorMessage = nil
         musicKind = kind
         audioSearch = search
         audioIndex = 0
-        audioItems = []
+        if retained == nil {
+            audioItems = []
+            loadedAudioQuery = nil
+        }
         audioHasMore = true
-        await fetchAudioPage()
+        await fetchAudioPage(replacing: true, active: active, query: query, retained: retained)
     }
 
     public func loadMoreAudio() async {
@@ -1381,22 +1402,49 @@ public enum NavigationLoadState: Equatable, Sendable {
         await fetchAudioPage()
     }
 
-    private func fetchAudioPage() async {
-        guard let active = session else { return }
+    private func fetchAudioPage(replacing: Bool = false, active: LuminaSession? = nil,
+                                query: AudioQuery? = nil, retained: AudioSnapshot? = nil) async {
+        guard !Task.isCancelled, let active = active ?? session else { return }
         let generation = audioGeneration
+        let query = query ?? AudioQuery(kind: musicKind, search: audioSearch)
+        let index = audioIndex
         isAudioBusy = true
         defer { if generation == audioGeneration { isAudioBusy = false } }
         do {
-            let page = try await client.items(origin: active.serverURL, token: active.accessToken, deviceID: active.deviceID, search: audioSearch, start: audioIndex, types: musicKind.itemTypes)
+            let page = try await client.items(origin: active.serverURL, token: active.accessToken, deviceID: active.deviceID,
+                                              search: query.search, start: index, types: query.kind.itemTypes)
             guard generation == audioGeneration, isCurrent(active) else { return }
-            audioItems.append(contentsOf: page.items.filter { ["Audio", "MusicAlbum", "MusicArtist"].contains($0.type) })
-            audioIndex += page.items.count
+            guard !Task.isCancelled else {
+                restoreAudioSnapshot(retained, for: generation, active: active)
+                return
+            }
+            let results = page.items.filter { ["Audio", "MusicAlbum", "MusicArtist"].contains($0.type) }
+            if replacing { audioItems = results } else { audioItems.append(contentsOf: results) }
+            musicKind = query.kind
+            audioSearch = query.search
+            loadedAudioQuery = query
+            audioIndex = index + page.items.count
             audioHasMore = !page.items.isEmpty && audioIndex < page.total
         } catch {
             guard generation == audioGeneration, isCurrent(active) else { return }
-            audioHasMore = false
+            if Task.isCancelled || (error as? URLError)?.code == .cancelled {
+                restoreAudioSnapshot(retained, for: generation, active: active)
+                return
+            }
+            restoreAudioSnapshot(retained, for: generation, active: active)
+            if retained == nil { audioHasMore = false }
             errorMessage = Self.message(for: error, signingIn: false)
         }
+    }
+
+    private func restoreAudioSnapshot(_ retained: AudioSnapshot?, for generation: Int, active: LuminaSession) {
+        guard generation == audioGeneration, isCurrent(active), let retained else { return }
+        musicKind = retained.query.kind
+        audioSearch = retained.query.search
+        audioItems = retained.items
+        audioIndex = retained.nextIndex
+        audioHasMore = retained.hasMore
+        loadedAudioQuery = retained.query
     }
 
     public func clearError() { errorMessage = nil }
@@ -1435,46 +1483,6 @@ public enum NavigationLoadState: Equatable, Sendable {
         }
     }
 
-    private static func isAuthenticationFailure(_ error: Error) -> Bool {
-        guard let failure = error as? LuminaError else { return false }
-        return failure == .http(401) || failure == .http(403)
-    }
-
-    public static func isConnectionFailure(_ error: Error) -> Bool {
-        let nsError = error as NSError
-        guard nsError.domain == NSURLErrorDomain else { return false }
-        switch URLError.Code(rawValue: nsError.code) {
-        case .notConnectedToInternet, .networkConnectionLost, .cannotConnectToHost,
-             .cannotFindHost, .dnsLookupFailed, .timedOut, .internationalRoamingOff,
-             .dataNotAllowed, .callIsActive:
-            return true
-        default:
-            return false
-        }
-    }
-
-    private static func message(for error: Error, signingIn: Bool) -> String {
-        if let error = error as? LuminaError {
-            switch error {
-            case .http(404): return "The server returned HTTP 404 (not found). Check the server address and that Apps like Infuse is enabled in Lumina Settings."
-            case .http(401): return signingIn ? "Sign-in failed. If this account uses two-factor authentication, use an app password from Lumina Settings → Connected apps." : "Your session expired. Sign in again."
-            case .invalidOrigin: return "Enter a complete http:// or https:// server origin."
-            case .unsafeURL: return "The server returned a URL outside the configured server origin."
-            case .keychain: return "Secure credential storage is unavailable. Use a signed app build and try again."
-            default: break
-            }
-        }
-        return "Could not reach the Lumina server."
-    }
-
-    private static func pairingMessage(for error: Error) -> String {
-        if let error = error as? LuminaError, case .unsafeURL = error {
-            return "This code belongs to a different server."
-        }
-        if error is URLError { return "Cannot reach this server. Check Wi-Fi or VPN." }
-        return "That code is unavailable. Scan a new one."
-    }
-
     private func canStartPairing() -> Bool {
         guard session == nil else {
             errorMessage = "Sign out before connecting another server."
@@ -1485,9 +1493,5 @@ public enum NavigationLoadState: Equatable, Sendable {
             return false
         }
         return true
-    }
-
-    func isCurrent(_ candidate: LuminaSession) -> Bool {
-        session?.serverURL == candidate.serverURL && session?.accessToken == candidate.accessToken && session?.userID == candidate.userID
     }
 }

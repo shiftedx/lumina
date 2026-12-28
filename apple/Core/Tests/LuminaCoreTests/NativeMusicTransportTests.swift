@@ -6,6 +6,66 @@ import XCTest
 
 @MainActor
 final class NativeMusicTransportTests: XCTestCase {
+    func testPlaybackEvidenceMatchesWebAndClearsLostReceiver() throws {
+        var root = URL(fileURLWithPath: #filePath)
+        for _ in 0..<5 { root.deleteLastPathComponent() }
+        let url = root.appendingPathComponent("frontend/src/features/music/musicEvidence.fixture.json")
+        let data = try Data(contentsOf: url)
+        struct Input: Decodable {
+            let path: MusicEvidence.Mode
+            let saved, compatible, engine: Bool
+            let asset: String
+            let route, receiver: String?
+        }
+        struct Fixture: Decodable {
+            let input: Input
+            let expected: MusicEvidence
+        }
+        let fixtures = try JSONDecoder().decode([Fixture].self, from: data)
+        let snapshots = fixtures.map { fixture in
+            let input = fixture.input
+            let delivered: MusicEvidence.Fact<MusicEvidence.Format> = switch input.asset {
+            case "flac": .init(.observed, .asset, .init(codec: "FLAC", sampleRate: 96000, channels: 2, bitDepth: 24))
+            case "aac": .init(.observed, .asset, .init(codec: "AAC", sampleRate: 48000, channels: 2, bitDepth: nil))
+            case "pending": .init(.pending, .asset)
+            case "unavailable": .init(.unavailable, .asset)
+            default: .init(.unknown, .asset)
+            }
+            let snapshot = MusicEvidence.playback(path: input.path, saved: input.saved, compatible: input.compatible,
+                source: .init(codec: nil, sampleRate: 96000, channels: 2, bitDepth: nil), delivered: delivered,
+                processing: input.engine ? .init(codec: "PCM Float", sampleRate: 48000, channels: 2, bitDepth: 32) : nil,
+                gain: input.engine ? 1 : nil)
+            let route: MusicEvidence.Fact<MusicEvidence.Route>? = input.route.flatMap { name in
+                if name == "requestCast" { return .init(.requested, .user, .cast) }
+                guard let route = MusicEvidence.Route(rawValue: name) else { return nil }
+                return .init(.observed, route == .sonos || route == .cast ? .receiver : .system, route)
+            }
+            let receiver: MusicEvidence.Fact<MusicEvidence.Format>? = switch input.receiver {
+            case "cd": .init(.observed, .receiver, .init(codec: nil, sampleRate: 44100, channels: nil, bitDepth: nil))
+            case "unavailable": .init(.unavailable, .receiver)
+            default: nil
+            }
+            return snapshot.withRoute(route, receiver: receiver)
+        }
+        XCTAssertEqual(snapshots, fixtures.map(\.expected))
+        let encoded = try JSONEncoder().encode(snapshots)
+        XCTAssertEqual(try JSONDecoder().decode([MusicEvidence].self, from: encoded), snapshots)
+        for invalid in [#"{"state":"observed","origin":"engine"}"#, #"{"state":"requested","origin":"user"}"#,
+                        #"{"state":"unknown","origin":"engine","value":1}"#, #"{"state":"pending","origin":"engine","value":null}"#] {
+            XCTAssertThrowsError(try JSONDecoder().decode(MusicEvidence.Fact<Double>.self, from: Data(invalid.utf8)))
+        }
+        for snapshot in snapshots {
+            let lost = snapshot.withRoute()
+            XCTAssertEqual(lost.systemRoute.state, .unknown)
+            XCTAssertEqual(lost.receiver.state, .unknown)
+            XCTAssertNil(lost.systemRoute.value)
+            XCTAssertNil(lost.receiver.value)
+            XCTAssertEqual(lost.source, snapshot.source)
+            let pending = snapshot.withRoute(.init(.pending, .system), receiver: snapshot.receiver)
+            XCTAssertNil(pending.receiver.value)
+        }
+    }
+
     func testDecodedQueueAdvancesDuplicateOccurrencesOnTheAudioClock() async throws {
         let fixture = try audioFixture(duration: 0.8)
         defer { try? FileManager.default.removeItem(at: fixture.url) }
@@ -26,6 +86,7 @@ final class NativeMusicTransportTests: XCTestCase {
         XCTAssertEqual(transport.quality?.processed?.bitRate, 3_072_000)
         let confirmed = await transport.confirmPlaying()
         XCTAssertTrue(confirmed)
+        try await observe(timeout: 5) { transport.boundary == .ready }
         try await observe(timeout: 5) { transport.state.index == 1 }
         XCTAssertEqual(occurrences, [0, 1], "The repeated recording is a distinct queue occurrence")
         XCTAssertEqual(formats.count, 2, "Each occurrence must publish its quality even when the format is identical.")
@@ -35,6 +96,13 @@ final class NativeMusicTransportTests: XCTestCase {
         XCTAssertEqual(transport.state.position, 0.8, accuracy: 0.05)
         XCTAssertEqual(naturalEnds, [1])
         await transport.select(0)
+        let beforeUndo = transport.state.position
+        let starts = occurrences
+        transport.replaceUpcoming(tracks, currentIndex: 1)
+        XCTAssertEqual(transport.state.index, 1)
+        XCTAssertEqual(transport.state.position, beforeUndo)
+        XCTAssertTrue(transport.state.playing)
+        XCTAssertEqual(occurrences, starts, "Undo remaps the live occurrence without starting it again")
         transport.stop()
         XCTAssertEqual(naturalEnds, [1], "Stop does not signal natural completion")
     }
@@ -112,6 +180,7 @@ final class NativeMusicTransportTests: XCTestCase {
             await transport.start()
             let confirmed = await transport.confirmPlaying()
             XCTAssertTrue(confirmed)
+            guard case .ineligible = transport.boundary else { return XCTFail("Wait must block scheduling") }
             try await observe(timeout: 5) { waiting }
             XCTAssertEqual(played, [0])
             XCTAssertEqual(naturalEnds, 0)
@@ -160,6 +229,7 @@ final class NativeMusicTransportTests: XCTestCase {
         await transport.start()
         try await observe(timeout: 5) { resolutions == [0, 1] && transport.state.position > 0 }
         XCTAssertEqual(transport.mode, .progressive)
+        XCTAssertEqual(transport.boundary, .ineligible("System player controls the transition"))
         let bufferedChecks = checks
         let position = transport.state.position
         try await observe(timeout: 2) { transport.state.position > position + 0.4 }
@@ -167,6 +237,7 @@ final class NativeMusicTransportTests: XCTestCase {
 
         wait = true
         transport.replaceUpcoming(tracks)
+        XCTAssertEqual(transport.boundary, .ineligible("Waiting for a library request"))
         try await observe(timeout: 5) { blocked }
         XCTAssertGreaterThan(checks, bufferedChecks)
         XCTAssertEqual(resolutions, [0, 1])
@@ -707,6 +778,29 @@ final class NativeMusicTransportTests: XCTestCase {
         try await observe(timeout: 3) { servers.allSatisfy { $0.activeConnections == 0 } }
     }
 
+    func testRejectedBufferReturnsToProgressiveSource() async throws {
+        var fixture = try audioFixture(duration: 6, channelCount: 3)
+        defer { try? FileManager.default.removeItem(at: fixture.url) }
+        fixture.track.codec = "pcm_f32le"
+        fixture.track.channels = 2 // Stale catalog entry passes admission, actual file cannot.
+        let server = try ProgressiveAudioHTTPFixture(bytes: Data(contentsOf: fixture.url), delay: 0)
+        let url = try await server.start()
+        defer { server.stop() }
+        let transport = transport(tracks: [fixture.track], url: url)
+        defer { transport.stop() }
+        await transport.start()
+        try await observe(timeout: 3) { transport.canSwitchSourcePlayback }
+        transport.pause()
+        await transport.setSourcePlayback(false)
+        XCTAssertFalse(transport.state.playing)
+        await transport.resume()
+        try await observe(timeout: 3) { transport.state.playing && transport.quality != nil }
+        XCTAssertEqual(transport.mode, .progressive)
+        XCTAssertTrue(transport.bufferingUnavailable)
+        XCTAssertFalse(transport.canSwitchSourcePlayback)
+        XCTAssertNil(transport.state.error)
+    }
+
     func testEnablingCrossfadeUpgradesProgressivePlaybackWithoutAnotherTrackEvent() async throws {
         var fixture = try audioFixture(duration: 6)
         fixture.track.codec = "pcm_f32le"
@@ -728,7 +822,31 @@ final class NativeMusicTransportTests: XCTestCase {
         try await observe(timeout: 3) { transport.mode == .decoded && transport.state.playing }
         XCTAssertEqual(transport.quality?.processed?.sampleRate, 48_000)
         XCTAssertGreaterThanOrEqual(transport.state.position, position - 0.05)
+        XCTAssertFalse(transport.canSwitchSourcePlayback)
+        transport.pause()
+        let paused = transport.state.position
+        transport.configure(repeatMode: "off", crossfade: 0, normalize: false, volume: 0)
+        XCTAssertTrue(transport.canSwitchSourcePlayback)
+        await transport.setSourcePlayback(true)
+        XCTAssertFalse(transport.state.playing)
+        XCTAssertEqual(transport.state.position, paused)
+        await transport.resume()
+        try await observe(timeout: 3) { transport.mode == .progressive && transport.quality != nil }
+        XCTAssertEqual(transport.state.position, paused, accuracy: 0.25)
+        await transport.setSourcePlayback(false)
+        XCTAssertEqual(transport.mode, .decoded)
         XCTAssertEqual(events, 1)
+        await transport.seek(1)
+        XCTAssertEqual(transport.mode, .decoded)
+        XCTAssertEqual(transport.state.position, 1, accuracy: 0.25)
+        transport.pause()
+        await transport.seek(2)
+        XCTAssertFalse(transport.state.playing)
+        await transport.resume()
+        XCTAssertEqual(transport.mode, .decoded)
+        XCTAssertEqual(transport.state.position, 2, accuracy: 0.25)
+        await transport.setSourcePlayback(true)
+        XCTAssertEqual(transport.mode, .progressive)
         XCTAssertNil(transport.state.error)
     }
 
@@ -750,12 +868,25 @@ final class NativeMusicTransportTests: XCTestCase {
         XCTAssertEqual(quality.input.sampleRate, 96_000)
         XCTAssertEqual(quality.input.bitDepth, 24)
         XCTAssertGreaterThan(quality.input.bitRate ?? 0, 0)
+        XCTAssertEqual(transport.evidence?.mode.value, .progressive)
+        XCTAssertEqual(transport.evidence?.delivered.value?.sampleRate, 96_000)
+        XCTAssertEqual(transport.evidence?.processing.state, .unknown)
         XCTAssertNil(quality.processed, "An original progressive FLAC must not claim the engine's 48 kHz output.")
         transport.pause()
         XCTAssertEqual(transport.quality, quality)
+        XCTAssertNil(quality.conversionSummary)
         transport.stop()
+        XCTAssertNil(transport.evidence)
         XCTAssertNil(transport.quality, "Stopping must clear the previous track's quality.")
         XCTAssertNil(transport.state.error)
+
+        let compatibleURL = url.appending(queryItems: [.init(name: "format", value: "flac")])
+        let fallback = self.transport(tracks: [fixture.track], url: compatibleURL)
+        defer { fallback.stop() }
+        await fallback.start()
+        try await observe(timeout: 5) { fallback.quality != nil }
+        XCTAssertEqual(fallback.evidence?.mode.value, .compatible)
+        XCTAssertEqual(fallback.evidence?.delivered.value?.codec, "FLAC")
     }
 
     func testDecodedHighResolutionFLACReportsSourceAndEngineFormatsSeparately() async throws {
@@ -770,8 +901,15 @@ final class NativeMusicTransportTests: XCTestCase {
         XCTAssertEqual(transport.quality?.input.bitDepth, 24)
         XCTAssertGreaterThan(transport.quality?.input.bitRate ?? 0, 0)
         XCTAssertEqual(transport.quality?.processed?.sampleRate, 48_000)
+        let evidence = try XCTUnwrap(transport.evidence)
+        XCTAssertEqual(evidence.mode.value, .saved)
+        XCTAssertEqual(evidence.delivered.value?.sampleRate, 96_000)
+        XCTAssertEqual(evidence.processing.value?.sampleRate, 48_000)
+        XCTAssertEqual(evidence.receiver.state, .unknown)
         XCTAssertEqual(transport.quality?.playback.codec, "PCM Float")
         XCTAssertEqual(transport.quality?.playback.bitRate, 3_072_000)
+        XCTAssertEqual(transport.quality?.conversionSummary, "96 kHz input → 48 kHz engine")
+        XCTAssertFalse(transport.canSwitchSourcePlayback, "Local files have no progressive route.")
     }
 
     func testInvalidProgressiveAudioIsAnErrorRatherThanACompletedTrack() async throws {
@@ -884,6 +1022,7 @@ final class NativeMusicTransportTests: XCTestCase {
     func testEnablingNormalizationWhilePausedRetainsPositionAndRequiresTheEngine() async throws {
         var fixture = try audioFixture(duration: 6)
         fixture.track.codec = "pcm_f32le"; fixture.track.gainDB = 6
+        fixture.track.peak = 0.01 // Match the tone so peak protection permits the boost.
         defer { try? FileManager.default.removeItem(at: fixture.url) }
         let server = try ProgressiveAudioHTTPFixture(bytes: Data(contentsOf: fixture.url), delay: 0)
         let url = try await server.start()
@@ -955,6 +1094,7 @@ final class NativeMusicTransportTests: XCTestCase {
             try await observe(timeout: 3) { transport.state.error?.contains("next track") == true }
             XCTAssertTrue(transport.state.playing)
             XCTAssertEqual(transport.state.index, 0)
+            XCTAssertEqual(transport.boundary, .ineligible("Preload unavailable. Retrying at the boundary."))
             try await Task.sleep(for: .milliseconds(300))
             XCTAssertEqual(resolutions, [0, repeatMode == "one" ? 0 : 1], "A failed progressive preload must not retry on every clock tick")
             try await observe(timeout: 6) { resolutions.count == 3 && !transport.state.playing && transport.state.error != nil }
@@ -1005,7 +1145,13 @@ final class NativeMusicTransportTests: XCTestCase {
 
     private func audioFixture(duration: Double, sampleRate: Double = 48_000, channelCount: UInt32 = 2, aac: Bool = false, flac: Bool = false) throws -> (url: URL, track: LuminaCore.MusicTrack) {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("lumina-engine-\(UUID()).\(flac ? "flac" : aac ? "m4a" : "wav")")
-        let format = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: sampleRate, channels: channelCount))
+        let format: AVAudioFormat
+        if channelCount == 3 {
+            let layout = try XCTUnwrap(AVAudioChannelLayout(layoutTag: kAudioChannelLayoutTag_MPEG_3_0_A))
+            format = AVAudioFormat(standardFormatWithSampleRate: sampleRate, channelLayout: layout)
+        } else {
+            format = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: sampleRate, channels: channelCount))
+        }
         let frames = AVAudioFrameCount(duration * sampleRate)
         let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frames))
         buffer.frameLength = frames

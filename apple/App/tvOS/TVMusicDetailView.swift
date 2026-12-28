@@ -22,6 +22,7 @@ struct TVMusicDetailView: View {
     @State private var mixSeed: NativeMixSeed?
     @State private var mixPlayback: PlaybackModel?
     @State private var mixOrigin: FocusTarget?
+    @State private var replacement: (() -> Void)?
     @State private var returnFocus: FocusTarget?
     @FocusState private var focusedControl: FocusTarget?
 
@@ -29,7 +30,7 @@ struct TVMusicDetailView: View {
         case play
         case shuffle
         case mix
-        case trackMix(String)
+        case next
         case album
         case artistAlbum(String)
         case artist
@@ -73,6 +74,10 @@ struct TVMusicDetailView: View {
                 await load()
             }
         }
+        .alert("Replace your queue?", isPresented: Binding(get: { replacement != nil }, set: { if !$0 { replacement = nil } }), presenting: replacement) { action in
+            Button("Replace queue", role: .destructive) { action() }
+            Button("Cancel", role: .cancel) {}
+        } message: { _ in Text("Playing this album removes edits and pending requests from the queue.") }
         .onPlayPauseCommand { handlePlayPause() }
         .sheet(item: $mixSeed, onDismiss: { focusedControl = mixOrigin }) { seed in
             NativeContextualMixView(store: store, audio: audioSession, seed: seed) { mixPlayback = $0 }
@@ -209,6 +214,24 @@ struct TVMusicDetailView: View {
             .focused($focusedControl, equals: .play)
             .defaultFocus($focusedControl, .play)
 
+            if currentItem.type == "MusicAlbum" && !store.isOffline {
+                Button("Play next") {
+                    guard let owner = store.music.sessionIdentity else { return }
+                    preparing = true
+                    Task {
+                        defer { preparing = false }
+                        do {
+                            try await audioSession.playAlbumNext(albumTracks, store: store, owner: owner)
+                            errorMessage = nil
+                        } catch { errorMessage = "Could not queue this album. Check your queue and connection." }
+                    }
+                }
+                .buttonStyle(LuminaQuietActionStyle())
+                .disabled(preparing || albumTracks.isEmpty || !audioSession.canEditMixQueue)
+                .focused($focusedControl, equals: .next)
+                .accessibilityIdentifier("musicPlayNextButton")
+            }
+
             if store.music.homeCapability == .available && !store.isOffline {
                 instantMixButton(for: currentItem, kind: currentItem.isAudio ? .track : .album, focus: .mix)
             }
@@ -293,8 +316,14 @@ struct TVMusicDetailView: View {
                             .accessibilityLabel([trackAccessibilityLabel(track), fileQuality?.tracks[track.id]?.summary ?? ""].filter { !$0.isEmpty }.joined(separator: ", "))
                             .accessibilityValue(isCurrentTrack(track) ? (audioSession.playback?.isPlaying == true ? "Playing" : "Paused") : "")
                             .accessibilityIdentifier("musicItem-\(track.id)")
-                            if store.music.homeCapability == .available && !store.isOffline {
-                                instantMixButton(for: track, kind: .track, focus: .trackMix(track.id))
+                            .contextMenu {
+                                if store.music.homeCapability == .available && !store.isOffline {
+                                    Button("Track Radio") {
+                                        mixOrigin = .track(track.id)
+                                        mixSeed = NativeMixSeed(kind: .track, itemID: track.id, name: track.name)
+                                    }
+                                    .accessibilityIdentifier("tvTrackRadio-\(track.id)")
+                                }
                             }
                         }
                     }
@@ -370,6 +399,7 @@ struct TVMusicDetailView: View {
                 albumTracks = try await store.musicChildren(of: loaded)
                 guard !Task.isCancelled else { return }
                 loading = false
+                if !NativeNowPlayingBar.holdsFocus && !albumTracks.isEmpty { focusedControl = .play }
                 await resolveArtist(for: albumTracks.first)
             case "Audio":
                 // A track remains playable even if its optional album/artist pivots cannot load.
@@ -436,7 +466,6 @@ struct TVMusicDetailView: View {
 
     private func play(trackID: String) {
         guard let index = albumTracks.firstIndex(where: { $0.id == trackID }) else { return }
-        selectedTrackID = trackID
         play(at: index, shuffle: false)
     }
 
@@ -444,10 +473,21 @@ struct TVMusicDetailView: View {
         guard albumTracks.indices.contains(index), !preparing else { return }
         // Queue metadata can survive a failed restore without an active player.
         if !shuffle, controlsCurrentAlbum {
+            selectedTrackID = albumTracks[index].id
             Task { await audioSession.select(index) }
             return
         }
 
+        if audioSession.snapshot.requiresAlbumReplacementConfirmation {
+            replacement = { startAlbum(at: index, shuffle: shuffle) }
+        } else {
+            startAlbum(at: index, shuffle: shuffle)
+        }
+    }
+
+    private func startAlbum(at index: Int, shuffle: Bool) {
+        guard albumTracks.indices.contains(index) else { return }
+        selectedTrackID = albumTracks[index].id
         preparing = true
         errorMessage = nil
         Task {

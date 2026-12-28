@@ -46,7 +46,7 @@ struct NativeAlbumFileQualityCaption: View {
 struct NativeTrackFileQuality: View {
     let quality: MusicFileQuality
     var body: some View {
-        Text(quality.summary)
+        Text("Source file · \(quality.summary)")
             .font(metadataFont)
             .foregroundStyle(.secondary)
             .fixedSize(horizontal: false, vertical: true)

@@ -1,5 +1,26 @@
+import AVFoundation
+import Combine
 import LuminaCore
 import SwiftUI
+
+private struct NativeBoundaryLabel: View {
+    let playback: PlaybackModel
+    let transport: NativeMusicTransport
+
+    var body: some View {
+        // Follow existing playback updates without starting another clock.
+        let _ = playback.elapsedSeconds
+        Text(boundaryDescription(transport.boundary))
+    }
+
+    private func boundaryDescription(_ boundary: NativeMusicTransport.Boundary) -> String {
+        switch boundary {
+        case .ready: "Next track scheduled at the boundary"
+        case .preparing: "Preparing the next track"
+        case .ineligible(let reason): "Gapless unavailable · " + reason
+        }
+    }
+}
 
 struct NativeAudioOptions: View {
     @Bindable var session: NativeAudioSession
@@ -43,8 +64,12 @@ struct NativeAudioOptions: View {
                         Toggle("Continue with recommendations", isOn: $session.continuationEnabled)
                             .accessibilityIdentifier("nativeMusicContinuation")
                     }
-                    Text(hasRemoteOutput ? "Remote output" : session.playbackMode == .progressive ? "Progressive source audio" : session.playbackMode == .decoded ? "Gapless buffer · 48 kHz" : "Streaming source audio")
+                    Text(hasRemoteOutput ? "Remote output" : session.playbackQuality == nil ? "Playback format unknown" : session.playbackMode == .progressive ? "Progressive source audio" : session.playbackMode == .decoded ? "Decoded playback" : "Streaming audio")
                         .font(.caption).foregroundStyle(.secondary)
+                    if !hasRemoteOutput, let transport = playback.audioTransport {
+                        NativeBoundaryLabel(playback: playback, transport: transport)
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
                     Text(sourceFormat ?? "Source format information is unavailable.")
                         .font(.caption).foregroundStyle(.secondary)
                         .accessibilityIdentifier("audioSourceFormat")
@@ -56,7 +81,11 @@ struct NativeAudioOptions: View {
                         Text("Loudness metadata is not available for this recording yet.").font(.caption)
                     }
                     if session.playbackMode == .streaming && !hasRemoteOutput {
-                        Text("Streaming · source loudness")
+                        Text("Streaming · normalization and crossfade unavailable")
+                            .font(.caption)
+                    }
+                    if let track = session.tracks[safe: playback.queueIndex], track.gainIsManual, let db = track.gainDB {
+                        Text("Manual gain setting · \(db.formatted()) dB")
                             .font(.caption)
                     }
                     Text("Crossfade").font(.subheadline).foregroundStyle(.secondary)
@@ -204,6 +233,7 @@ struct NativeAudioOptions: View {
     #if os(tvOS)
     private var output: some View {
         VStack(alignment: .leading, spacing: 16) {
+            NativeSignalPath(audioSession: session, playback: playback)
             Text("Choose output in tvOS Control Center")
                 .font(.caption)
                 .foregroundStyle(.secondary)
@@ -435,6 +465,106 @@ struct NativeContextualMixView: View {
             defer { working = false }
             do { try await action() }
             catch { failure = error.localizedDescription }
+        }
+    }
+}
+
+struct NativeSignalPath: View {
+    let audioSession: NativeAudioSession
+    let playback: PlaybackModel
+    @State private var observation = "Unknown"
+
+    private var localQualityAvailable: Bool {
+        !audioSession.isSonos && !audioSession.isRemoteOutput && audioSession.pendingSpeakerStop == nil && !audioSession.busy
+    }
+
+    private func observeRoute() {
+        let session = AVAudioSession.sharedInstance()
+        let rate = session.sampleRate
+        let channels = session.outputNumberOfChannels
+        guard rate.isFinite, rate > 0, channels > 0, !session.currentRoute.outputs.isEmpty else {
+            observation = "Unknown"
+            return
+        }
+        observation = "Audio session · \((rate / 1_000).formatted()) kHz · \(channels) channels"
+    }
+
+    var body: some View {
+        Section("Source file") {
+            if audioSession.tracks.indices.contains(playback.queueIndex) {
+                let track = audioSession.tracks[playback.queueIndex]
+                let facts = [track.codec?.uppercased(), track.bitDepth.map { "\($0)-bit" },
+                      track.sampleRate.map { "\((Double($0) / 1_000).formatted(.number.precision(.fractionLength(0...1)))) kHz" }]
+                    .compactMap { $0 }.joined(separator: " · ")
+                Text(facts.isEmpty ? "Unknown" : facts)
+                    .accessibilityIdentifier("audioSourceQuality")
+            } else { Text("Source format unavailable") }
+        }
+        Section("Delivery") {
+            if localQualityAvailable, let quality = audioSession.playbackQuality {
+                Text(quality.input.summary).accessibilityIdentifier("audioPlaybackFormat")
+                Text(playback.request.url.isFileURL ? "Local file" :
+                    playback.request.methodLabel == "Compatible audio" ? "Compatible stream" : "Network stream")
+            } else { Text("Unknown") }
+        }
+        Section("Processing") {
+            if localQualityAvailable, let quality = audioSession.playbackQuality {
+                if let conversion = quality.conversionSummary { Text(conversion) }
+                if let processed = quality.processed {
+                    if audioSession.crossfadeSeconds > 0 {
+                        Text("Crossfade set to \(Int(audioSession.crossfadeSeconds)) seconds")
+                    }
+                    if audioSession.normalization { Text("Loudness matching enabled where available") }
+                    Text("Engine · \(processed.summary)")
+                } else {
+                    Text("System player · processing unknown")
+                    if playback.audioTransport?.bufferingUnavailable == true {
+                        Text("Buffering unavailable. Source playback restored.")
+                    }
+                }
+            } else { Text("Unknown") }
+        }
+        if localQualityAvailable, audioSession.playbackQuality != nil,
+           let transport = playback.audioTransport, transport.canSwitchSourcePlayback {
+            Section("Playback mode") {
+                NativeSourceChoice(transport: transport, session: audioSession)
+                    .id(playback.request.id)
+                Text("Source playback uses the system player without Lumina gain adjustment or crossfade. Buffering may pause playback while the track downloads.")
+                    .font(.caption)
+            }
+        }
+        Section("System observation") {
+            Text(localQualityAvailable && audioSession.playbackQuality != nil ? observation : "Unknown")
+                .onAppear { observeRoute() }
+                .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.routeChangeNotification)
+                    .receive(on: RunLoop.main)) { _ in observeRoute() }
+        }
+        Section("Receiver") {
+            Text("Unknown · The system or receiver may convert the audio again.")
+                .accessibilityIdentifier("audioReceiverQuality")
+        }
+    }
+}
+
+private struct NativeSourceChoice: View {
+    let transport: NativeMusicTransport
+    let session: NativeAudioSession
+    @State private var pending: Bool?
+
+    var body: some View {
+        let source = pending ?? (session.playbackMode == .progressive)
+        Button(source ? "Use buffered playback" : "Use source playback") {
+            Task {
+                guard !session.busy, !session.isSonos, !session.isRemoteOutput,
+                      session.pendingSpeakerStop == nil else { return }
+                await transport.setSourcePlayback(!source)
+                pending = transport.pendingSourcePlayback
+            }
+        }
+        .onAppear { pending = transport.pendingSourcePlayback }
+        .onChange(of: session.playbackMode) { pending = transport.pendingSourcePlayback }
+        if let pending {
+            Text(pending ? "Source playback on resume" : "Buffered playback on resume")
         }
     }
 }

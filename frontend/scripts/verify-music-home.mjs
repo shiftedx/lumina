@@ -96,11 +96,25 @@ try {
 
   await owner.goto(`/audio/title/${titleId(fixture.audioAlbumID)}`);
   await expect(owner.getByRole('heading', { name: fixture.audioAlbumTitle, exact: true })).toBeVisible();
+  await expect(owner.getByRole('button', { name: 'Play next', exact: true })).toBeEnabled();
+  const trackList = owner.getByRole('region', { name: `${fixture.audioAlbumTitle} track list` });
+  await expect(trackList.getByRole('button', { name: /^Play / }).first()).toBeVisible();
+  await expect(owner.getByRole('region', { name: 'Mini music player' })).toBeVisible();
+  const prompt = owner.waitForEvent('dialog', { timeout: 15_000 });
+  const click = trackList.getByRole('button', { name: /^Play / }).first().click();
+  const dialog = await prompt;
+  const warning = dialog.message();
+  await dialog.dismiss();
+  await click;
+  assert.match(warning, /queue edits/);
+  assert.deepEqual((await savedSession()).entries, saved.entries);
   await owner.goto(`/audio/title/${titleId(fixture.audioArtistID)}`);
   await expect(owner.getByRole('heading', { name: 'The Synthetic Lantern Ensemble', exact: true })).toBeVisible();
   await owner.goto('/audio?view=artists');
   await expect(owner.getByRole('button', { name: 'Artists', exact: true })).toHaveAttribute('aria-pressed', 'true');
 
+  await expect(owner.getByRole('searchbox', { name: 'Search music' })).toBeVisible();
+  await expect(owner.getByRole('button', { name: 'Saved audio', exact: true })).toBeVisible();
   const preference = owner.waitForResponse((response) =>
     new URL(response.url()).pathname === '/api/settings/me' && response.request().method() === 'PUT');
   await owner.getByRole('button', { name: 'Albums', exact: true }).click();

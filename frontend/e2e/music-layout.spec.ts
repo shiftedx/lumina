@@ -1,8 +1,9 @@
-import { mkdirSync } from 'node:fs';
+import { mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { expect, test } from '@playwright/test';
 import { albumSummary } from '../src/test/galleryFixtures';
 import { mockApi, signIn } from './lumina-mock';
+import { mockMusic } from './music-mock';
 import { mockGalleryWall, mockLibrarySections } from './gallery-mock';
 
 test('albums use the artist wall width, show recent items and expose the full catalog', async ({ page }) => {
@@ -101,4 +102,103 @@ test('saved audio and recent albums report errors and recover on retry', async (
   await page.getByRole('alert').filter({ hasText: 'Some recent albums' }).getByRole('button', { name: 'Try again' }).click();
   await expect(page.getByRole('button', { name: /^Recovered album/ })).toBeVisible();
   await expect(page.getByRole('heading', { name: 'All albums', exact: true })).toBeVisible();
+});
+
+if (process.env.LUMINA_C3_STORYBOARD === '1') {
+  for (const [surface, width] of [['iPhone', 390], ['iPad', 1024], ['Web', 1536], ['TV', 1920]] as const) {
+    test(`C3 draft keeps ${surface} controls stable during listening`, async ({ page }) => {
+      await page.setViewportSize({ width, height: 960 });
+      await page.setContent(readFileSync(new URL('../../docs/design/music-storyboard.html', import.meta.url), 'utf8'));
+      await page.selectOption('#surface', surface);
+      const frames = () => page.locator('main button, #seek, #sleeve, h1, #summary, #time, #detail').evaluateAll(
+        nodes => nodes.map(node => {
+          const { x, y, width, height } = node.getBoundingClientRect();
+          return [x + scrollX, y + scrollY, width, height];
+        }),
+      );
+      for (const large of [false, true]) {
+        await page.setChecked('#large', large);
+        await page.setChecked('#long', large);
+        for (const reducedMotion of ['no-preference', 'reduce'] as const) {
+          await page.emulateMedia({ reducedMotion });
+          await page.selectOption('#route', 'Unknown');
+          const initial = await frames();
+          await page.locator('#seek').press('ArrowRight');
+          await expect(page.locator('#time')).toContainText('Preview');
+          for (const art of ['Dark', 'Absent', 'Delayed']) {
+            await page.selectOption('#art', art);
+            expect(await frames()).toEqual(initial);
+          }
+          await page.click('#resolve');
+          await page.selectOption('#route', 'Failed');
+          await page.click('#toggle');
+          expect(await frames()).toEqual(initial);
+          await page.click('#cancel');
+          await page.getByRole('button', { name: 'Queue', exact: true }).click();
+          const repeat = page.getByRole('button', { name: 'Repeat all' });
+          await repeat.scrollIntoViewIfNeeded();
+          const queue = await frames();
+          await repeat.click();
+          await expect(repeat).toHaveAttribute('aria-pressed', 'true');
+          expect(await frames()).toEqual(queue);
+          await repeat.click();
+          await page.click('#back');
+          expect(await frames()).toEqual(initial);
+          expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+        }
+      }
+    });
+  }
+}
+
+test.describe('listening room timeline', () => {
+  test.use({ hasTouch: true, contextOptions: { reducedMotion: 'reduce' } });
+
+  test('keeps a narrow room usable and cancels a browser touch without seeking', async ({ page, browserName }) => {
+    await page.setViewportSize({ width: 320, height: 640 });
+    await mockApi(page, { sidebar_collapsed: true });
+    await mockGalleryWall(page);
+    await mockMusic(page);
+    await page.goto('/audio/title/album-1');
+    await signIn(page);
+    await page.getByRole('button', { name: 'Play 1. Song 1, 1:30' }).click();
+    await page.getByRole('button', { name: 'Open listening room for Song 1' }).click();
+    const room = page.getByRole('dialog', { name: 'Listening room' });
+    await room.getByRole('button', { name: 'Pause music' }).click();
+    await expect(room.getByRole('button', { name: 'Play music' })).toBeVisible();
+    for (const [width, height] of [[390, 844], [320, 640]]) {
+      await page.setViewportSize({ width, height });
+      for (const name of ['Close listening room', 'Listening controls', 'Add Song 1 to favorites',
+        'Shuffle upcoming tracks', 'Previous track', 'Play music', 'Next track', 'Repeat: off', 'Output', 'Lyrics', 'Queue']) {
+        await expect(room.getByRole('button', { name, exact: true })).toBeInViewport({ ratio: 0.99 });
+      }
+      const play = (await room.getByRole('button', { name: 'Play music' }).boundingBox())!;
+      const queue = (await room.getByRole('button', { name: 'Queue', exact: true }).boundingBox())!;
+      expect(Math.abs(play.x + play.width / 2 - width / 2)).toBeLessThan(2);
+      expect(queue.y).toBeGreaterThan(play.y + play.height);
+    }
+    const slider = room.getByRole('slider', { name: 'Track position' });
+    await slider.focus();
+    await slider.press('Home');
+    await expect(slider).toHaveValue('0');
+    await slider.scrollIntoViewIfNeeded();
+    if (browserName === 'chromium') {
+      const session = await page.context().newCDPSession(page);
+      const box = (await slider.boundingBox())!;
+      const touch = (fraction: number) => [{ x: box.x + box.width * fraction, y: box.y + box.height / 2 }];
+      await session.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: touch(0.05) });
+      await session.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: touch(0.7) });
+      await expect.poll(async () => Number(await slider.inputValue())).toBeGreaterThan(10);
+      await session.send('Input.dispatchTouchEvent', { type: 'touchCancel', touchPoints: [] });
+      await expect(slider).toHaveValue('0');
+      await session.detach();
+    }
+    await slider.press('ArrowRight');
+    await expect(slider).toBeFocused();
+    await expect(slider).toHaveValue('0.1');
+    await room.getByRole('button', { name: 'Queue', exact: true }).click();
+    await page.getByRole('dialog').getByRole('button', { name: 'Now playing' }).click();
+    await expect(slider).toHaveValue('0.1');
+    await expect(room.getByRole('heading', { name: 'Song 1' })).toBeVisible();
+  });
 });

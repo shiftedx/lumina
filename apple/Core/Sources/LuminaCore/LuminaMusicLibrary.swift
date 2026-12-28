@@ -17,6 +17,10 @@ import Observation
     private var metadata: [String: MusicTrack] = [:]
     private var metadataOrder: [String] = []
     private var lyricCache: [String: MusicLyrics] = [:]
+    private var waveformCache: [String: MusicWaveform] = [:]
+    private var waveformOrder: [String] = []
+    private var unavailableWaveforms: [String: Date] = [:]
+    private var unavailableWaveformOrder: [String] = []
     private var generation = 0
     private var homeGeneration = 0
     private var retainedHomeLayout: MusicHomeLayout?
@@ -39,7 +43,8 @@ import Observation
     }
 
     public func configure(session: LuminaSession?) {
-        guard self.session?.accessToken != session?.accessToken || self.session?.serverURL != session?.serverURL || self.session?.userID != session?.userID else { return }
+        guard self.session?.accessToken != session?.accessToken || self.session?.deviceID != session?.deviceID
+                || self.session?.serverURL != session?.serverURL || self.session?.userID != session?.userID else { return }
         generation += 1
         checkpointGeneration += 1
         cacheLoad?.cancel()
@@ -48,6 +53,7 @@ import Observation
         homeCapability = .unknown; homeState = .idle; retainedHomeLayout = nil
         homeGeneration += 1
         playlists = []; metadata = [:]; metadataOrder = []; lyricCache = [:]; cachedSession = nil
+        waveformCache = [:]; waveformOrder = []; unavailableWaveforms = [:]; unavailableWaveformOrder = []
         isBusy = false; errorMessage = nil
         sessionIdentity = session.map {
             SHA256.hash(data: Data(($0.serverURL.absoluteString.lowercased() + "|" + $0.userID).utf8))
@@ -123,9 +129,9 @@ import Observation
     }
 
     public func refreshHome() async {
-        if homeCapability == .unknown { await refreshHomeCapability() }
-        guard homeCapability == .available, !Task.isCancelled else { return }
         let owner = generation
+        if homeCapability == .unknown { await refreshHomeCapability() }
+        guard owner == generation, homeCapability == .available, !Task.isCancelled else { return }
         homeGeneration += 1
         let operation = homeGeneration
         // Loaded shelves stay up: removing them loses the focused control on Apple TV.
@@ -250,12 +256,13 @@ import Observation
         let owner = generation
         do {
             let value: MusicLyrics = try await request("tracks/\(try safeID(item.id))/lyrics", query: [URLQueryItem(name: "retry", value: retry ? "true" : "false")])
+            try Task.checkCancellation()
             lyricCache[item.id] = value
             if lyricCache.count > 100, let key = lyricCache.keys.first(where: { $0 != item.id }) { lyricCache.removeValue(forKey: key) }
             if let directory = ownerDirectory { checkpointWriter.enqueueLyrics(lyricCache, directory: directory) }
             return value
         } catch {
-            guard owner == generation else { throw CancellationError() }
+            guard owner == generation, !Task.isCancelled else { throw CancellationError() }
             if let cached = lyricCache[item.id], !retry { return cached }
             throw error
         }
@@ -263,13 +270,42 @@ import Observation
 
     public func cachedLyrics(for id: String) -> MusicLyrics? { lyricCache[id] }
 
+    /// Returns a compact server-generated waveform when the member's local track has one.
+    /// The response is cached per signed-in member; absence is cached too so opening the
+    /// player never polls an older server or a track that has not been analyzed yet.
+    public func waveform(for item: MediaItem) async throws -> MusicWaveform? {
+        let id = try safeID(item.id)
+        if let cached = waveformCache[id] { return cached }
+        if let retryAfter = unavailableWaveforms[id], retryAfter > Date() { return nil }
+        guard let session else { throw LuminaError.notSignedIn }
+        let owner = generation
+        let request = client.request(origin: session.serverURL, path: "/Lumina/Music/tracks/\(id)/waveform",
+                                     token: session.accessToken, deviceID: session.deviceID)
+        let (data, response) = try await client.response(request)
+        guard owner == generation, !Task.isCancelled else { throw CancellationError() }
+        switch response.statusCode {
+        case 204, 404:
+            markWaveformUnavailable(id)
+            return nil
+        case 200:
+            guard data.count <= 1_024 else { throw LuminaError.malformedResponse }
+            let waveform = try JSONDecoder().decode(MusicWaveform.self, from: data)
+            cache(waveform, for: id)
+            return waveform
+        default:
+            throw MusicAPIError.http(response.statusCode)
+        }
+    }
+
+    public func cachedWaveform(for id: String) -> MusicWaveform? { waveformCache[id] }
+
     public func loadSession() async throws -> MusicListeningSnapshot {
         let value: MusicListeningSnapshot = try await request("session")
         remember(value.queue)
         return value
     }
 
-    public func saveSession(itemIDs: [String], currentIndex: Int?, positionSeconds: Double, repeatMode: String, shuffle: Bool, baseRevision: Int, acknowledgedOutputTicket: String? = nil, entries: [MusicQueueEntry]? = nil, entryIndex: Int? = nil, unavailablePolicy: String = "skip") async throws -> MusicListeningSnapshot {
+    public func saveSession(itemIDs: [String], currentIndex: Int?, positionSeconds: Double, repeatMode: String, shuffle: Bool, baseRevision: Int, acknowledgedOutputTicket: String? = nil, entries: [MusicQueueEntry]? = nil, entryIndex: Int? = nil, unavailablePolicy: String = "skip", occurrenceIDs: [String?]? = nil) async throws -> MusicListeningSnapshot {
         var body: [String: Any] = [
             "base_revision": baseRevision, "item_ids": itemIDs,
             "current_index": currentIndex.map { $0 as Any } ?? NSNull(),
@@ -277,6 +313,9 @@ import Observation
             "repeat": repeatMode, "shuffle": shuffle, "active_output": ["kind": "browser"],
             "unavailable_policy": unavailablePolicy,
         ]
+        if let occurrenceIDs {
+            body["occurrence_ids"] = occurrenceIDs.map { $0.map { $0 as Any } ?? NSNull() }
+        }
         if let acknowledgedOutputTicket { body["acknowledged_output_ticket"] = acknowledgedOutputTicket }
         if let entries {
             body["entries"] = entries.map { entry -> [String: Any] in
@@ -290,6 +329,13 @@ import Observation
             body["entry_index"] = entryIndex.map { $0 as Any } ?? NSNull()
         }
         let value: MusicListeningSnapshot = try await request("session", method: "PUT", body: body)
+        remember(value.queue)
+        return value
+    }
+
+    public func undoQueueEdit(baseRevision: Int, queueGeneration: Int) async throws -> MusicListeningSnapshot {
+        let value: MusicListeningSnapshot = try await request("session/undo", method: "POST",
+            body: ["base_revision": baseRevision, "queue_generation": queueGeneration])
         remember(value.queue)
         return value
     }
@@ -356,6 +402,23 @@ import Observation
         remember(Array(tracks.lazy.filter { self.metadata[$0.id] == nil && self.metadata[$0.nativeID] == nil }.prefix(capacity)))
     }
 
+    private func cache(_ waveform: MusicWaveform, for id: String) {
+        if waveformCache[id] == nil { waveformOrder.append(id) }
+        waveformCache[id] = waveform
+        let excess = max(0, waveformOrder.count - 48)
+        for evicted in waveformOrder.prefix(excess) { waveformCache[evicted] = nil }
+        waveformOrder.removeFirst(excess)
+    }
+
+    private func markWaveformUnavailable(_ id: String) {
+        // A background analysis may finish later in the same listening session.
+        if unavailableWaveforms.updateValue(Date().addingTimeInterval(300), forKey: id) != nil { return }
+        unavailableWaveformOrder.append(id)
+        let excess = max(0, unavailableWaveformOrder.count - 48)
+        for evicted in unavailableWaveformOrder.prefix(excess) { unavailableWaveforms[evicted] = nil }
+        unavailableWaveformOrder.removeFirst(excess)
+    }
+
     private func safeID(_ value: String) throws -> String {
         guard !value.isEmpty, value.utf8.count <= 128,
               value.unicodeScalars.allSatisfy({ CharacterSet.alphanumerics.contains($0) && $0.isASCII || $0 == "-" || $0 == "_" }) else { throw LuminaError.unsafeURL }
@@ -383,6 +446,28 @@ import Observation
 
 private struct HomeCapabilityResponse: Decodable { let enabled: Bool }
 private struct Deleted: Decodable { var deleted: Bool }
+
+/// A fixed-width, 8-bit peak envelope used by native player timelines.
+public struct MusicWaveform: Decodable, Equatable, Sendable {
+    public static let peakCount = 256
+    public let peaks: [UInt8]
+    /// Stable for the decoded data so the player can reuse its rendered path while it advances.
+    public let visualCacheKey: String
+
+    private enum CodingKeys: String, CodingKey { case version, peaks }
+
+    public init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        guard try values.decode(Int.self, forKey: .version) == 1,
+              let encoded = try? values.decode(String.self, forKey: .peaks),
+              let data = Data(base64Encoded: encoded), data.count == Self.peakCount else {
+            throw DecodingError.dataCorruptedError(forKey: .peaks, in: values,
+                                                   debugDescription: "Expected 256 base64-encoded waveform peaks.")
+        }
+        peaks = Array(data)
+        visualCacheKey = encoded
+    }
+}
 
 /// Keeps checkpoint work off the main actor while retaining only an active write and its newest replacement.
 private final class CheckpointWriter: @unchecked Sendable {

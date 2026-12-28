@@ -40,6 +40,7 @@ class MusicTrack(BaseModel):
     gain_db: float | None = None
     genres: list[str] = Field(default_factory=list)
     edited: bool = False
+    is_favorite: bool = False
     peak: float | None = None
     album_gain_db: float | None = None
     album_peak: float | None = None

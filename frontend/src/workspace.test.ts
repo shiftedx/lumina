@@ -41,6 +41,17 @@ function resolve(overrides: Partial<ResolvedAction> = {}, state = createInitialW
 }
 
 describe('workspaceReducer', () => {
+  it('withdraws the prior music scope while a different authenticated member hydrates', () => {
+    const ready = resolve({ musicStorageId: 'scope-one' });
+
+    const pendingMember = workspaceReducer(ready, {
+      type: 'authenticated/musicStorageResolved', currentUser: otherUser, musicStorageId: 'scope-two',
+    });
+
+    expect(pendingMember.currentUser).toEqual(user);
+    expect(pendingMember.musicStorageId).toBeNull();
+  });
+
   it('persists the editable output folder as a Library subdirectory', () => {
     const preferences = {
       ...createInitialWorkspaceState().preferences,

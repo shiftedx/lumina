@@ -40,8 +40,10 @@ from app.models import (
     MediaArtifact,
     MediaCastTicket,
     MobilePairing,
+    MusicAcquisition,
     PlaybackHistory,
     MusicCastTicket,
+    MusicListeningSession,
     ServiceConnector,
     StorageRoot,
     User,
@@ -200,10 +202,45 @@ def test_current_backup_restores_member_activity_and_effective_access(tmp_path: 
             "position": "next",
         })
         music_session = "/api/me/music-session"
-        request(bob, "PUT", music_session, json={
-            "base_revision": 0, "item_ids": [TRACKS[1], TRACKS[0], TRACKS[1]], "current_index": 2,
+        pending_album = "11111111-1111-4111-8111-111111111111"
+        with db_module.SessionLocal.begin() as db:
+            db.add(MusicAcquisition(
+                id=pending_album, user_id=BOB, connector_id="lidarr", foreign_artist_id="22222222-2222-4222-8222-222222222222",
+                foreign_album_id="33333333-3333-4333-8333-333333333333", artist_name="Synthetic Artist",
+                album_name="Synthetic pending album", status="requested", args={}, result={},
+            ))
+        before_move = request(bob, "PUT", music_session, json={
+            "base_revision": 0, "item_ids": [TRACKS[1], TRACKS[0], TRACKS[1]], "current_index": 0,
             "position_seconds": 38.5, "repeat": "all", "shuffle": True, "active_output": {"kind": "browser"},
+            "entries": [
+                {"kind": "track", "item_id": TRACKS[1]},
+                {"kind": "track", "item_id": TRACKS[0], "provenance": {"source": "contextual_mix", "reason": "same_artist"}},
+                {"kind": "track", "item_id": TRACKS[1]},
+                {"kind": "acquisition", "request_id": pending_album},
+            ],
+            "entry_index": 0, "unavailable_policy": "wait",
         })
+        moved = request(bob, "PUT", music_session, json={
+            "base_revision": before_move["revision"], "item_ids": [TRACKS[1], TRACKS[1], TRACKS[0]], "current_index": 0,
+            "position_seconds": 38.5, "repeat": "all", "shuffle": True, "active_output": {"kind": "browser"},
+            "entries": [
+                {"kind": "track", "item_id": TRACKS[1]},
+                {"kind": "track", "item_id": TRACKS[1]},
+                {"kind": "track", "item_id": TRACKS[0], "provenance": {"source": "contextual_mix", "reason": "same_artist"}},
+                {"kind": "acquisition", "request_id": pending_album},
+            ],
+            "occurrence_ids": [before_move["occurrence_ids"][0], before_move["occurrence_ids"][2], before_move["occurrence_ids"][1], before_move["occurrence_ids"][3]],
+            "entry_index": 0, "unavailable_policy": "wait",
+        })
+        cast_token = "restored-cast-token"
+        cast_output = {"kind": "sonos", "ticket_id": "restore-cast", "speaker_id": "restore-speaker", "queue_indices": [0, 1, 2]}
+        with db_module.SessionLocal.begin() as db:
+            db.add(MusicCastTicket(
+                id="restore-cast", user_id=BOB, speaker_id="restore-speaker", token_hash=sha256(cast_token.encode()).hexdigest(),
+                item_ids=[TRACKS[1], TRACKS[1], TRACKS[0]], expires_at=datetime.now(UTC).replace(tzinfo=None) + timedelta(hours=1),
+            ))
+            db.get(MusicListeningSession, BOB).active_output = cast_output
+        assert request(bob, "GET", music_session)["active_output"] == cast_output
         album = request(owner, "POST", "/api/music/albums", json={
             "item_ids": list(TRACKS[:2]), "name": "Curated Synthetic Release", "artist_name": "Synthetic Artist",
             "base": {item_id: {"album_id": ALBUM} for item_id in TRACKS[:2]},
@@ -277,8 +314,19 @@ def test_current_backup_restores_member_activity_and_effective_access(tmp_path: 
             assert request(bob, "GET", watch_queue)["entries"] == []
 
             resumed = request(bob, "GET", music_session)
-            assert [track["id"] for track in resumed["queue"]] == [TRACKS[1], TRACKS[0], TRACKS[1]]
-            assert (resumed["current_index"], resumed["position_seconds"], resumed["repeat"], resumed["shuffle"]) == (2, 38.5, "all", True)
+            assert [track["id"] for track in resumed["queue"]] == [TRACKS[1], TRACKS[1], TRACKS[0]]
+            assert (resumed["current_index"], resumed["position_seconds"], resumed["repeat"], resumed["shuffle"]) == (0, 38.5, "all", True)
+            assert resumed["entry_index"] == 0 and resumed["unavailable_policy"] == "wait"
+            assert resumed["entries"][2]["provenance"] == {"source": "contextual_mix", "reason": "same_artist"}
+            assert resumed["active_output"] == {"kind": "browser"}
+            assert request(anonymous, "GET", f"/api/music/cast/restore-cast/{TRACKS[1]}/audio?token={cast_token}", 401)["detail"] == "Expired cast access"
+            undone = request(bob, "POST", f"{music_session}/undo", json={
+                "base_revision": resumed["revision"], "queue_generation": resumed["queue_generation"],
+            })
+            assert [track["id"] for track in undone["queue"]] == [TRACKS[1], TRACKS[0], TRACKS[1]]
+            assert (undone["current_index"], undone["entry_index"], undone["position_seconds"], undone["unavailable_policy"]) == (0, 0, 38.5, "wait")
+            assert undone["entries"][1]["provenance"] == {"source": "contextual_mix", "reason": "same_artist"}
+            assert undone["occurrence_ids"] == before_move["occurrence_ids"]
             assert request(alice, "GET", music_session)["queue"] == []
             release = request(bob, "GET", f"/api/titles/{album['album_id']}")
             assert release["name"] == "Curated Synthetic Release"

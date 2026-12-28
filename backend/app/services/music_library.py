@@ -9,9 +9,9 @@ from typing import Any
 
 from fastapi import HTTPException
 from sqlalchemy import func, select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, aliased
 
-from app.models import LibraryItem, LibraryItemArtifact, MediaArtifact, MediaTitle, MusicEditBatch, MusicTrackOverride, PlaybackProgress, User, utcnow
+from app.models import LibraryItem, LibraryItemArtifact, MediaArtifact, MediaTitle, MemberFavorite, MusicEditBatch, MusicTrackOverride, PlaybackProgress, User, utcnow
 from app.media_schemas import TitleSummary
 from app.music_schemas import MusicLyrics, MusicQueueRequest, MusicReleaseCreate, MusicTrack, MusicTrackEdit
 from app.persistence import write_transaction
@@ -19,6 +19,7 @@ from app.services import library_search
 from app.services.library import LibraryService
 from app.services.media_probe import loudness_gain_db
 from app.services.music_providers import parse_lyrics
+from app.services.music_quality import source_format
 from app.services.titles import TitleService, image_url
 
 TRACK_FIELDS = frozenset({"title", "artist", "album_artist", "album_id", "track_number", "disc_number", "genres", "lyrics", "gain_db"})
@@ -116,11 +117,19 @@ def manifests(
         row.item_id: row
         for row in db.scalars(select(MusicTrackOverride).where(MusicTrackOverride.item_id.in_([i.id for i in items])))
     }
+    favorites = set(db.scalars(select(MemberFavorite.target_id).where(
+        MemberFavorite.user_id == user.id,
+        MemberFavorite.target_id.in_([item.id for item in items]),
+    )))
     fields = {item.id: track_fields(item, overrides.get(item.id)) for item in items}
     album_ids = {entry["album_id"] for entry in fields.values() if entry["album_id"]}
-    albums = list(db.scalars(select(MediaTitle).where(MediaTitle.id.in_(album_ids), MediaTitle.type == "album")))
-    artists = list(db.scalars(select(MediaTitle).where(MediaTitle.id.in_({a.parent_id for a in albums if a.parent_id}), MediaTitle.type == "artist")))
-    titles = {title.id: title for title in [*albums, *artists]}
+    # Fetch the optional parent with the album so favorite state costs no extra round trip.
+    parent = aliased(MediaTitle)
+    releases = {album.id: (album, artist) for album, artist in db.execute(
+        select(MediaTitle, parent)
+        .outerjoin(parent, (parent.id == MediaTitle.parent_id) & (parent.type == "artist"))
+        .where(MediaTitle.id.in_(album_ids), MediaTitle.type == "album")
+    )} if album_ids else {}
     facts = {item_id: probe or {} for item_id, probe in db.execute(
         select(LibraryItemArtifact.library_item_id, MediaArtifact.probe)
         .join(MediaArtifact, MediaArtifact.id == LibraryItemArtifact.artifact_id)
@@ -129,9 +138,8 @@ def manifests(
     tracks = []
     for item in items:
         value, probe = fields[item.id], facts.get(item.id, {})
-        album = titles.get(value["album_id"])
-        artist = titles.get(album.parent_id) if album else None
-        stream = next((s for s in probe.get("streams", []) if s.get("type") == "audio"), {})
+        album, artist = releases.get(value["album_id"], (None, None))
+        stream, codec, depth, sample_rate = source_format(probe)
         gain = value["gain_db"] if value["gain_db"] is not None else loudness_gain_db(probe.get("loudness"))
         genres = value["genres"] if isinstance(value["genres"], list) else []
         override = overrides.get(item.id)
@@ -147,8 +155,8 @@ def manifests(
             album=album.name if album else item.playlist_name or "Loose tracks", album_id=album.id if album else None,
             artist_id=artist.id if artist else None, number=_integer(value["track_number"]), disc=_integer(value["disc_number"]),
             duration=item.duration or probe.get("duration"), artwork_url=image_url(album, "Primary") if album else None,
-            audio_url=f"/api/music/tracks/{item.id}/audio", codec=probe.get("audio_codec") or stream.get("codec"),
-            sample_rate=_integer(stream.get("sample_rate")), bit_depth=_integer(stream.get("bits_per_raw_sample") or stream.get("bit_depth")),
+            audio_url=f"/api/music/tracks/{item.id}/audio", codec=codec,
+            sample_rate=sample_rate, bit_depth=depth,
             channels=_integer(stream.get("channels")), gain_db=gain if type(gain) in (int, float) and math.isfinite(gain) else None,
             genres=[g[:64] for g in genres if isinstance(g, str)][:30],
             edited=bool(overrides.get(item.id) and any(k in TRACK_FIELDS for k in overrides[item.id].fields)),
@@ -156,6 +164,7 @@ def manifests(
             album_gain_db=_finite((item.metadata_json or {}).get("replaygain_album_gain_db"), -30, 20),
             album_peak=_finite((item.metadata_json or {}).get("replaygain_album_peak"), 0.001, 32),
             gain_is_manual=bool(override and "gain_db" in (override.fields or {})),
+            is_favorite=item.id in favorites,
         ))
     return tracks
 

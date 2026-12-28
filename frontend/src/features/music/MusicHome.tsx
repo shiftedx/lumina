@@ -41,7 +41,7 @@ function ResumeShelf({ home, owner, onRefresh, onResumeIntent }: { home: MusicHo
   const [problem, setProblem] = useState<string | null>(null);
   const [needsRefresh, setNeedsRefresh] = useState(false);
   const resume = home.resume;
-  if (!resume) return null;
+  if (!resume) return <section aria-labelledby="music-home-resume" className="music-home-shelf"><header><h2 id="music-home-resume">Resume</h2></header><p className="music-home-empty">Play music to start a queue here.</p></section>;
   if (resume.state === 'waiting') return <section aria-labelledby="music-home-resume" className="music-home-shelf"><header><h2 id="music-home-resume">Resume</h2></header><p className="music-home-empty">Waiting for import{resume.track.title ? `: ${resume.track.title}` : ''}.</p></section>;
   const track = resume.track;
   const label = `Resume ${track.title || 'saved queue'}`;

@@ -11,7 +11,7 @@ from sqlalchemy import text
 from app import security
 from app.config import settings
 from app.main import app
-from app.models import AppSession
+from app.models import AppSession, User
 from app.security import CSRF_HEADER, hash_password
 from support import make_user
 
@@ -98,3 +98,29 @@ def test_session_upgrade_restart(client: TestClient) -> None:
     assert restarted.get("/api/session/me").json()["user"]["username"] == "local"
     restarted.cookies.set(settings.session_cookie_name, security.session_digest(cookie))
     assert restarted.get("/api/session/me").status_code == 401  # a stolen row value is not a bearer
+
+
+def test_music_storage_id_is_stable_per_member_incarnation(client: TestClient, factory) -> None:
+    first = client.post("/api/session/login", json={"username": "local", "password": PASSWORD})
+    assert first.status_code == 200
+    first_id = first.json()["music_storage_id"]
+    assert len(first_id) == 32 and first.headers["cache-control"] == "no-store"
+    refreshed = client.get("/api/session/me")
+    assert refreshed.json()["music_storage_id"] == first_id
+    assert refreshed.headers["cache-control"] == "no-store"
+
+    client.post("/api/session/logout", headers={"Origin": settings.allowed_origins_list[0]}).raise_for_status()
+    with factory.begin() as session:
+        session.add(make_user("u2", username="other", display_name="Other", password_hash=hash_password(PASSWORD)))
+    other = client.post("/api/session/login", json={"username": "other", "password": PASSWORD})
+    assert other.status_code == 200
+    assert other.json()["music_storage_id"] != first_id
+
+    client.post("/api/session/logout", headers={"Origin": settings.allowed_origins_list[0]}).raise_for_status()
+    with factory.begin() as session:
+        session.delete(session.get(User, "u1"))
+        session.flush()
+        session.add(make_user("u1", role="admin", username="local", display_name="Local", password_hash=hash_password(PASSWORD)))
+    replacement = client.post("/api/session/login", json={"username": "local", "password": PASSWORD})
+    assert replacement.status_code == 200
+    assert replacement.json()["music_storage_id"] != first_id

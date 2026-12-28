@@ -9,7 +9,7 @@ vi.mock('./features/music/musicCastSession', () => ({
   stopMusicCast: mocks.stopCast,
 }));
 
-import { stopMusicOutputBeforeVideo, stopOwnerMusicOutputBeforeVideo } from './LuminaApp';
+import { musicDestination, rememberMusicDestination, stopMusicOutputBeforeVideo, stopOwnerMusicOutputBeforeVideo } from './LuminaApp';
 
 it('stops a cold owner cast before video even when no cast is restored in memory', async () => {
   const error = vi.fn();
@@ -39,4 +39,18 @@ it('reports a current speaker-stop failure and prevents the video transition', a
   const error = vi.fn();
   await expect(stopMusicOutputBeforeVideo(() => Promise.reject(failure), () => true, error)).resolves.toBe(false);
   expect(error).toHaveBeenCalledWith(failure);
+});
+
+it('restores only the member’s Music destination and falls back when storage is invalid or denied', () => {
+  rememberMusicDestination('one', 'view=saved&q=private');
+  rememberMusicDestination('two', 'pane=playlists');
+  expect(musicDestination('one')).toBe('view=saved');
+  expect(musicDestination('two')).toBe('pane=playlists');
+  localStorage.setItem('lumina.music.destination.one', 'pane=manage');
+  expect(musicDestination('one')).toBeUndefined();
+  rememberMusicDestination('one', '');
+  rememberMusicDestination('two', '');
+  const denied = vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => { throw new Error('Denied'); });
+  try { expect(musicDestination('one')).toBeUndefined(); }
+  finally { denied.mockRestore(); }
 });

@@ -41,6 +41,9 @@ class AdminMediaOnboardingContextResponse(BaseModel):
 class SessionResponse(BaseModel):
     user: UserResponse
     csrf_token: str | None = None
+    # Browser-only opaque namespace for device-local saved music. Header and
+    # Basic clients deliberately receive no field at all.
+    music_storage_id: str | None = None
 
 
 class DeviceMember(BaseModel):

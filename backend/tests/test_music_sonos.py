@@ -298,6 +298,29 @@ def test_didl_metadata_escapes_track_fields_and_uri() -> None:
     assert resource.attrib["duration"] == "0:01:05"
 
 
+@pytest.mark.parametrize("receipt", [
+    {},
+    {"FirstTrackNumberEnqueued": "1"},
+    {"FirstTrackNumberEnqueued": "2", "NumTracksAdded": "1"},
+    {"FirstTrackNumberEnqueued": "2", "NewQueueLength": "2"},
+    {"FirstTrackNumberEnqueued": "2", "NumTracksAdded": "0", "NewQueueLength": "2"},
+    {"FirstTrackNumberEnqueued": "2", "NewQueueLength": "3", "NumTracksAdded": "1"},
+])
+def test_duplicate_occurrence_requires_ordered_receipts_before_play(receipt: dict[str, str]) -> None:
+    packets, responses = _discover_responses()
+    responses.extend([
+        FakeResponse(200, _soap_response("RemoveAllTracksFromQueue")),
+        FakeResponse(200, _soap_response("AddURIToQueue", {"FirstTrackNumberEnqueued": "1", "NumTracksAdded": "1", "NewQueueLength": "1"})),
+        FakeResponse(200, _soap_response("AddURIToQueue", receipt)),
+    ])
+    service, _, requests = _service(packets, responses)
+    service.discover()
+    track = SonosTrack("https://media.example.test/one.mp3", "One")
+    with pytest.raises(SonosError, match="queue order"):
+        service.play_queue(MEMBER_ID, [track, track])
+    assert len(requests) == 5
+
+
 def test_play_queue_targets_group_coordinator_and_preserves_action_order() -> None:
     packets, responses = _discover_responses(
         device_id=MEMBER_ID,
@@ -307,8 +330,8 @@ def test_play_queue_targets_group_coordinator_and_preserves_action_order() -> No
     responses.extend(
         [
             FakeResponse(200, _soap_response("RemoveAllTracksFromQueue")),
-            FakeResponse(200, _soap_response("AddURIToQueue", {"FirstTrackNumberEnqueued": "1"})),
-            FakeResponse(200, _soap_response("AddURIToQueue", {"FirstTrackNumberEnqueued": "2"})),
+            FakeResponse(200, _soap_response("AddURIToQueue", {"FirstTrackNumberEnqueued": "1", "NumTracksAdded": "1", "NewQueueLength": "1"})),
+            FakeResponse(200, _soap_response("AddURIToQueue", {"FirstTrackNumberEnqueued": "2", "NumTracksAdded": "1", "NewQueueLength": "2"})),
             FakeResponse(200, _soap_response("SetAVTransportURI")),
             FakeResponse(200, _soap_response("Play")),
         ]

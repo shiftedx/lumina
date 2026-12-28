@@ -117,6 +117,23 @@ def test_queue_keeps_requested_order_and_hides_private_and_missing_tracks(music_
         assert (reply.status_code, reply.json()) == (404, {"detail": "Track not found"})
 
 
+def test_track_favorite_is_member_scoped_and_present_in_existing_music_payloads(music_world) -> None:  # noqa: ANN001
+    _factory, client_for, _root = music_world
+
+    assert client_for(ALICE).put(f"/api/me/favorites/{TRACKS[0]}").status_code == 204
+    marked = client_for(ALICE).post("/api/music/queue", json={"item_ids": [TRACKS[0]]})
+    assert marked.status_code == 200
+    assert marked.json()[0]["is_favorite"] is True
+    other_member = client_for(BOB).post("/api/music/queue", json={"item_ids": [TRACKS[0]]})
+    assert other_member.status_code == 200
+    assert other_member.json()[0]["is_favorite"] is False
+
+    assert client_for(ALICE).delete(f"/api/me/favorites/{TRACKS[0]}").status_code == 204
+    unmarked = client_for(ALICE).post("/api/music/queue", json={"item_ids": [TRACKS[0]]})
+    assert unmarked.status_code == 200
+    assert unmarked.json()[0]["is_favorite"] is False
+
+
 def test_waveform_is_private_fingerprint_bound_cache_not_request_time_analysis(
     music_world, monkeypatch: pytest.MonkeyPatch,
 ) -> None:  # noqa: ANN001
@@ -780,6 +797,10 @@ def test_album_file_quality_is_visible_track_weighted_and_batched(music_world) -
     quality = data["audio_quality"]
     assert quality == {"track_count": 3, "codecs": ["aac", "alac", "flac"], "bit_depths": [16, 24], "sample_rates": [44100, 96000], "bitrate_kbps": 728, "formats_complete": True}
     assert data["tracks"][0]["audio_quality"] == {"codec": "flac", "bitrate_kbps": 1800, "bit_depth": 24, "sample_rate": 96000}
+    queue = client.post("/api/music/queue", json={"item_ids": list(TRACKS)}).json()
+    for track, row in zip(queue, data["tracks"], strict=True):
+        for key in ("codec", "bit_depth", "sample_rate"):
+            assert track[key] == row["audio_quality"][key]
     assert data["tracks"][2]["audio_quality"]["bit_depth"] is None, "A decoder's float precision is not a lossy file's bit depth"
     artist = client.get(f"/api/titles/{ARTIST}").json()
     assert next(row for row in artist["children"] if row["id"] == ALBUM)["audio_quality"] == quality
@@ -809,6 +830,8 @@ def test_album_file_quality_is_visible_track_weighted_and_batched(music_world) -
         artifact.probe = {"audio_codec": "flac", "streams": [{"type": "audio", "codec": "flac", "sample_rate": "invalid", "bit_depth": True, "bit_rate": -1}]}
         artifact.size = None
         db.commit()
+    malformed = client.post("/api/music/queue", json={"item_ids": [TRACKS[0]]}).json()[0]
+    assert malformed["bit_depth"] is None and malformed["sample_rate"] is None
     partial = client.get(f"/api/titles/{ALBUM}").json()["audio_quality"]
     assert partial["bitrate_kbps"] is None, "Do not average only the known tracks and imply full album coverage"
     assert partial["formats_complete"] is False

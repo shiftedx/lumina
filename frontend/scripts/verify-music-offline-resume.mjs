@@ -18,14 +18,25 @@ const identity = { username: fixture.username, password: fixture.password };
 async function login(context) {
   const response = await context.post('/api/session/login', { data: identity });
   assert(response.ok());
-  return { 'X-CSRF-Token': (await response.json()).csrf_token, Origin: origin.origin };
+  const session = await response.json();
+  assert(typeof session.music_storage_id === 'string' && session.music_storage_id.length > 0,
+    'The fixture must return an opaque music storage scope');
+  return { headers: { 'X-CSRF-Token': session.csrf_token, Origin: origin.origin }, storageId: session.music_storage_id };
+}
+
+async function openListeningControls(page) {
+  await page.getByRole('dialog', { name: 'Listening room', exact: true })
+    .getByRole('button', { name: 'Listening controls', exact: true }).click();
+  const controls = page.getByRole('dialog', { name: 'Listening controls', exact: true });
+  await expect(controls).toBeVisible();
+  return controls;
 }
 
 let context;
 try {
-  const headers = await login(api);
+  const { headers, storageId } = await login(api);
   context = await chromium.launchPersistentContext(profile, options);
-  const ownerHeaders = await login(context.request);
+  const { headers: ownerHeaders } = await login(context.request);
   assert((await context.request.post('/api/admin/onboarding/media/complete', { headers: ownerHeaders })).ok());
   let page = context.pages()[0];
   await page.goto(app);
@@ -36,10 +47,59 @@ try {
   await page.getByRole('region', { name: 'Music player', exact: true })
     .getByRole('button', { name: 'Pause music', exact: true }).waitFor();
   await roomButton.click();
-  const room = page.getByRole('dialog', { name: 'Listening room', exact: true });
+  let room = page.getByRole('dialog', { name: 'Listening room', exact: true });
+  // Inject one failure at a time into the real tracks transaction, then retry normally.
+  room = await openListeningControls(page);
+  const saveTrack = room.getByRole('button', { name: 'Save track', exact: true });
+  const storedScope = await page.evaluate(() => {
+    const raw = localStorage.getItem('lumina:music:offline-storage-v2');
+    try { return JSON.parse(raw || 'null')?.storageId; } catch { return null; }
+  });
+  assert.equal(storedScope, storageId, 'The active account must seed the v2 offline scope');
+  for (const fault of ['quota', 'switch']) {
+    await page.evaluate((fault) => {
+      const original = IDBObjectStore.prototype.put;
+      IDBObjectStore.prototype.put = function (...args) {
+        if (this.name !== 'tracks' || this.transaction.db.name !== 'lumina-music-offline') {
+          return original.apply(this, args);
+        }
+        IDBObjectStore.prototype.put = original;
+        if (fault === 'quota') throw new DOMException('Full', 'QuotaExceededError');
+        const request = original.apply(this, args);
+        localStorage.setItem('lumina:music:offline-storage-v2', JSON.stringify({ version: 2, storageId: 'synthetic-other-storage' }));
+        return request;
+      };
+    }, fault);
+    await saveTrack.click();
+    await expect(room.getByText(fault === 'quota' ? /Free browser storage/ : /Offline download cancelled/)).toBeVisible();
+    await expect(saveTrack).toBeEnabled();
+    const state = await page.evaluate(async () => {
+      const raw = localStorage.getItem('lumina:music:offline-storage-v2');
+      let marker = null;
+      try { marker = JSON.parse(raw || 'null')?.storageId ?? null; } catch { /* the assertion below reports invalid state */ }
+      const count = await new Promise((resolve, reject) => {
+        const open = indexedDB.open('lumina-music-offline');
+        open.onerror = () => reject(open.error);
+        open.onsuccess = () => {
+          const db = open.result;
+          const request = db.transaction('tracks').objectStore('tracks').count();
+          request.onsuccess = () => resolve(request.result);
+          request.onerror = () => reject(request.error);
+          db.close();
+        };
+      });
+      return { count, marker };
+    });
+    assert.deepEqual(state, { count: 0, marker: fault === 'quota' ? storageId : 'synthetic-other-storage' });
+    await page.evaluate((storageId) => localStorage.setItem(
+      'lumina:music:offline-storage-v2', JSON.stringify({ version: 2, storageId }),
+    ), storageId);
+  }
   await room.getByRole('button', { name: 'Save album', exact: true }).click();
   await expect(room.getByText('2 tracks are ready offline.', { exact: true })).toBeVisible();
   await expect(room.getByRole('button', { name: 'Track available offline', exact: true })).toBeVisible();
+  await room.getByRole('button', { name: 'Now playing', exact: true }).click();
+  room = page.getByRole('dialog', { name: 'Listening room', exact: true });
   await room.getByRole('button', { name: 'Pause music', exact: true }).click();
   await expect(room.getByRole('button', { name: 'Play music', exact: true })).toBeVisible();
   await room.getByRole('button', { name: 'Close listening room', exact: true }).click();
@@ -65,14 +125,19 @@ try {
   const slider = page.getByRole('slider', { name: 'Track position' });
   await expect.poll(async () => Number(await slider.inputValue())).toBeGreaterThan(23);
   await slider.fill('10');
+  await expect.poll(async () => Number(await slider.inputValue())).toBeLessThan(20);
   await pause.click();
   await expect(page.getByRole('button', { name: 'Play music' })).toBeVisible();
+  await expect.poll(() => page.evaluate((scope) => {
+    try { return JSON.parse(localStorage.getItem(`lumina:music:queue:${scope}`) || 'null')?.position; } catch { return null; }
+  }, storageId)).toBeLessThan(20);
 
   const before = await (await api.get('/api/me/music-session')).json();
   const edited = await api.put('/api/me/music-session', {
     headers,
     data: {
       base_revision: before.revision, item_ids: before.queue.map((track) => track.id),
+      occurrence_ids: before.occurrence_ids,
       entries: before.entries.map((entry) => entry.kind === 'track' ? { kind: 'track', item_id: entry.item_id }
         : { kind: 'acquisition', request_id: entry.request_id }),
       entry_index: before.entry_index, current_index: before.current_index, position_seconds: 41,
@@ -89,6 +154,14 @@ try {
   await expect(reconnectDock.or(reconnectExpand)).toBeVisible();
   if (await reconnectExpand.isVisible()) await reconnectExpand.click();
   await expect(reconnectDock.getByText('Queue conflict.', { exact: false })).toBeVisible();
+  // Keeping device entries may require an explicit confirmation when the server's
+  // occurrence IDs cannot be reused after the independent session edit.
+  page.once('dialog', (dialog) => {
+    if (dialog.type() === 'confirm' && dialog.message().startsWith('Some queue entries cannot be matched to the server.')) {
+      return dialog.accept();
+    }
+    return dialog.dismiss();
+  });
   await reconnectDock.getByRole('button', { name: 'Keep this device' }).click();
   await expect.poll(async () => (await (await api.get('/api/me/music-session')).json()).position_seconds).toBeLessThan(20);
   const resolved = await (await api.get('/api/me/music-session')).json();

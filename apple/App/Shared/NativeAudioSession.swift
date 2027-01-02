@@ -27,6 +27,7 @@ final class NativeAudioSession {
     private(set) var busy = false
     private(set) var playbackMode = NativeMusicTransport.Mode.streaming
     private(set) var playbackQuality: MusicPlaybackQuality?
+    private(set) var musicLevels: NativeMusicTransport.PeakLevels?
     var compatibility = false { didSet { persistPreferences() } }
     var normalization = true { didSet { configureTransport(); persistPreferences() } }
     var crossfadeSeconds = 0.0 {
@@ -67,6 +68,7 @@ final class NativeAudioSession {
     var syncTask: Task<Void, Never>?
     private var sleepTimer: DispatchSourceTimer?
     private var transport: NativeMusicTransport?
+    private var musicLevelsVisible = false
     private var dirty = false
     private var syncing = false
     private var writingMixQueue = false
@@ -99,39 +101,12 @@ final class NativeAudioSession {
     private(set) var uiTestingTVRestoreDiagnostics = "outcome=initial events=initial restoring=0 playback=0 ready=0 pending=0 conflict=0 index=0 generation=0"
     private var uiTestingTVRestoreEvents = ["initial"]
 
-    private func uiTestingTVRestoreFailureKind(_ error: Error) -> String {
-        let error = error as NSError
-        switch error.domain {
-        case NSURLErrorDomain:
-            return "url-\(error.code)"
-        case NSPOSIXErrorDomain:
-            return "posix-\(error.code)"
-        default:
-            return "other"
-        }
-    }
-
-    private func uiTestingTVRestoreCancellationMarker() -> String {
-        "taskcancelled=\(Task.isCancelled ? 1 : 0)"
-    }
-
     private func recordTVRestoreDiagnostic(_ outcome: String) {
         uiTestingTVRestoreEvents.append(outcome)
         if uiTestingTVRestoreEvents.count > 8 { uiTestingTVRestoreEvents.removeFirst() }
         uiTestingTVRestoreDiagnostics = "outcome=\(outcome) events=\(uiTestingTVRestoreEvents.joined(separator: ",")) restoring=\(restoringPausedQueue ? 1 : 0) playback=\(playback == nil ? 0 : 1) ready=\(transportReady ? 1 : 0) pending=\(pendingTVRestoreToggle ? 1 : 0) conflict=\(conflict == nil ? 0 : 1) index=\(snapshot.currentIndex == nil ? 0 : 1) generation=\(generation)"
     }
     #endif
-
-    var isSonos: Bool { snapshot.activeOutput.kind == "sonos" && snapshot.activeOutput.ticketID != nil }
-    var isRemoteOutput: Bool {
-        #if os(iOS)
-        casting.isRemoteOutput || casting.canReturnToDevice
-        #else
-        false
-        #endif
-    }
-    var repeatMode: String { snapshot.repeatMode }
-    var pendingEntries: [MusicQueueEntry] { snapshot.entries.filter { $0.state != nil && $0.state != "playable" } }
 
     init() {
         #if os(iOS)
@@ -198,10 +173,11 @@ final class NativeAudioSession {
         transportReady = false
         if !preservingTVRestoreToggle { clearTVRestoreToggle() }
         startTask?.cancel(); lyricsTask?.cancel(); statusTask?.cancel()
-        transport?.onChange = nil; transport?.onTrack = nil; transport?.onUnsupportedAudio = nil
+        transport?.onChange = nil; transport?.onTrack = nil; transport?.onUnsupportedAudio = nil; transport?.onPeakLevels = nil
         playback?.audioOwner = nil
         playback?.close()
         transport?.stop(); transport = nil
+        musicLevels = nil
         playback = model
         self.preparedTracks = preparedTracks
         compatibleAudioIDs.removeAll()
@@ -350,7 +326,16 @@ final class NativeAudioSession {
                 guard let self, let model, self.playback === model else { return }
                 self.continueNaturally(after: index)
             }
-            transport.onMode = { [weak self] mode in self?.playbackMode = mode }
+            transport.onMode = { [weak self] mode in
+                guard let self else { return }
+                self.playbackMode = mode
+                if mode != .decoded { self.musicLevels = nil }
+            }
+            transport.onPeakLevels = { [weak self, weak model, weak transport] levels in
+                guard let self, let model, let transport, self.playback === model,
+                      self.transport === transport, !self.isSonos, !self.isRemoteOutput else { return }
+                self.musicLevels = levels
+            }
             transport.onQuality = { [weak self, weak model] quality in
                 guard let self, let model, self.playback === model else { return }
                 self.playbackQuality = quality
@@ -367,6 +352,7 @@ final class NativeAudioSession {
                     await transport.select(index, position: position)
                 }
             }
+            transport.setPeakMeterEnabled(musicLevelsVisible)
             configureTransport()
             if isSonos {
                 await transport.start(playing: false)
@@ -502,9 +488,10 @@ final class NativeAudioSession {
         #endif
         if !preservingTVRestoreToggle { clearTVRestoreToggle() }
         startTask?.cancel(); lyricsTask?.cancel(); statusTask?.cancel()
-        transport?.onChange = nil; transport?.onTrack = nil; transport?.onUnsupportedAudio = nil
+        transport?.onChange = nil; transport?.onTrack = nil; transport?.onUnsupportedAudio = nil; transport?.onPeakLevels = nil
         playback?.audioOwner = nil; playback?.close(); playback = nil
         transport?.stop(); transport = nil
+        musicLevels = nil
         snapshot = value; tracks = value.queue
         store.music.persistCheckpoint(snapshot: value, owner: identity)
         guard let index = value.currentIndex, value.queue.indices.contains(index) else {
@@ -1467,9 +1454,10 @@ final class NativeAudioSession {
         transportReady = false
         clearTVRestoreToggle()
         startTask?.cancel(); lyricsTask?.cancel(); statusTask?.cancel(); syncTask?.cancel(); syncTask = nil
-        transport?.onChange = nil; transport?.onTrack = nil; transport?.onUnsupportedAudio = nil
+        transport?.onChange = nil; transport?.onTrack = nil; transport?.onUnsupportedAudio = nil; transport?.onPeakLevels = nil
         playback?.audioOwner = nil; playback?.close(); playback = nil
         transport?.stop(); transport = nil
+        musicLevels = nil
         preparedTracks = nil
         tracks = []; snapshot.queue = []; snapshot.currentIndex = nil; snapshot.positionSeconds = 0
         compatibleAudioIDs.removeAll()
@@ -1481,6 +1469,17 @@ final class NativeAudioSession {
     private func clearTVRestoreToggle() {
         pendingTVRestoreToggle = false
         restoringPausedQueue = false
+    }
+
+    func attachMusicLevels() {
+        musicLevelsVisible = true
+        transport?.setPeakMeterEnabled(true)
+    }
+
+    func detachMusicLevels() {
+        musicLevelsVisible = false
+        transport?.setPeakMeterEnabled(false)
+        musicLevels = nil
     }
 
     private func cancelRestoreTask() {

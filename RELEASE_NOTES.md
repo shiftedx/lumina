@@ -1,5 +1,13 @@
 # Release notes
 
+## Lumina 0.8.0
+
+- **Now Playing** · Sleeve puts album artwork, playback controls and Up Next together. Horizon pairs full-size artwork with synced lyrics when available. Open Signal Path to check the recording, audio processing and known output details.
+- **Seeking** · Lumina prepares private waveforms during background audio analysis. Tracks without waveform data keep the standard seek bar.
+- **Browsing** · Inspect episode details before playback. The Watch synopsis follows the selected title. Large music collections and restricted library pages load less data at once.
+- **Playback** · Improve audio sync for converted sound, preserve static ASS subtitle placement and release watched HLS segments from the browser buffer.
+- **Upgrade** · Schema 44 is unchanged. Back up application data and keep the current image before upgrading. [Operator guide](https://github.com/shiftedx/lumina/blob/v0.8.0/docker/README.md#upgrades)
+
 ## Lumina 0.7.3
 
 - **First startup** · Initialize empty `app.db` files. Commit schema creation and its version stamp together so a restart can retry interrupted first startup. [#411](https://github.com/shiftedx/lumina/issues/411)

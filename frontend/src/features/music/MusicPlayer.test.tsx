@@ -20,21 +20,21 @@ let music: MusicSession;
 vi.mock('../../api', async (original) => ({ ...(await original<typeof import('../../api')>()), castMusic: mocks.cast, controlMusicCast: mocks.control, discoverSonos: mocks.speakers, getMusicCastStatus: mocks.status, getMusicLyrics: mocks.lyrics }));
 vi.mock('./musicOffline', () => ({ enableOfflineShell: mocks.shell, offlineTrack: mocks.cached, saveOfflineTrack: mocks.save }));
 vi.mock('./musicSession', () => ({
-  useMusicSession: () => music, currentMusicSampleRate: () => 48000, setMusicOwner: mocks.owner, closeMusic: mocks.close,
+  useMusicSession: () => music, observeMusicLevels: () => () => {}, currentMusicSampleRate: () => 48000, setMusicOwner: mocks.owner, closeMusic: mocks.close,
   normalizeMusic: vi.fn(), pauseMusic: mocks.pause, playMusicQueue: mocks.playQueue, reorderMusic: mocks.reorder, repeatMusic: mocks.repeat,
   cancelMusicContinuation: vi.fn(), setMusicContinuation: vi.fn(), removeUpcomingMusicRecommendations: vi.fn(),
   seekMusic: mocks.seek, setMusicVolume: mocks.volume, setMusicCrossfade: mocks.crossfade, setMusicSleepTimer: mocks.sleep, setMusicUnavailablePolicy: mocks.unavailablePolicy, refreshMusicSharedSession: mocks.refreshShared, stepMusic: mocks.step, streamMusicCurrent: mocks.stream, toggleMusic: mocks.toggle, useServerMusicSession: mocks.useServer, keepDeviceMusicSession: mocks.keepDevice, acknowledgeMusicBrowserOutput: mocks.acknowledgeBrowser, resumeMusicFromCast: mocks.resumeBrowser, applyMusicSharedSnapshot: mocks.applyShared,
 }));
 vi.mock('../gallery/WallGrid', () => ({ useMediaQuery: () => false }));
 vi.mock('./MusicExtras', () => ({ MusicVideoRail: () => <div>Performances</div> }));
-vi.mock('../../Artwork', () => ({ Artwork: ({ alt }: { alt: string }) => <span aria-label={alt || undefined} /> }));
+vi.mock('../../Artwork', () => ({ resolveArtworkUrl: (src: string | null) => src, Artwork: ({ alt }: { alt: string }) => <span aria-label={alt || undefined} /> }));
 
 const props = { owner: 'member-a', onWatchVideo: vi.fn(), onOpenAlbum: vi.fn(), onOpenPlaylists: vi.fn() };
 
 beforeEach(() => {
   vi.clearAllMocks(); setMusicCast(null); localStorage.clear();
   music = { owner: 'member-a', queue, playback: { index: 0, position: 12, duration: 180, playing: true, loading: false, error: null }, mode: 'gapless', volume: .7, normalize: true, repeat: 'off', shuffle: false, sharedRevision: 1, sharedConflict: null, crossfadeSeconds: 0, sleepUntil: null, message: null, sharedEntries: [], sharedEntryIndex: 0, continuation: false, unavailablePolicy: 'skip' };
-  mocks.control.mockResolvedValue({}); mocks.speakers.mockResolvedValue([{ id: 'speaker-1', name: 'Kitchen', model: 'One', coordinator_id: 'speaker-1' }]);
+  mocks.playQueue.mockResolvedValue(undefined); mocks.control.mockResolvedValue({}); mocks.speakers.mockResolvedValue([{ id: 'speaker-1', name: 'Kitchen', model: 'One', coordinator_id: 'speaker-1' }]);
   mocks.status.mockResolvedValue({ transport_state: 'PLAYING', volume: 35, track: { track_number: 1, position_seconds: 12, duration_seconds: 180 } });
   mocks.lyrics.mockResolvedValue({ plain: 'Server lyric', cues: [], source: 'library', instrumental: false });
   mocks.cached.mockResolvedValue(undefined); mocks.shell.mockResolvedValue(undefined); mocks.save.mockResolvedValue(undefined); mocks.cast.mockResolvedValue({ ticket_id: 'ticket-1', state: {}, requested_count: 3, queued_count: 3, excluded_count: 0, queue_indices: [0, 1, 2], current_index: 0, position_seconds: 12, session: {} }); mocks.resumeBrowser.mockResolvedValue(undefined); mocks.acknowledgeBrowser.mockResolvedValue(undefined);
@@ -43,6 +43,36 @@ beforeEach(() => {
 afterEach(() => { vi.useRealTimers(); setMusicCast(null); delete (navigator as { mediaSession?: unknown }).mediaSession; vi.unstubAllGlobals(); });
 
 describe('MusicPlayer', () => {
+  it('seeks without a cached waveform and distinguishes source quality from the hardware rate', async () => {
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => url.endsWith('/waveform')
+      ? new Response(null, { status: 204 }) : Response.json({ enabled: false })));
+    render(<MusicPlayer {...props} />);
+    await userEvent.click(screen.getByRole('button', { name: 'Open listening room for Song one' }));
+    fireEvent.change(screen.getByRole('slider', { name: 'Seek in track' }), { target: { value: '70' } });
+    expect(mocks.seek).toHaveBeenCalledWith(70);
+    await userEvent.click(screen.getByRole('button', { name: 'Signal path' }));
+    const signal = screen.getByRole('dialog', { name: 'Signal path' });
+    expect(within(signal).getByText('FLAC · 24-bit / 48 kHz · 2 channels')).toBeTruthy();
+    expect(within(signal).getByText(/Audio context · 48 kHz. Output rate unknown/)).toBeTruthy();
+    await userEvent.click(within(signal).getByRole('button', { name: 'Close signal path' }));
+    expect(screen.getByRole('dialog', { name: 'Listening room' })).toBeTruthy();
+  });
+
+  it('switches between sleeve and horizon while keeping lyrics and queue actions connected', async () => {
+    mocks.lyrics.mockResolvedValue({ plain: null, cues: [{ start: 5, text: 'A lyric line' }], source: 'library', instrumental: false });
+    render(<MusicPlayer {...props} />);
+    await userEvent.click(screen.getByRole('button', { name: 'Open listening room for Song one' }));
+    const room = screen.getByRole('dialog', { name: 'Listening room' });
+    await userEvent.click(within(room).getByRole('button', { name: 'Show horizon view' }));
+    expect(within(room).getByRole('button', { name: 'Show sleeve view' }).getAttribute('aria-pressed')).toBe('true');
+    await userEvent.click(await within(room).findByRole('button', { name: 'A lyric line' }));
+    expect(mocks.seek).toHaveBeenCalledWith(5);
+    await userEvent.click(within(room).getByRole('button', { name: /Second Song/ }));
+    expect(mocks.playQueue).toHaveBeenCalledWith(queue, 1);
+    await userEvent.click(within(room).getByRole('button', { name: 'Show sleeve view' }));
+    expect(within(room).getByRole('button', { name: 'Show horizon view' }).getAttribute('aria-pressed')).toBe('false');
+  });
+
   it('keeps the player usable when lyrics return only a provider error', async () => {
     mocks.lyrics.mockResolvedValue({ error: 'Music provider is temporarily unavailable', refreshing: false });
 

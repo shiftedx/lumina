@@ -43,46 +43,16 @@ extension PlaybackScreen {
         16
         #endif
     }
-    #if os(tvOS)
-    var tvAudioControlBand: some View {
-        VStack(spacing: 18) {
-            Button("Queue", glyph: .queue) { queuePresented = true }
-                .labelStyle(.iconOnly)
-                .accessibilityValue(playback.queue.isEmpty ? "Empty" : "\(playback.queueIndex + 1) of \(playback.queue.count)")
-                .accessibilityIdentifier("audioQueueButton")
-                .disabled(playback.queue.isEmpty)
-                .focused($focusedAudioControl, equals: .queue)
-                .onMoveCommand { direction in
-                    if direction == .up { focusedAudioControl = .artwork }
-                }
-            audioPlayPauseButton
-                .focused($focusedAudioControl, equals: .playPause)
-            audioRepeatButton
-                .labelStyle(.iconOnly)
-                .focused($focusedAudioControl, equals: .repeatMode)
-            Button("Stop", glyph: .stop, variant: .solid) { stopAudio() }
-                .labelStyle(.iconOnly)
-                .accessibilityIdentifier("audioStopButton")
-                .focused($focusedAudioControl, equals: .stop)
-                .onMoveCommand { direction in
-                    if direction == .down { focusedAudioControl = .timeline }
-                }
-        }
-        .font(.title2)
-        .buttonStyle(LuminaQuietActionStyle(mediaOverlay: true))
-        .focusSection()
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("audioControlBand")
-    }
-    #endif
+    var audioTimeline: some View { audioProgress(horizon: false) }
 
-    var audioTimeline: some View {
+    func audioProgress(horizon: Bool) -> some View {
         VStack(spacing: 8) {
             #if os(tvOS)
-            ProgressView(value: min(playback.elapsedSeconds, max(1, playback.request.item.durationSeconds)), total: max(1, playback.request.item.durationSeconds))
-                .tint(focusedAudioControl == .timeline ? .white : LuminaTheme.brand)
+            NativeMusicWaveform(library: store.music, item: playback.request.item, position: playback.elapsedSeconds,
+                                focused: focusedAudioControl == .timeline)
+                .frame(height: 70)
             #else
-            MusicTimelineSlider(value: Binding(get: { playback.elapsedSeconds }, set: { playback.seek(to: $0) }), duration: playback.request.item.durationSeconds, onEditing: { editing in
+            MusicTimelineSlider(transparent: !horizon, value: Binding(get: { playback.elapsedSeconds }, set: { playback.seek(to: $0) }), duration: playback.request.item.durationSeconds, onEditing: { editing in
                 if editing {
                     audioIsScrubbing = true
                     revealAudioTimeline()
@@ -91,6 +61,11 @@ extension PlaybackScreen {
                 }
             })
                 .frame(height: 44)
+                .background {
+                    if !horizon {
+                        NativeMusicWaveform(library: store.music, item: playback.request.item, position: playback.elapsedSeconds)
+                    }
+                }
                 .accessibilityLabel("Track position")
             #endif
             HStack {
@@ -98,12 +73,13 @@ extension PlaybackScreen {
                 Spacer()
                 Text(Duration.seconds(playback.request.item.durationSeconds).formatted(.time(pattern: .minuteSecond)))
             }
-            .font(.caption.monospacedDigit()).foregroundStyle(.white.opacity(0.8))
+            .font(.caption.monospacedDigit()).opacity(0.8)
         }
         #if os(tvOS)
         .padding(.horizontal, 12)
         .padding(.vertical, 10)
-        .background(focusedAudioControl == .timeline ? .white.opacity(0.1) : .clear,
+        .foregroundStyle(focusedAudioControl == .timeline ? LuminaTheme.theater : .white)
+        .background(focusedAudioControl == .timeline ? .white : .clear,
                     in: RoundedRectangle(cornerRadius: 12, style: .continuous))
         .contentShape(.rect)
         .focusable()
@@ -116,9 +92,9 @@ extension PlaybackScreen {
             case .right:
                 playback.seek(to: playback.elapsedSeconds + 15)
             case .up:
-                focusedAudioControl = .artwork
+                focusedAudioControl = .quality
             case .down:
-                audioOptionsFocusRequest += 1
+                focusedAudioControl = .playPause
             default:
                 break
             }

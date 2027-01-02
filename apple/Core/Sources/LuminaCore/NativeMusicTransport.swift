@@ -15,6 +15,15 @@ public final class NativeMusicTransport {
             self.index = index; self.position = position; self.playing = playing; self.finished = finished; self.error = error
         }
     }
+    public struct PeakLevels: Equatable, Sendable {
+        public let left: Float
+        public let right: Float
+
+        public init(left: Float, right: Float) {
+            self.left = min(1, max(0, left))
+            self.right = min(1, max(0, right))
+        }
+    }
     private final class PreparedAudio: @unchecked Sendable {
         let file: AVAudioFile
         let temporary: URL?
@@ -38,6 +47,7 @@ public final class NativeMusicTransport {
     public var onNaturalEnd: ((Int) -> Void)?
     public var onTrack: ((PlaybackRequest, Int) -> Void)?
     public var onMode: ((Mode) -> Void)?
+    public var onPeakLevels: ((PeakLevels?) -> Void)?
     public private(set) var quality: MusicPlaybackQuality? {
         didSet { onQuality?(quality) }
     }
@@ -56,6 +66,9 @@ public final class NativeMusicTransport {
     private var engine: AVAudioEngine?
     private var nodes: [AVAudioPlayerNode] = []
     private var gainStages: [[AVAudioUnitEQ]] = []
+    private var peakMeterEnabled = false
+    private var peakMeterInstalled = false
+    private var peakMeterGeneration = 0
     private var current: Slot?
     private var next: Slot?
     private var retiring: Slot?
@@ -91,13 +104,17 @@ public final class NativeMusicTransport {
     }
 
     isolated deinit {
+        removePeakMeter()
         qualityTask?.cancel()
         if let streamObserver { streaming?.removeTimeObserver(streamObserver) }
         progressiveAssets.values.forEach { $0.cancel() }
     }
 
     private func prepareEngine() -> AVAudioEngine {
-        if let engine { return engine }
+        if let engine {
+            installPeakMeterIfPossible()
+            return engine
+        }
         let engine = AVAudioEngine()
         self.engine = engine
         nodes = [AVAudioPlayerNode(), AVAudioPlayerNode()]
@@ -112,7 +129,14 @@ public final class NativeMusicTransport {
             engine.connect(stages[0], to: stages[1], format: format)
             engine.connect(stages[1], to: engine.mainMixerNode, format: format)
         }
+        installPeakMeterIfPossible()
         return engine
+    }
+
+    public func setPeakMeterEnabled(_ enabled: Bool) {
+        peakMeterEnabled = enabled
+        if enabled { installPeakMeterIfPossible() }
+        else { removePeakMeter() }
     }
 
     public func configure(repeatMode: String, crossfade: Double, normalize: Bool, volume: Float, shuffle: Bool = false) {
@@ -206,6 +230,7 @@ public final class NativeMusicTransport {
             timer?.cancel(); timer = nil
             pausedAt = mach_absolute_time()
             wantsPlayback = false
+            removePeakMeter()
             nodes.forEach { $0.pause() }
             engine?.pause()
             progressiveAssets.values.forEach { $0.setPaused(true) }
@@ -226,6 +251,7 @@ public final class NativeMusicTransport {
         do {
             if mode == .decoded, current != nil, let engine {
                 try engine.start()
+                installPeakMeterIfPossible()
                 let resumeAt = mach_absolute_time() + AVAudioTime.hostTime(forSeconds: 0.08)
                 playbackStartsAt = resumeAt
                 let shift = resumeAt - pausedAt
@@ -281,6 +307,7 @@ public final class NativeMusicTransport {
 
     private func stopRuntime() {
         qualityTask?.cancel(); qualityTask = nil; qualityProbeID = nil; quality = nil
+        removePeakMeter()
         generation += 1
         wantsPlayback = false; blockedAdvance = nil; pausedAt = nil; playbackStartsAt = 0
         lastTickState = nil
@@ -309,6 +336,50 @@ public final class NativeMusicTransport {
         if gainStages[node][0].globalGain != first { gainStages[node][0].globalGain = first }
         if gainStages[node][1].globalGain != second { gainStages[node][1].globalGain = second }
         if nodes[node].volume != level { nodes[node].volume = level }
+    }
+
+    private func installPeakMeterIfPossible() {
+        guard peakMeterEnabled, mode == .decoded, !peakMeterInstalled, let engine else { return }
+        peakMeterGeneration += 1
+        let generation = peakMeterGeneration
+        engine.mainMixerNode.installTap(onBus: 0, bufferSize: 2_048, format: nil) { @Sendable [weak self] buffer, _ in
+            guard let levels = Self.peakLevels(in: buffer) else { return }
+            Task { @MainActor [weak self] in
+                guard let self, self.peakMeterEnabled, self.peakMeterInstalled,
+                      self.peakMeterGeneration == generation else { return }
+                self.onPeakLevels?(levels)
+            }
+        }
+        peakMeterInstalled = true
+    }
+
+    private func removePeakMeter() {
+        peakMeterGeneration += 1
+        if peakMeterInstalled {
+            engine?.mainMixerNode.removeTap(onBus: 0)
+            peakMeterInstalled = false
+        }
+        onPeakLevels?(nil)
+    }
+
+    nonisolated private static func peakLevels(in buffer: AVAudioPCMBuffer) -> PeakLevels? {
+        guard !buffer.format.isInterleaved, buffer.format.channelCount > 0, let channels = buffer.floatChannelData, buffer.frameLength > 0 else { return nil }
+        let count = Int(buffer.frameLength)
+        let leftPeak = peak(in: channels[0], count: count)
+        let rightPeak = buffer.format.channelCount > 1 ? peak(in: channels[1], count: count) : leftPeak
+        return PeakLevels(left: meterLevel(for: leftPeak), right: meterLevel(for: rightPeak))
+    }
+
+    nonisolated private static func peak(in samples: UnsafeMutablePointer<Float>, count: Int) -> Float {
+        var result: Float = 0
+        for index in 0..<count { result = max(result, abs(samples[index])) }
+        return result
+    }
+
+    nonisolated private static func meterLevel(for peak: Float) -> Float {
+        guard peak > 0, peak.isFinite else { return 0 }
+        let decibels = 20 * log10(Double(peak))
+        return Float(min(1, max(0, (decibels + 60) / 60)))
     }
 
     private func beginDecoded(_ audio: PreparedAudio, index: Int, offset: Double) throws {

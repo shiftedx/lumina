@@ -19,6 +19,9 @@ export default defineConfig({
         // drags every module it imports (api, gallery, luminaModel) into itself and the main bundle then loads it eagerly.
         chunkFileNames: (chunk) => (chunk.facadeModuleId?.includes('/src/features/palette/CommandPalette') ? 'assets/palette-[hash].js' : 'assets/[name]-[hash].js'),
         manualChunks(id) {
+          // The music catalog, queue and player share one cacheable stylesheet.
+          // Keep the independent downloadable shell on its own dependency graph.
+          if (id.includes('/src/features/music/') && id.endsWith('.css') && !id.endsWith('/offline.css')) return 'music-styles';
           // React and lucide are shared by every chunk; without their own chunk Rollup puts them in `ui`
           // (main.tsx imports ui first) and the ui budget would measure React instead of the primitives.
           if (/\/node_modules\/(react|react-dom|scheduler|lucide-react)\//.test(id)) return 'vendor';

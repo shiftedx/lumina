@@ -17,8 +17,8 @@ struct PlaybackScreen: View {
     @State private var startedPresentation = false
     @State private var attemptedAudioAdoption = false
     @State private var presentationError: String?
+    @State var audioQualityPresented = false
     @State var queuePresented = false
-    @State var audioOptionsFocusRequest = 0
     @State var isMuted = false
     @State var videoChromeVisible = true
     @State var pictureInPicturePossible = false
@@ -37,7 +37,7 @@ struct PlaybackScreen: View {
     @FocusState var focusedVideoControl: String?
     #if os(tvOS)
     enum TVAudioFocus: Hashable {
-        case artwork
+        case quality
         case queue
         case playPause
         case repeatMode
@@ -58,8 +58,8 @@ struct PlaybackScreen: View {
     enum AudioCompanion { case lyrics, queue }
     @State var audioCompanion = AudioCompanion.lyrics
     @State var audioOptionsPresented = false
-    @State var audioQualityPresented = false
     @State var phoneLyricsPresented = false
+    @AppStorage("native.audio.phonePresentation") var phoneAudioPresentation = "sleeve"
     @State var audioStageSize = CGSize.zero
     @State var audioTimelineVisible = true
     @State var audioIsScrubbing = false

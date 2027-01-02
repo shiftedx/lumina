@@ -11,118 +11,7 @@ import UIKit
 
 extension PlaybackScreen {
     #if os(tvOS)
-    var audioStage: some View {
-        GeometryReader { geometry in
-            ZStack(alignment: .trailing) {
-                ScrollView {
-                    VStack(spacing: 0) {
-                        ZStack(alignment: .bottom) {
-                            CachedArtworkImage(url: store.imageURL(for: playback.request.item, maxWidth: 2000)) { image in
-                                image.resizable().scaledToFill()
-                            } placeholder: {
-                                Color.black.overlay {
-                                    LuminaIcon(glyph: .music, variant: .solid, size: 40)
-                                }
-                            }
-                            .frame(width: geometry.size.width, height: geometry.size.height)
-                            .clipped()
-                            .accessibilityHidden(true)
-
-                            Button { playback.togglePlayback() } label: {
-                                Color.clear
-                                    .frame(width: geometry.size.width, height: geometry.size.height)
-                                    .contentShape(.rect)
-                            }
-                            .buttonStyle(.plain)
-                            .focusEffectDisabled()
-                            .focused($focusedAudioControl, equals: .artwork)
-                            .defaultFocus($focusedAudioControl, .artwork)
-                            .accessibilityLabel("Album artwork for \(playback.request.item.album ?? playback.request.item.name)")
-                            .accessibilityValue(playback.request.item.name)
-                            .accessibilityIdentifier("audioAlbumArtwork")
-                            .accessibilityAction(named: "Next track") { skipAudioTrack(offset: 1) }
-                            .accessibilityAction(named: "Previous track") { skipAudioTrack(offset: -1) }
-                            .onMoveCommand { direction in
-                                switch direction {
-                                case .left:
-                                    skipAudioTrack(offset: -1)
-                                case .right:
-                                    skipAudioTrack(offset: 1)
-                                case .down:
-                                    focusedAudioControl = playback.queue.isEmpty ? .playPause : .queue
-                                default:
-                                    break
-                                }
-                            }
-
-                            VStack(alignment: .leading, spacing: 12) {
-                                audioTimeline
-                            }
-                            .padding(.horizontal, audioHorizontalInset)
-                            .padding(.bottom, 60)
-                            .background {
-                                LinearGradient(colors: [.clear, .black.opacity(0.88)], startPoint: .top, endPoint: .bottom)
-                                    .frame(height: 220)
-                                    .frame(maxHeight: .infinity, alignment: .bottom)
-                            }
-                        }
-                        .frame(width: geometry.size.width, height: geometry.size.height)
-                        .overlay {
-                            // The standard artwork ring sits outside its label and would be offscreen here.
-                            if focusedAudioControl == .artwork {
-                                RoundedRectangle(cornerRadius: 8)
-                                    .strokeBorder(.white, lineWidth: 4)
-                                    .shadow(color: .black.opacity(0.8), radius: 4)
-                                    .padding(24)
-                                    .allowsHitTesting(false)
-                                    .accessibilityHidden(true)
-                            }
-                        }
-
-                        VStack(alignment: .leading, spacing: 32) {
-                            VStack(alignment: .leading, spacing: 10) {
-                                Text(playback.request.item.name)
-                                    .font(TVTypography.pageTitle)
-                                    .fixedSize(horizontal: false, vertical: true)
-                                    .accessibilityIdentifier("nowPlayingTitle")
-                                Text(playback.request.item.artists?.joined(separator: ", ") ?? playback.request.item.albumArtist ?? "")
-                                    .font(TVTypography.body)
-                                    .foregroundStyle(.white.opacity(0.9))
-                                if let album = playback.request.item.album {
-                                    Text(album)
-                                        .font(TVTypography.metadata)
-                                        .foregroundStyle(.white.opacity(0.65))
-                                }
-                            }
-                            Text(playback.request.methodLabel)
-                                .font(TVTypography.metadata)
-                                .foregroundStyle(.white.opacity(0.6))
-                                .accessibilityIdentifier("audioPlaybackMethod")
-                            NativeAudioOptions(session: audioSession, playback: playback,
-                                               focusLyricsRequest: audioOptionsFocusRequest)
-                        }
-                        .frame(maxWidth: 1120, alignment: .leading)
-                        .padding(.horizontal, audioHorizontalInset)
-                        .padding(.vertical, 60)
-                        .frame(maxWidth: .infinity, alignment: .top)
-                        .background(LuminaTheme.theater)
-                        .focusSection()
-                    }
-                }
-                .scrollIndicators(.hidden)
-                .scrollClipDisabled()
-                tvAudioControlBand
-                    .padding(.trailing, audioHorizontalInset)
-            }
-        }
-        .ignoresSafeArea()
-        .foregroundStyle(.white)
-        .accessibilityIdentifier("audioPlayerStage")
-        .onAppear { focusedAudioControl = .artwork }
-        .onChange(of: queuePresented) { _, presented in
-            if !presented { focusedAudioControl = .queue }
-        }
-    }
+    var audioStage: some View { tvAudioSleeveStage }
 
     #else
     var audioStage: some View {
@@ -145,79 +34,63 @@ extension PlaybackScreen {
     var usesExpandedAudioLayout: Bool { expandedAudioFits(audioStageSize) }
 
     private func phoneAudioStage(in geometry: GeometryProxy) -> some View {
-        let top: CGFloat = 8
-        // Reserve room for metadata and transport before assigning space to the cover.
-        let side = max(120, min(geometry.size.width - 48, geometry.size.height - top - 444))
+        let horizon = phoneAudioPresentation == "horizon"
+        let artworkSide = max(120, min(geometry.size.width - 48, geometry.size.height - 455))
         return ScrollView {
             VStack(spacing: 0) {
-                VStack(spacing: 12) {
-                    HStack {
-                        Button { finish() } label: {
-                            LuminaIcon(glyph: .chevronDown, size: 24)
-                                .frame(width: 44, height: 44).contentShape(.rect)
-                        }
-                        .accessibilityLabel("Close player")
-                        .accessibilityIdentifier("closePlayerButton")
-                        Spacer()
-                        Text("Now playing").font(.subheadline.weight(.medium))
-                            .foregroundStyle(.white.opacity(0.7))
-                        Spacer()
-                        audioOptionsMenu
-                    }
-                    CachedArtworkImage(url: store.imageURL(for: playback.request.item, maxWidth: 1_600)) { image in
-                        image.resizable().scaledToFit()
-                    } placeholder: {
-                        LuminaTheme.theater.overlay { LuminaIcon(glyph: .music, size: 64) }
-                    }
-                    .frame(width: side, height: side)
-                    .clipShape(.rect(cornerRadius: 12))
-                    .accessibilityElement(children: .ignore)
-                    .accessibilityLabel("Album artwork for \(playback.request.item.album ?? playback.request.item.name)")
-                    .accessibilityValue(playback.request.item.name)
-                    .accessibilityIdentifier("audioAlbumArtwork")
-                    .accessibilityAction(named: "Next track") { skipAudioTrack(offset: 1) }
-                    .accessibilityAction(named: "Previous track") { skipAudioTrack(offset: -1) }
-                    .gesture(AudioArtworkSwipe(onSkip: skipAudioTrack))
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(playback.request.item.name)
-                            .font(LuminaTheme.heading(22, relativeTo: .title2).weight(.medium))
-                            .accessibilityIdentifier("nowPlayingTitle")
-                        Text(playback.request.item.artists?.joined(separator: ", ") ?? playback.request.item.albumArtist ?? "")
-                            .font(.body).foregroundStyle(.white.opacity(0.8))
-                        if let album = playback.request.item.album {
-                            Text(album).font(.subheadline).foregroundStyle(.white.opacity(0.6))
-                        }
-                    }
-                    .lineLimit(2)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    audioQualityReadout
-                    audioTimeline
-                    phoneAudioTransport
+                phoneAudioHeader
+                if horizon {
+                    phoneAudioArtwork(side: geometry.size.width, height: artworkSide + 24, horizon: true)
+                        .clipped()
+                        .padding(.horizontal, -24)
+                } else {
+                    phoneAudioArtwork(side: artworkSide, horizon: false)
+                        .padding(.top, 10)
                 }
-                .frame(minHeight: max(0, geometry.size.height - top - 16), alignment: .top)
-                .padding(.top, top)
-                .padding(.bottom, 16)
-                VStack(alignment: .leading, spacing: 16) {
-                    if let error = displayedError ?? playback.syncError {
-                        Text(error).font(.callout)
+                phoneAudioMetadata
+                    .padding(.top, horizon ? 0 : 20)
+                Group {
+                    if horizon {
+                        audioProgress(horizon: true)
+                    } else {
+                        audioTimeline
                     }
-                    Text(playback.request.methodLabel).font(.caption).foregroundStyle(.secondary)
-                        .accessibilityIdentifier("audioPlaybackMethod")
-                    NativeAudioOptions(session: audioSession, playback: playback)
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.vertical, 16)
+                .padding(.top, 8)
+                phoneAudioTransport
+                    .padding(.top, 8)
+                phoneAudioUtilities
+                    .padding(.top, 14)
+                phoneAudioUpNext
+                    .padding(.top, 16)
+                if let error = displayedError ?? playback.syncError {
+                    Text(error).font(.callout).frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.top, 12)
+                }
+                Text(playback.request.methodLabel).font(.caption).foregroundStyle(.secondary)
+                    .accessibilityIdentifier("audioPlaybackMethod")
+                    .padding(.top, 8)
+                NativeAudioOptions(session: audioSession, playback: playback)
+                    .padding(.vertical, 16)
             }
             .padding(.horizontal, 24)
-        }
-        .safeAreaInset(edge: .bottom, spacing: 0) {
-            phoneAudioUtilities
-                .padding(.horizontal, 24)
-                .padding(.top, 32)
-                .padding(.bottom, 20)
-                .background(LuminaTheme.theater)
+            .padding(.bottom, 16)
+            .frame(minHeight: geometry.size.height, alignment: .top)
         }
         .scrollBounceBehavior(.basedOnSize)
+        .background {
+            if horizon {
+                LuminaTheme.theater.ignoresSafeArea()
+            } else {
+                CachedArtworkImage(url: store.imageURL(for: playback.request.item, maxWidth: 400)) { image in
+                    image.resizable().scaledToFill().blur(radius: 70)
+                } placeholder: { LuminaTheme.theater }
+                    .overlay(.black.opacity(0.82))
+                    .ignoresSafeArea()
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
+        }
         .foregroundStyle(.white)
         .buttonStyle(.plain)
         .accessibilityIdentifier("audioPlayerStage")
@@ -235,13 +108,171 @@ extension PlaybackScreen {
         }
     }
 
+    private var phoneAudioHeader: some View {
+        HStack {
+            Button { finish() } label: {
+                LuminaIcon(glyph: .chevronDown, size: 24)
+                    .frame(width: 44, height: 44).contentShape(.rect)
+            }
+            .accessibilityLabel("Close player")
+            .accessibilityIdentifier("closePlayerButton")
+            Spacer()
+            HStack(alignment: .firstTextBaseline, spacing: 7) {
+                LuminaBrandMark().frame(width: 25, height: 16).luminaBrandMarkBaseline()
+                Text("Lumina").font(.headline.weight(.semibold))
+            }
+            .accessibilityElement(children: .combine)
+            Spacer()
+            audioOptionsMenu
+        }
+    }
+
+    private func phoneAudioArtwork(side: CGFloat, height: CGFloat? = nil, horizon: Bool) -> some View {
+        CachedArtworkImage(url: store.imageURL(for: playback.request.item, maxWidth: 1_600)) { image in
+            image.resizable().scaledToFill()
+        } placeholder: {
+            LuminaTheme.theater.overlay { LuminaIcon(glyph: .music, size: 64) }
+        }
+        .frame(width: side, height: height ?? side)
+        .clipped()
+        .overlay {
+            if horizon {
+                LinearGradient(colors: [.clear, .clear, LuminaTheme.theater], startPoint: .top, endPoint: .bottom)
+                    .allowsHitTesting(false)
+            }
+        }
+        .clipShape(.rect(cornerRadius: horizon ? 0 : 8))
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Album artwork for \(playback.request.item.album ?? playback.request.item.name)")
+        .accessibilityValue(playback.request.item.name)
+        .accessibilityIdentifier("audioAlbumArtwork")
+        .accessibilityAction(named: "Next track") { skipAudioTrack(offset: 1) }
+        .accessibilityAction(named: "Previous track") { skipAudioTrack(offset: -1) }
+        .gesture(AudioArtworkSwipe(onSkip: skipAudioTrack))
+    }
+
+    private var phoneAudioMetadata: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(playback.request.item.name)
+                .font(LuminaTheme.heading(28, relativeTo: .title).weight(.semibold))
+                .accessibilityIdentifier("nowPlayingTitle")
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 12) {
+                    phoneAudioArtist.fixedSize(horizontal: true, vertical: false)
+                    Spacer(minLength: 0)
+                    phoneAudioQuality.fixedSize(horizontal: true, vertical: false)
+                }
+                VStack(alignment: .leading, spacing: 4) {
+                    phoneAudioArtist
+                    phoneAudioQuality
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var phoneAudioArtist: some View {
+        Text([playback.request.item.artists?.joined(separator: ", ") ?? playback.request.item.albumArtist,
+              playback.request.item.album].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · "))
+            .font(.body).foregroundStyle(.white.opacity(0.7)).lineLimit(2)
+    }
+
+    private var phoneAudioQuality: some View {
+        Button { audioQualityPresented = true } label: {
+            HStack(spacing: 6) {
+                if !audioSession.isSonos, !audioSession.isRemoteOutput,
+                   let format = audioSession.playbackQuality?.playback {
+                    Text(format.codec)
+                        .foregroundStyle(LuminaTheme.brand)
+                        .padding(.horizontal, 5).padding(.vertical, 2)
+                        .overlay { RoundedRectangle(cornerRadius: 3).stroke(LuminaTheme.brand.opacity(0.55)) }
+                    Text([format.bitDepth.map { "\($0)-bit" },
+                          format.sampleRate.isFinite && format.sampleRate > 0
+                            ? "\((format.sampleRate / 1_000).formatted(.number.precision(.fractionLength(0...1)))) kHz" : nil]
+                        .compactMap { $0 }.joined(separator: " / "))
+                        .foregroundStyle(.white.opacity(0.7))
+                } else {
+                    Text(audioSession.isSonos || audioSession.isRemoteOutput ? "Remote output" : "Reading format…")
+                        .foregroundStyle(.white.opacity(0.7))
+                }
+            }
+            .font(.system(.caption2, design: .monospaced))
+            .frame(minHeight: 44)
+            .contentShape(.rect)
+        }
+        .accessibilityLabel("Playback quality")
+        .accessibilityValue(activeAudioQualityLabel)
+        .accessibilityIdentifier("audioQualityButton")
+    }
+
     private var phoneAudioTransport: some View {
-        HStack(spacing: 28) {
+        HStack(spacing: 0) {
+            Color.clear.frame(width: 44, height: 44).accessibilityHidden(true)
             Spacer(minLength: 0)
-            audioTrackTransportButtons
+            Button { Task { await audioSession.step(-1) } } label: {
+                LuminaIcon(glyph: .previous, variant: .solid, size: 28)
+                    .frame(width: 44, height: 44).contentShape(.rect)
+            }
+            .accessibilityLabel("Previous track")
+            .accessibilityIdentifier("audioPreviousButton")
+            .disabled((!playback.hasPrevious && !audioSession.isSonos) || audioSession.busy)
             Spacer(minLength: 0)
+            Button {
+                if playback.hasFinished { replay() } else { playback.togglePlayback() }
+            } label: {
+                LuminaIcon(glyph: playback.hasFinished || playback.errorMessage != nil ? .sync : playback.isPlaying ? .pause : .play,
+                           variant: .solid, size: 30)
+                    .foregroundStyle(LuminaTheme.onPrimaryControl)
+                    .frame(width: 64, height: 64)
+                    .background(LuminaTheme.primaryControlFill, in: .circle)
+                    .overlay { Circle().stroke(.white.opacity(0.28), lineWidth: 1).padding(-5) }
+                    .contentShape(.rect)
+            }
+            .accessibilityLabel(playback.hasFinished ? "Replay" : playback.errorMessage != nil ? "Retry" : playback.isPlaying ? "Pause" : "Play")
+            .accessibilityIdentifier("audioPlayPauseButton")
+            .disabled(playback.isVideoOutputUnavailable || playback.isReplaying)
+            .environment(\.colorScheme, .dark)
+            Spacer(minLength: 0)
+            Button { Task { await audioSession.step(1) } } label: {
+                LuminaIcon(glyph: .next, variant: .solid, size: 28)
+                    .frame(width: 44, height: 44).contentShape(.rect)
+            }
+            .accessibilityLabel("Next track")
+            .accessibilityIdentifier("audioNextButton")
+            .disabled((!playback.hasNext && !audioSession.isSonos) || audioSession.busy)
+            Spacer(minLength: 0)
+            audioRepeatButton.labelStyle(.iconOnly).frame(width: 44, height: 44)
+                .foregroundStyle(playback.repeatMode == .off ? .white.opacity(0.65) : LuminaTheme.brand)
         }
         .frame(height: 64)
+    }
+
+    @ViewBuilder private var phoneAudioUpNext: some View {
+        let next = playback.queueIndex + 1
+        if playback.queue.indices.contains(next) {
+            let item = playback.queue[next]
+            Button { queuePresented = true } label: {
+                HStack(spacing: 12) {
+                    CachedArtworkImage(url: store.imageURL(for: item, maxWidth: 160)) { image in
+                        image.resizable().scaledToFill()
+                    } placeholder: { LuminaTheme.theater.overlay { LuminaIcon(glyph: .music, size: 20) } }
+                    .frame(width: 42, height: 42).clipped().clipShape(.rect(cornerRadius: 4))
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("UP NEXT").font(.caption2.weight(.semibold)).tracking(1.5).foregroundStyle(LuminaTheme.brand)
+                        Text([item.name, item.artists?.joined(separator: ", ") ?? item.albumArtist]
+                            .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · "))
+                            .font(.subheadline).lineLimit(1)
+                    }
+                    Spacer(minLength: 0)
+                    Image(systemName: "chevron.up").font(.caption.weight(.semibold)).foregroundStyle(.white.opacity(0.6))
+                }
+                .frame(maxWidth: .infinity, minHeight: 54, alignment: .leading)
+                .contentShape(.rect)
+            }
+            .accessibilityLabel("Up next: \(item.name). Open queue")
+            .accessibilityIdentifier("audioUpNextButton")
+            .overlay(alignment: .top) { Rectangle().fill(.white.opacity(0.2)).frame(height: 1).offset(y: -8) }
+        }
     }
 
     private var phoneAudioUtilities: some View {
@@ -251,8 +282,6 @@ extension PlaybackScreen {
             }
             .accessibilityLabel("Lyrics")
             .accessibilityIdentifier("audioLyricsButton")
-            Spacer(minLength: 0)
-            audioRepeatButton.labelStyle(.iconOnly).frame(width: 44, height: 44)
             Spacer(minLength: 0)
             Button { queuePresented = true } label: {
                 LuminaIcon(glyph: .queue).frame(width: 44, height: 44).contentShape(.rect)
@@ -290,49 +319,6 @@ extension PlaybackScreen {
             return "\(quality.input.codec) → \(quality.playback.summary)"
         }
         return quality.playback.summary
-    }
-
-    private var audioQualitySheet: some View {
-        NavigationStack {
-            List {
-                Section("Source file") {
-                    if audioSession.tracks.indices.contains(playback.queueIndex) {
-                        let track = audioSession.tracks[playback.queueIndex]
-                        Text([track.codec?.uppercased(), track.bitDepth.map { "\($0)-bit" },
-                              track.sampleRate.map { "\((Double($0) / 1_000).formatted(.number.precision(.fractionLength(0...1)))) kHz" }]
-                            .compactMap { $0 }.joined(separator: " · "))
-                            .accessibilityIdentifier("audioSourceQuality")
-                    } else { Text("Source format unavailable") }
-                }
-                Section("Active playback") {
-                    if audioSession.isSonos || audioSession.isRemoteOutput {
-                        Text("The receiver owns playback. Its actual output format is not reported to this device.")
-                    } else if let quality = audioSession.playbackQuality {
-                        Text(quality.playback.summary).accessibilityIdentifier("audioPlaybackFormat")
-                        if quality.processed != nil {
-                            Text("Local processing · input \(quality.input.summary)")
-                            Text("The audio engine uses the PCM format shown above. Source resolution does not describe the processed output.")
-                                .font(.callout).foregroundStyle(.secondary)
-                        } else {
-                            Text(playback.request.methodLabel == "Compatible audio" ? "Compatible stream" : "Original stream")
-                        }
-                        Text("Bitrate is an average for compressed audio, or the PCM data rate. It is not download speed.")
-                            .font(.callout).foregroundStyle(.secondary)
-                    } else { Text("Format details are available after native playback starts.") }
-                }
-                if !audioSession.isSonos && !audioSession.isRemoteOutput {
-                    Section("Device output") {
-                        Text("\((AVAudioSession.sharedInstance().sampleRate / 1_000).formatted(.number.precision(.fractionLength(0...1)))) kHz · \(AVAudioSession.sharedInstance().outputNumberOfChannels) channels")
-                        Text("The system or receiver may convert audio for the selected route. This readout does not certify a bit-perfect connection or the final DAC format.")
-                            .font(.callout).foregroundStyle(.secondary)
-                    }
-                }
-            }
-            .navigationTitle("Audio quality")
-            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { audioQualityPresented = false } } }
-        }
-        .preferredColorScheme(.dark)
-        .accessibilityIdentifier("audioQualitySheet")
     }
 
     private var audioOptionsSheet: some View {
@@ -565,6 +551,12 @@ extension PlaybackScreen {
     private var audioOptionsMenu: some View {
         Menu {
             Button("Listening options") { audioOptionsPresented = true }
+            if usesStandardPhonePushedChrome {
+                Button(phoneAudioPresentation == "horizon" ? "Use Sleeve presentation" : "Use Horizon presentation") {
+                    phoneAudioPresentation = phoneAudioPresentation == "horizon" ? "sleeve" : "horizon"
+                }
+                .accessibilityIdentifier("audioPresentationButton")
+            }
             Button("Stop", glyph: .stop) { stopAudio() }
                 .accessibilityIdentifier("audioStopButton")
         } label: {

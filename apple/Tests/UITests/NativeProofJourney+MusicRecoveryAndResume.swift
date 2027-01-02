@@ -64,6 +64,9 @@ extension NativeProofJourney {
             try waitForExistence(element("audioOptionsSheet"), timeout: 15, named: "wide listening options sheet")
         }
         #endif
+        #if os(tvOS)
+        try activate(element("audioOptionsButton"))
+        #endif
         try revealMusicControl(element("audioListeningOptions"))
         try activate(element("audioListeningOptions"))
         XCTAssertTrue(waitUntil(timeout: 5, condition: {
@@ -123,6 +126,10 @@ extension NativeProofJourney {
         let lyric = try XCTUnwrap(fixture.audioLyric)
         try waitForExistence(menuAction(lyric), timeout: 20, named: "timed synthetic lyrics")
         try attachFrame(named: "Native listening options and imported timed lyrics")
+        #if os(tvOS)
+        XCUIRemote.shared.press(.menu)
+        try waitForExistence(element("audioPlayPauseButton"), timeout: 10, named: "TV transport after listening options")
+        #endif
         let pausedBeforeBackground = try waitForPlaybackValue(element("playbackTime"), timeout: 5) { _ in true }
         #if os(iOS)
         try backgroundApplication()
@@ -258,10 +265,7 @@ extension NativeProofJourney {
                 .press(forDuration: 0.1, thenDragTo: application!.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.15, dy: 0.4)))
         }
         #else
-        let artwork = element("audioAlbumArtwork")
-        try revealMusicControl(artwork)
-        XCTAssertTrue(artwork.hasFocus, "Queue skipping must return focus to the artwork surface.")
-        XCUIRemote.shared.press(.right)
+        try activate(element("audioNextButton"))
         #endif
         guard waitUntil(timeout: 20, condition: { self.currentAudioTitle() == fixture.audioTrackTitle }) else {
             throw ProofFailure.ui("Moving a duplicate queue entry did not preserve the next occurrence.")
@@ -429,21 +433,6 @@ extension NativeProofJourney {
     func revealMusicControl(_ control: XCUIElement) throws {
         #if os(tvOS)
         try waitForExistence(control, timeout: 15, named: "music control \(control.identifier)")
-        let railOrder = ["audioQueueButton", "audioPlayPauseButton", "audioRepeatButton", "audioStopButton"]
-        if let railIndex = railOrder.firstIndex(of: control.identifier) {
-            let artwork = element("audioAlbumArtwork")
-            try waitForExistence(artwork, timeout: 15, named: "music artwork focus anchor")
-            guard focus(artwork, timeout: 15) else {
-                throw ProofFailure.ui("The Siri Remote could not focus the music artwork before entering its control rail.")
-            }
-            let queueOffset = element("audioQueueButton").isEnabled ? 0 : 1
-            let presses = railIndex + 1 - min(railIndex, queueOffset)
-            for _ in 0..<presses { XCUIRemote.shared.press(.down) }
-            guard waitUntil(timeout: 8, condition: { control.hasFocus }) else {
-                throw ProofFailure.ui("The Siri Remote could not reach the music control \(control.identifier) through its ordered rail.")
-            }
-            return
-        }
         guard focus(control, timeout: 15) else {
             throw ProofFailure.ui("The Siri Remote could not focus the music control \(control.identifier.isEmpty ? control.label : control.identifier).")
         }

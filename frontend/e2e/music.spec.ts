@@ -241,6 +241,9 @@ for (const viewport of [DESKTOP, PHONE]) {
   test(`listening room adapts to lyrics availability and uses branded choices at ${viewport.width}px`, async ({ page }, testInfo) => {
     await open(page, '/audio/title/album-1', viewport);
     let retry = false;
+    await page.route('**/api/music/tracks/*/waveform', (route) => route.fulfill(viewport === DESKTOP
+      ? { json: { version: 1, peaks: Buffer.alloc(256, 110).toString('base64') } }
+      : { status: 204 }));
     await page.route('**/api/music/tracks/*/lyrics*', (route) => {
       retry ||= new URL(route.request().url()).searchParams.get('retry') === 'true';
       return route.fulfill({ json: retry
@@ -251,8 +254,18 @@ for (const viewport of [DESKTOP, PHONE]) {
     await page.getByRole('region', { name: 'Music player', exact: true }).getByRole('button', { name: 'Open listening room for Song 1' }).click();
     const room = page.getByRole('dialog', { name: 'Listening room' });
     await expect(room.getByText('Music provider is temporarily unavailable')).toBeVisible();
-    await expect(room).toHaveClass(/is-compact/);
+    const seek = room.getByRole('slider', { name: 'Seek in track' });
+    if (viewport === DESKTOP) await expect(seek).toHaveAccessibleDescription('Track waveform');
+    await seek.fill('12');
+    await expect.poll(async () => Number(await seek.inputValue())).toBeGreaterThanOrEqual(11);
+    await room.getByRole('button', { name: 'Recording' }).click();
+    const signal = page.getByRole('dialog', { name: 'Signal path' });
+    await expect(signal.getByText(/Output rate unknown/)).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(signal).not.toBeVisible();
+    await expect(room).toBeVisible();
     const compact = (await room.boundingBox())!;
+    expect(await room.evaluate((dialog) => dialog.scrollWidth <= dialog.clientWidth)).toBe(true);
     await expect(room.locator('select')).toHaveCount(0);
     await room.getByRole('button', { name: 'Crossfade', exact: true }).click();
     await page.getByRole('menuitemradio', { name: '3 seconds' }).click();
@@ -265,7 +278,12 @@ for (const viewport of [DESKTOP, PHONE]) {
     await room.getByRole('button', { name: 'Retry lyrics' }).click();
     await expect(room.getByRole('button', { name: 'Opening line' })).toBeVisible();
     await expect(room).toHaveClass(/has-lyrics/);
-    if (viewport.width > 680) expect((await room.boundingBox())!.width).toBeGreaterThan(compact.width);
+    expect((await room.boundingBox())!.width).toBe(compact.width);
+    await room.getByRole('button', { name: 'Show horizon view' }).click();
+    await expect(room.getByRole('button', { name: 'Show sleeve view' })).toHaveAttribute('aria-pressed', 'true');
+    expect(await room.evaluate((dialog) => dialog.scrollWidth <= dialog.clientWidth)).toBe(true);
+    await expect(room.getByRole('button', { name: 'Opening line' })).toBeVisible();
+    await room.getByRole('button', { name: 'Show sleeve view' }).click();
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
     await noSeriousAxe(page, `room with lyrics ${viewport.width}`);
     await page.screenshot({ path: testInfo.outputPath(`room-with-lyrics-${viewport.width}.png`) });

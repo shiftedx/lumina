@@ -452,6 +452,26 @@ final class LuminaMusicLibraryTests: XCTestCase {
         XCTAssertEqual(restored.cachedTrack(for: musicTrackID)?.title, "Live title", "A late persisted queue must only fill missing track metadata")
     }
 
+    func testWaveformUsesNativeTrackAndRejectsIncompleteOrUnknownPeakFormats() async throws {
+        let library = library()
+        library.configure(session: session())
+        let track = try JSONDecoder().decode(MusicTrack.self, from: musicJSON(trackJSON()))
+        let peaks = Data(0...255)
+        let requests = MusicRequests()
+        MusicURLProtocol.handler = { transport in
+            requests.append(transport.request)
+            transport.respond(["version": 1, "peaks": peaks.base64EncodedString()])
+        }
+        let value = await library.waveform(for: track.mediaItem)
+        XCTAssertEqual(value, Array(peaks))
+        XCTAssertEqual(requests.all.first?.url?.path, "/Lumina/Music/tracks/\(track.nativeID)/waveform")
+        for (version, count) in [(1, 255), (2, 256)] {
+            MusicURLProtocol.handler = { $0.respond(["version": version, "peaks": peaks.prefix(count).base64EncodedString()]) }
+            let unavailable = await library.waveform(for: track.mediaItem)
+            XCTAssertNil(unavailable)
+        }
+    }
+
     func testDownloadRequestUsesOwnOriginNativeFormatAndMediaBrowserHeaderOnly() throws {
         let library = library()
         library.configure(session: session())

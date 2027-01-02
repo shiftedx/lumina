@@ -246,6 +246,15 @@ import Observation
 
     public func cachedTrack(for id: String) -> MusicTrack? { metadata[id] }
 
+    /// Optional, precomputed display data. Missing and older servers keep the seek bar usable.
+    public func waveform(for item: MediaItem) async -> [UInt8]? {
+        struct Waveform: Decodable { let version: Int; let peaks: Data }
+        guard let id = try? safeID(item.id),
+              let result: Waveform = try? await request("tracks/\(id)/waveform"),
+              result.version == 1, result.peaks.count == 256 else { return nil }
+        return Array(result.peaks)
+    }
+
     public func lyrics(for item: MediaItem, retry: Bool = false) async throws -> MusicLyrics {
         let owner = generation
         do {

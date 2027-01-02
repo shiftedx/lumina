@@ -297,8 +297,14 @@ extension NativeProofJourney {
             let inlineCompanion = false
             #endif
             if !inlineCompanion {
+                #if os(tvOS)
+                try activate(element("audioOptionsButton"))
+                #endif
                 try revealMusicControl(element("audioListeningOptions"))
                 try activate(element("audioListeningOptions"))
+                #if os(tvOS)
+                XCUIRemote.shared.press(.menu)
+                #endif
             }
             try revealMusicControl(element("audioQueueButton"))
             try activate(element("audioQueueButton"))

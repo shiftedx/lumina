@@ -7,6 +7,14 @@ import { writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { expect, test, type Browser, type BrowserContext, type Locator, type Page, type TestInfo } from '@playwright/test';
 
+async function playbackQuality(room: Locator) {
+  await room.getByRole('button', { name: 'Signal path' }).click();
+  const sheet = room.getByRole('dialog', { name: 'Signal path' });
+  const quality = await sheet.locator('.music-quality').innerText();
+  await sheet.getByRole('button', { name: 'Close signal path' }).click();
+  return quality;
+}
+
 const ROOT = process.env.AUDIT_READERS_ROOT!;
 const OWNER_STATE = path.join(ROOT, 'owner.json');
 const RUNS = 3;
@@ -197,12 +205,12 @@ test('music decoded, native-streaming fallback, offline, and scheduling evidence
       if (trial === 1) {
         await page.getByRole('button', { name: 'Open listening room', exact: true }).click();
         const room = page.getByRole('dialog', { name: 'Listening room' });
-        codecCoverage = [{ track: await room.locator('.music-room-record h3').innerText(), quality: await room.locator('.music-quality').innerText() }];
+        codecCoverage = [{ track: await room.locator('.music-room-record h3').innerText(), quality: await playbackQuality(room) }];
         for (let index = 0; index < 3; index += 1) {
           const before = await page.evaluate(() => (window as Window & { __auditAudio?: { starts: unknown[] } }).__auditAudio?.starts.length ?? 0);
           await room.getByRole('button', { name: 'Next track' }).click();
           await expect.poll(() => page.evaluate(() => (window as Window & { __auditAudio?: { starts: unknown[] } }).__auditAudio?.starts.length ?? 0), { timeout: 30_000 }).toBeGreaterThan(before);
-          codecCoverage.push({ track: await room.locator('.music-room-record h3').innerText(), quality: await room.locator('.music-quality').innerText() });
+          codecCoverage.push({ track: await room.locator('.music-room-record h3').innerText(), quality: await playbackQuality(room) });
         }
       }
     } finally { await close(context); }
@@ -224,7 +232,7 @@ test('music decoded, native-streaming fallback, offline, and scheduling evidence
     const responseUrl = new URL(response.url());
     expect(responseUrl.searchParams.get('format')).toBe('wav');
     await wavPage.getByRole('button', { name: 'Open listening room', exact: true }).click();
-    const quality = await wavPage.getByRole('dialog', { name: 'Listening room' }).locator('.music-quality').innerText();
+    const quality = await playbackQuality(wavPage.getByRole('dialog', { name: 'Listening room' }));
     expect(quality).toContain('Automatic PCM fallback');
     wavFallback = { audio_clock_schedule_proxy_ms: Math.round((await audioAudit(wavPage)).starts[0].at_ms - clickAt), response_path: responseUrl.pathname, response_format: responseUrl.searchParams.get('format'), response_content_type: response.headers()['content-type'] ?? null, quality_label: quality, proof: 'The native decode was deliberately rejected once; the observed fallback request selected the server WAV conversion.' };
   } finally { await close(wavContext); }
@@ -342,13 +350,13 @@ test('long-form FLAC automatically uses the native streaming path instead of dec
     await page.locator('button.music-dock-track').click();
     const room = page.getByRole('dialog', { name: 'Listening room' });
     await expect(room.locator('.music-room-record h3')).toHaveText('Audit Long Track');
-    await expect(room.locator('.music-quality')).toContainText('Browser streaming');
+    expect(await playbackQuality(room)).toContain('Browser streaming');
     const afterPrimaryPlay = await audioAudit(page);
     expect(afterPrimaryPlay.media_playing_at_ms).toBeGreaterThanOrEqual(clickAt);
     expect(afterPrimaryPlay.starts).toHaveLength(0);
     expect(afterPrimaryPlay.decode_calls).toBe(0);
 
-    const position = page.getByLabel('Track position');
+    const position = room.getByRole('slider', { name: 'Seek in track' });
     await page.evaluate(() => { (window as Window & { __auditAudio?: AudioAudit }).__auditAudio!.media_seeked_current_time_seconds = null; });
     await position.fill('60');
     await expect.poll(() => audioAudit(page).then((audit) => {
@@ -365,7 +373,7 @@ test('long-form FLAC automatically uses the native streaming path instead of dec
       automatic_native_streaming: 'The oversized or unprobed track entered Browser streaming from the primary Play action; no Stream track recovery control was required.',
       primary_play_to_native_media_playing_event_ms: Math.round(afterPrimaryPlay.media_playing_at_ms! - clickAt),
       active_track_heading: await room.locator('.music-room-record h3').innerText(),
-      quality_label: await room.locator('.music-quality').innerText(),
+      quality_label: await playbackQuality(room),
       audio_audit_after_primary_play: afterPrimaryPlay,
       seek_target_seconds: 60,
       media_seeked_current_time_seconds: afterSeek.media_seeked_current_time_seconds,

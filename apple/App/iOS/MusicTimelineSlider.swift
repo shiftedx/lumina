@@ -3,14 +3,13 @@ import UIKit
 
 /// Keeps native slider accessibility and touch tracking, with a thumb only during contact.
 struct MusicTimelineSlider: UIViewRepresentable {
+    var transparent = false
     @Binding var value: Double
     let duration: Double
     let onEditing: (Bool) -> Void
 
     func makeUIView(context: Context) -> Control {
         let control = Control()
-        control.minimumTrackTintColor = UIColor(LuminaTheme.brand)
-        control.maximumTrackTintColor = UIColor.white.withAlphaComponent(0.2)
         control.accessibilityLabel = "Track position"
         control.addTarget(context.coordinator, action: #selector(Coordinator.changed(_:)), for: .valueChanged)
         return control
@@ -18,6 +17,8 @@ struct MusicTimelineSlider: UIViewRepresentable {
 
     func updateUIView(_ control: Control, context: Context) {
         context.coordinator.parent = self
+        control.minimumTrackTintColor = transparent ? .clear : UIColor(LuminaTheme.brand)
+        control.maximumTrackTintColor = transparent ? .clear : UIColor.white.withAlphaComponent(0.2)
         control.onEditing = onEditing
         control.maximumValue = Float(max(1, duration))
         if !control.isTracking { control.value = Float(value) }

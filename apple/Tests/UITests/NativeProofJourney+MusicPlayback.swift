@@ -84,120 +84,86 @@ extension NativeProofJourney {
         try waitForExistence(element("audioPlayerStage"), timeout: 20, named: "album player")
         _ = try waitForPlaybackValue(element("playbackTime"), timeout: 30) { $0 >= 3 }
         #if os(tvOS)
-        let window = application!.windows.firstMatch.frame
         let artwork = element("audioAlbumArtwork")
-        try waitForExistence(artwork, timeout: 15, named: "TV full-screen album artwork")
-        XCTAssertTrue(waitUntil(timeout: 10) { artwork.hasFocus },
-                      "The artwork surface must initially own Siri Remote movement.")
-        try attachFrame(named: "Now Playing with artwork focused")
-        XCTAssertLessThanOrEqual(artwork.frame.minX, window.minX + 3)
-        XCTAssertGreaterThanOrEqual(artwork.frame.maxX, window.maxX - 3)
-        XCTAssertLessThanOrEqual(artwork.frame.minY, window.minY + 3)
-        XCTAssertGreaterThanOrEqual(artwork.frame.maxY, window.maxY - 3,
-                                    "Focused album artwork must cover the first TV viewport bezel to bezel without gaps.")
         let timeline = element("audioTimeline")
-        try waitForExistence(timeline, timeout: 15, named: "TV bottom artwork timeline")
-        XCTAssertGreaterThan(timeline.frame.minY, window.minY + window.height * 0.72)
-        XCTAssertLessThanOrEqual(timeline.frame.maxY, window.maxY - 50)
-        XCTAssertLessThanOrEqual(timeline.frame.minX, window.minX + 82)
-        XCTAssertGreaterThanOrEqual(timeline.frame.maxX, window.maxX - 82,
-                                    "TV progress must span the available artwork width inside safe margins.")
-        XCTAssertFalse(hasVisibleFrame(element("nowPlayingTitle")),
-                       "Track metadata must begin below the first artwork viewport.")
-        let lyrics = element("audioLyrics")
-        let listeningOptions = element("audioListeningOptions")
-        try waitForExistence(lyrics, timeout: 10, named: "collapsed TV lyrics")
-        try waitForExistence(listeningOptions, timeout: 10, named: "collapsed TV listening options")
-        XCTAssertFalse(hasVisibleFrame(lyrics),
-                       "Lyrics must begin below the first artwork viewport.")
-        XCTAssertEqual(lyrics.value as? String, "Collapsed")
-        XCTAssertEqual(listeningOptions.value as? String, "Collapsed")
-        XCTAssertFalse(element("audioCurrentLyric").exists, "Lyrics must have one collapsed presentation.")
-        XCTAssertFalse(element("audioPreviousButton").exists)
-        XCTAssertFalse(element("audioNextButton").exists)
-        XCTAssertFalse(element("audioSeekBackwardButton").exists)
-        XCTAssertFalse(element("audioSeekForwardButton").exists)
-
-        XCUIRemote.shared.press(.right)
-        XCTAssertTrue(waitUntil(timeout: 20) { self.currentAudioTitle() == fixture.audioSecondTrackTitle },
-                      "Right on focused artwork must advance to the next queued track.")
-        XCUIRemote.shared.press(.left)
-        XCTAssertTrue(waitUntil(timeout: 20) { self.currentAudioTitle() == fixture.audioTrackTitle },
-                      "Left on focused artwork must return to the previous queued track.")
-
-        XCUIRemote.shared.press(.down)
-        let queue = element("audioQueueButton")
         let transport = element("audioPlayPauseButton")
-        let repeatButton = element("audioRepeatButton")
-        let stop = element("audioStopButton")
-        XCTAssertTrue(waitUntil(timeout: 10) { queue.hasFocus },
-                      "Down from artwork must enter the listening controls at Queue.")
-        try attachFrame(named: "Now Playing with Queue focused")
-        for control in [queue, transport, repeatButton, stop] {
-            try waitForExistence(control, timeout: 10, named: "TV listening control \(control.identifier)")
-            XCTAssertTrue(hasVisibleFrame(control), "The persistent TV listening rail must stay visible.")
+        let queue = element("audioQueueButton")
+        let next = element("audioNextButton")
+        let previous = element("audioPreviousButton")
+        let horizon = element("audioHorizonButton")
+        for control in [artwork, timeline, transport, queue, next, horizon, element("audioQualityButton")] {
+            try waitForExistence(control, timeout: 15, named: "TV sleeve \(control.identifier)")
+            XCTAssertTrue(hasVisibleFrame(control), "The sleeve must show \(control.identifier).")
         }
-        XCTAssertEqual(queue.frame.midX, transport.frame.midX, accuracy: 4)
-        XCTAssertEqual(transport.frame.midX, repeatButton.frame.midX, accuracy: 4)
-        XCTAssertEqual(repeatButton.frame.midX, stop.frame.midX, accuracy: 4)
-        XCTAssertLessThan(queue.frame.midY, transport.frame.midY)
-        XCTAssertLessThan(transport.frame.midY, repeatButton.frame.midY)
-        XCTAssertLessThan(repeatButton.frame.midY, stop.frame.midY,
-                          "TV controls must read Queue, Play/Pause, Repeat, Stop.")
+        XCTAssertEqual(artwork.frame.width, artwork.frame.height, accuracy: 4,
+                       "The sleeve must show a square album cover.")
+        XCTAssertTrue(waitUntil(timeout: 10) { transport.hasFocus }, "Playback starts with the transport focused.")
+        try attachFrame(named: "TV Now Playing sleeve")
+        try activate(horizon)
+        try waitForExistence(element("audioHorizon"), timeout: 10, named: "TV horizon")
+        try attachFrame(named: "TV Now Playing horizon")
+        XCUIRemote.shared.press(.down)
+        try waitForExistence(transport, timeout: 10, named: "sleeve after Horizon")
+
+        try activate(element("audioQualityButton"))
+        try waitForExistence(element("audioQualitySheet"), timeout: 15, named: "TV signal path")
+        try waitForExistence(element("audioSourceQuality"), timeout: 15, named: "signal path source")
+        XCUIRemote.shared.press(.menu)
+        XCTAssertTrue(disappears(element("audioQualitySheet"), timeout: 10))
+        try activate(element("audioOptionsButton"))
+        let lyrics = element("audioLyrics")
+        let options = element("audioListeningOptions")
+        try waitForExistence(lyrics, timeout: 15, named: "TV lyrics disclosure")
+        try waitForExistence(options, timeout: 15, named: "TV listening options disclosure")
+        try activate(lyrics)
+        try waitForExistence(element("audioLyricsContent"), timeout: 15, named: "TV lyrics content")
+        XCTAssertTrue(focus(lyrics, timeout: 15), "Remote Up must return to the expanded lyrics header.")
+        XCUIRemote.shared.press(.select)
+        try activate(options)
+        try waitForExistence(element("audioNormalizeToggle"), timeout: 15, named: "TV listening options")
+        XCUIRemote.shared.press(.menu)
+        XCTAssertTrue(waitUntil(timeout: 10) { self.hasVisibleFrame(transport) })
+
+        try activate(next)
+        XCTAssertTrue(waitUntil(timeout: 20) { self.currentAudioTitle() == fixture.audioSecondTrackTitle })
+        try activate(previous)
+        XCTAssertTrue(waitUntil(timeout: 20) { self.currentAudioTitle() == fixture.audioTrackTitle })
         try activate(queue)
         try waitForExistence(element("audioQueueScreen"), timeout: 15, named: "TV play queue")
         XCUIRemote.shared.press(.menu)
-        guard disappears(element("audioQueueScreen"), timeout: 10),
-              hasVisibleFrame(element("playbackScreen")),
-              waitUntil(timeout: 10, condition: { queue.hasFocus }) else {
-            throw ProofFailure.ui("Back from the TV queue must keep the player open and restore Queue focus.")
-        }
-        XCUIRemote.shared.press(.up)
-        XCTAssertTrue(waitUntil(timeout: 5) { artwork.hasFocus },
-                      "Up from Queue must return to the artwork-owned listening surface.")
-        XCUIRemote.shared.press(.down)
-        XCTAssertTrue(waitUntil(timeout: 5) { queue.hasFocus })
-        XCUIRemote.shared.press(.down)
-        XCTAssertTrue(waitUntil(timeout: 5) { transport.hasFocus })
-        XCTAssertEqual(currentAudioTitle(), fixture.audioTrackTitle,
-                       "Directional focus inside controls must not skip the queue.")
-        XCUIRemote.shared.press(.down)
-        XCTAssertTrue(waitUntil(timeout: 5) { repeatButton.hasFocus })
-        XCUIRemote.shared.press(.down)
-        XCTAssertTrue(waitUntil(timeout: 5) { stop.hasFocus })
-        XCUIRemote.shared.press(.down)
-        XCTAssertTrue(waitUntil(timeout: 5) { timeline.hasFocus },
-                      "Remote Down from Stop must reach the full-width track timeline.")
+        XCTAssertTrue(disappears(element("audioQueueScreen"), timeout: 10))
+        XCTAssertTrue(waitUntil(timeout: 10) { queue.hasFocus }, "Back from the queue restores its focus.")
 
+        XCTAssertTrue(focus(timeline, timeout: 15), "The timeline must be reachable by remote.")
         XCUIRemote.shared.press(.playPause)
-        XCTAssertTrue(waitUntil(timeout: 8) { transport.label == "Play" },
-                      "The remote must pause before validating timeline seeking.")
+        XCTAssertTrue(waitUntil(timeout: 8) { transport.label == "Play" })
         let pausedBeforeSeek = try waitForPlaybackValue(element("playbackTime"), timeout: 5) { _ in true }
         XCUIRemote.shared.press(.right)
         let sought = try waitForPlaybackValue(element("playbackTime"), timeout: 8) { $0 >= pausedBeforeSeek + 14 }
         try await Task.sleep(for: .seconds(2))
-        let stillPausedAfterSeek = try waitForPlaybackValue(element("playbackTime"), timeout: 5) { _ in true }
-        XCTAssertLessThanOrEqual(stillPausedAfterSeek, sought + 0.5,
-                                 "Seeking on the focused timeline must not resume paused audio.")
+        let stillPaused = try waitForPlaybackValue(element("playbackTime"), timeout: 5) { _ in true }
+        XCTAssertLessThanOrEqual(stillPaused, sought + 0.5, "Seeking must not resume paused audio.")
         XCUIRemote.shared.press(.playPause)
         XCTAssertTrue(waitUntil(timeout: 8) { transport.label == "Pause" })
 
-        XCUIRemote.shared.press(.up)
-        XCTAssertTrue(waitUntil(timeout: 5) { artwork.hasFocus },
-                      "Remote Up from the timeline must return to the artwork surface.")
+        try activate(horizon)
+        try waitForExistence(element("audioHorizon"), timeout: 10, named: "TV horizon")
+        XCUIRemote.shared.press(.playPause)
+        try waitForExistence(transport, timeout: 10, named: "sleeve after remote play/pause")
+        XCTAssertTrue(waitUntil(timeout: 8) { transport.label == "Play" },
+                      "Play/Pause must take effect immediately while returning from Horizon.")
+        try activate(horizon)
+        try waitForExistence(element("audioHorizon"), timeout: 10, named: "TV horizon")
+        XCUIRemote.shared.press(.menu)
+        try waitForExistence(transport, timeout: 10, named: "sleeve after Back")
+        XCTAssertTrue(element("audioPlayerStage").exists, "Back from Horizon keeps the player open.")
+        XCUIRemote.shared.press(.playPause)
+        XCTAssertTrue(waitUntil(timeout: 8) { transport.label == "Pause" })
+        try waitForExistence(element("audioHorizon"), timeout: 40, named: "idle TV horizon")
         XCUIRemote.shared.press(.down)
-        XCTAssertTrue(waitUntil(timeout: 5) { queue.hasFocus })
-        for control in [transport, repeatButton, stop, timeline] {
-            XCUIRemote.shared.press(.down)
-            XCTAssertTrue(waitUntil(timeout: 5) { control.hasFocus })
-        }
-        XCUIRemote.shared.press(.down)
-        XCTAssertTrue(waitUntil(timeout: 8) { lyrics.hasFocus },
-                      "Remote Down from the timeline must reach Lyrics without a focus trap.")
-        for control in [queue, transport, repeatButton, stop] {
-            XCTAssertTrue(hasVisibleFrame(control), "The TV listening rail must persist while options scroll.")
-        }
-        try attachFrame(named: "TV artwork-first player with ordered listening controls")
+        try waitForExistence(transport, timeout: 10, named: "sleeve after remote movement")
+        XCTAssertTrue(waitUntil(timeout: 10) { transport.hasFocus },
+                      "Remote movement returns from the idle horizon to the transport.")
         #endif
         #if os(iOS)
         XCTAssertEqual(currentAudioTitle(), fixture.audioTrackTitle, "Play album must start at the first track.")
@@ -254,16 +220,30 @@ extension NativeProofJourney {
             }
             XCTAssertGreaterThanOrEqual(title.frame.minY, artwork.frame.maxY)
             XCTAssertGreaterThanOrEqual(transport.frame.minY, timeline.frame.maxY)
-            XCTAssertGreaterThanOrEqual(queue.frame.minY, transport.frame.maxY + 28,
-                                       "Listening utilities belong below transport with clear separation.")
-            XCTAssertGreaterThan(queue.frame.midY, window.minY + window.height * 0.84,
-                                 "The utility row should use the bottom of the phone viewport.")
+            XCTAssertGreaterThanOrEqual(queue.frame.minY, transport.frame.maxY,
+                                       "Listening utilities belong below transport.")
             XCTAssertTrue(waitUntil(timeout: 10) { (quality.value as? String)?.contains("kbps") == true },
                           "Playback quality must come from the active native stream.")
             try activateMediaControl(quality)
             try waitForExistence(element("audioPlaybackFormat"), timeout: 10, named: "active playback format")
             XCTAssertTrue(element("audioSourceQuality").exists)
+            try attachFrame(named: "Phone Signal Path")
             try activate(menuAction("Done"))
+            try attachFrame(named: "Phone Sleeve player")
+            try activateMediaControl(element("audioOptionsButton"))
+            try activate(menuAction("Use Horizon presentation"))
+            XCTAssertTrue(waitUntil(timeout: 5) { self.hasVisibleFrame(self.element("audioAlbumArtwork")) })
+            XCTAssertTrue(hasVisibleFrame(element("audioPlayPauseButton")),
+                          "Horizon keeps playback controls available.")
+            try attachFrame(named: "Phone Horizon player")
+            try closePlayer()
+            try activateMediaControl(element("nowPlayingBar"))
+            try waitForExistence(element("audioPlayerStage"), timeout: 15, named: "reopened Horizon player")
+            try activateMediaControl(element("audioOptionsButton"))
+            try activate(menuAction("Use Sleeve presentation"))
+            XCTAssertTrue(waitUntil(timeout: 5) {
+                abs(self.element("audioAlbumArtwork").frame.width - self.element("audioAlbumArtwork").frame.height) < 2
+            }, "Switching back restores the square Sleeve cover.")
             try await Task.sleep(for: .seconds(1.2))
             XCTAssertTrue(hasVisibleFrame(timeline), "Phone track progress must remain visible while idle.")
             try activateMediaControl(transport)
@@ -375,6 +355,9 @@ extension NativeProofJourney {
             try waitForExistence(element("audioPlaybackMethod"), timeout: 15, named: "compatible audio playback method")
             XCTAssertEqual(element("audioPlaybackMethod").label, "Compatible audio")
             XCTAssertFalse(element("replayButton").exists, "A rejected source must not be reported as completed.")
+            #if os(tvOS)
+            try activate(element("audioOptionsButton"))
+            #endif
             try revealMusicControl(element("audioLyrics"))
             #if os(iOS)
             let lyricsInitiallyCollapsed = !usesWideAudioLayout
@@ -387,6 +370,9 @@ extension NativeProofJourney {
             }
             let lyric = try XCTUnwrap(fixture.audioLyric)
             try waitForExistence(menuAction(lyric), timeout: 20, named: "Lyrics opened on demand")
+            #if os(tvOS)
+            XCUIRemote.shared.press(.menu)
+            #endif
         }
         try attachFrame(named: "Audio player with expandable lyrics")
         try stopAudioPlayer()
@@ -1151,6 +1137,7 @@ extension NativeProofJourney {
         try waitForExistence(bar, timeout: 30, named: "Now Playing bar")
         try activate(bar)
         try waitForExistence(element("audioPlayerStage"), timeout: 20, named: "Now Playing")
+        try activate(element("audioOptionsButton"))
         let listeningOptions = element("audioListeningOptions")
         try revealMusicControl(listeningOptions)
         try activate(listeningOptions)
@@ -1193,6 +1180,7 @@ extension NativeProofJourney {
         XCTAssertTrue(waitUntil(timeout: 12) { playPause.label == "Play" },
                       "Remote Play/Pause must pause before the continuation option traversal.")
 
+        try activate(element("audioOptionsButton"))
         let listeningOptions = element("audioListeningOptions")
         try revealMusicControl(listeningOptions)
         try activate(listeningOptions)
@@ -1200,6 +1188,8 @@ extension NativeProofJourney {
                       "Listening options must expand before continuation can be opted into.")
         try revealMusicControl(element("nativeMusicContinuation"))
         try setNativeSwitch("nativeMusicContinuation", to: true)
+        XCUIRemote.shared.press(.menu)
+        try waitForExistence(playPause, timeout: 10, named: "TV transport after listening options")
 
         XCUIRemote.shared.press(.playPause)
         XCTAssertTrue(waitUntil(timeout: 12) { playPause.label == "Pause" },

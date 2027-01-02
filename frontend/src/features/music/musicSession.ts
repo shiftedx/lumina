@@ -479,6 +479,10 @@ function applyGain(): void {
   activeController()?.setGain(gain);
 }
 
+export function observeMusicLevels(update: (left: number, right: number) => void) {
+  return engine?.observeLevels?.(update);
+}
+
 export function currentMusicSampleRate(): number | null {
   return state.mode === 'gapless' && context && Number.isFinite(context.sampleRate) ? context.sampleRate : null;
 }

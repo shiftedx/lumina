@@ -24,6 +24,12 @@ final class NativeMusicTransportTests: XCTestCase {
         XCTAssertEqual(transport.quality?.processed?.sampleRate, 48_000)
         XCTAssertEqual(transport.quality?.processed?.bitDepth, 32)
         XCTAssertEqual(transport.quality?.processed?.bitRate, 3_072_000)
+        var reading: NativeMusicTransport.PeakLevels?
+        transport.onPeakLevels = { reading = $0 }
+        transport.setPeakMeterEnabled(true)
+        try await observe(timeout: 2) { reading != nil }
+        transport.setPeakMeterEnabled(false)
+        XCTAssertNil(reading, "Dismissing signal path must clear the level display.")
         let confirmed = await transport.confirmPlaying()
         XCTAssertTrue(confirmed)
         try await observe(timeout: 5) { transport.state.index == 1 }

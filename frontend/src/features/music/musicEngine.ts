@@ -553,6 +553,34 @@ export class MusicEngine {
     return generation;
   }
 
+  /** A read-only branch before device volume. Never reconnect the audible path. */
+  public observeLevels(update: (left: number, right: number) => void): (() => void) | undefined {
+    const input = this.gainNode, context = this.context;
+    if (this.currentBuffer?.numberOfChannels !== 2 || !input || !context?.createChannelSplitter || !context.createAnalyser) return;
+    const splitter = context.createChannelSplitter(2);
+    const channels = [context.createAnalyser(), context.createAnalyser()];
+    channels.forEach((node, channel) => {
+      node.fftSize = 2048;
+      splitter.connect(node, channel);
+    });
+    input.connect(splitter);
+    const samples = new Float32Array(2048);
+    function read(node: AnalyserNode) {
+      node.getFloatTimeDomainData(samples);
+      let peak = 0;
+      for (const value of samples) peak = Math.max(peak, Math.abs(value));
+      return Math.min(1, Math.max(0, 1 + Math.log10(Math.max(peak, 0.001)) / 3));
+    }
+    const timer = window.setInterval(() => {
+      if (!document.hidden) update(read(channels[0]), read(channels[1]));
+    }, 65);
+    return () => {
+      window.clearInterval(timer);
+      if (!this.disposed) input.disconnect(splitter);
+      splitter.disconnect();
+    };
+  }
+
   private ensureContext(): AudioContext {
     if (this.context) return this.context;
     const context = this.createContext();

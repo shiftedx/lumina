@@ -1,5 +1,11 @@
 # Release notes
 
+## Lumina 0.9.1
+
+- **Music imports** · Lumina measures loudness and generates waveforms for new and changed tracks automatically. Eligible tracks become available to Similar Tracks and playlist suggestions without anyone opening them first.
+- **Recovery** · The server resumes unfinished music after restart and fills in missing waveforms on older tracks. Large libraries may see additional background work after upgrading.
+- **Scheduling** · Music waits for a quiet server and respects an existing maintenance window. Video and caption schedules are unchanged. No app update or database migration is required.
+
 ## Lumina 0.9.0
 
 - **Music discovery** · Find similar tracks, preview an alternate playlist order and suggest additions using cached waveform and loudness measurements. Previewing a mix leaves the saved playlist intact.

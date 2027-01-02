@@ -2,10 +2,9 @@
 
 One background thread first drains missing or stale codec probes, then measures the loudness
 of default audio tracks one file at a time. An item someone just opened jumps both queues. The
-database is the durable queue, so a restart resumes either phase where it stopped. Unsolicited
-loudness runs only in the configured background-work window; demanded work waits for foreground
-activity to become quiet. Results live inside ``artifact.probe``, so a changed file (new
-fingerprint) is probed again before its loudness is re-measured.
+database is the durable queue, so a restart resumes either phase where it stopped. Imported music
+waits for quiet and respects an optional maintenance window. Other unsolicited loudness work
+requires a configured window. A changed file is probed again before analysis.
 """
 from __future__ import annotations
 
@@ -27,6 +26,7 @@ from typing import Any
 from sqlalchemy import and_, func, or_
 from sqlalchemy.exc import OperationalError
 
+from app.config import settings
 from app.db import SessionLocal
 from app.models import LibraryItem, LibraryItemArtifact, MediaArtifact, StorageRoot
 from app.persistence import write_transaction
@@ -234,6 +234,10 @@ class ProbeWarming:
         self._stop = threading.Event()
         self._wanted: deque[str] = deque(maxlen=100)
         self._probe_ids: deque[str] = deque()
+        self._music_ids: deque[str] = deque()
+        self._music_generation = 0
+        self._music_scan = -1
+        self._music_cursor: str | None = None
         self._probe_generation = 0
         self._probes_drained_generation: int | None = None
         self._thread: threading.Thread | None = None
@@ -243,6 +247,7 @@ class ProbeWarming:
             library_import.after_import_hooks.append(self.after_import)
         if self._thread and self._thread.is_alive():
             return
+        self._music_generation += 1
         self._stop.clear()
         self._thread = threading.Thread(target=self._loop, name="probe-warming", daemon=True)
         self._thread.start()
@@ -261,10 +266,12 @@ class ProbeWarming:
         """Queue changed artifacts directly; only a restarted driver needs the broad fallback."""
         changes = library_import.import_changes(run_id)
         if changes is not None:
-            if changes.artifact_ids:
+            if changes.artifact_ids or changes.item_ids:
                 self._probe_ids.extend(changes.artifact_ids)
+                self._music_generation += 1
                 self._wake.set()
             return
+        self._music_generation += 1
         self._probe_generation += 1
         self._probe_ids.clear()
         self._wake.set()
@@ -311,6 +318,52 @@ class ProbeWarming:
             LibraryItemArtifact.artifact_id == artifact_id,
             LibraryItem.kind.in_(("track", "audio")),
         ).first() is not None
+
+    def _next_music(self, db) -> MediaArtifact | None:  # noqa: ANN001
+        """Resume from stored probes after startup or an import, without rescanning on idle polls."""
+        probe = MediaArtifact.probe
+        pending = (
+            db.query(MediaArtifact)
+            .join(StorageRoot, StorageRoot.id == MediaArtifact.root_id)
+            .filter(
+                StorageRoot.enabled.is_(True), MediaArtifact.lifecycle == "available",
+                db.query(LibraryItemArtifact.artifact_id)
+                .join(LibraryItem, LibraryItem.id == LibraryItemArtifact.library_item_id)
+                .filter(
+                    LibraryItemArtifact.artifact_id == MediaArtifact.id,
+                    LibraryItem.kind.in_(("track", "audio")), LibraryItem.status != "missing",
+                ).exists(),
+                func.json_extract(probe, "$.video_codec").is_(None),
+                func.json_type(probe, "$.streams") == "array",
+                or_(
+                    func.json_extract(probe, "$.loudness").is_(None),
+                    func.json_extract(probe, "$.waveform").is_(None),
+                ),
+            )
+        )
+        while True:
+            generation = self._music_generation
+            if generation != self._music_scan:
+                self._music_cursor = ""
+                self._music_ids.clear()
+                self._music_scan = generation
+            if not self._music_ids:
+                if self._music_cursor is None:
+                    return None
+                ids = (
+                    pending.with_entities(MediaArtifact.id)
+                    .filter(MediaArtifact.id > self._music_cursor)
+                    .order_by(MediaArtifact.id).limit(PROBE_BATCH_SIZE).all()
+                )
+                self._music_cursor = ids[-1][0] if len(ids) == PROBE_BATCH_SIZE else None
+                self._music_ids.extend(row[0] for row in ids)
+                if not ids:
+                    return None
+            # A listener may already have analyzed this track while it was buffered.
+            artifact = pending.filter(MediaArtifact.id == self._music_ids[0]).first()
+            self._music_ids.popleft()
+            if artifact is not None:
+                return artifact
 
     def _next(self, db) -> tuple[MediaArtifact, bool, bool] | None:  # noqa: ANN001
         """Return (artifact, probe_only, backfill), prioritizing opened items then codec readiness."""
@@ -380,11 +433,14 @@ class ProbeWarming:
             self._probe_ids.extend(artifact_id for artifact_id, in ids)
             if generation != self._probe_generation:  # an import finished while the query ran; prefer its newest files
                 self._probe_ids.clear()
-        if not background_work.backfill_allowed():
+        scheduled = settings.background_backfill_start_hour is not None
+        allowed = background_work.backfill_allowed()
+        if not scheduled or allowed:
+            music = self._next_music(db)
+            if music is not None:
+                return music, False, scheduled
+        if not allowed:
             return None
-        # Do not turn an upgrade into a library-wide second decode: existing
-        # loudness records receive a waveform only after an explicit item
-        # demand above.  The normal background pass remains loudness-only.
         unmeasured = (
             db.query(MediaArtifact)
             .join(StorageRoot, StorageRoot.id == MediaArtifact.root_id)
@@ -408,6 +464,10 @@ class ProbeWarming:
         try:
             return self._probe(artifact_id) if probe_only else self._warm(artifact_id, backfill=backfill)
         except OperationalError:
+            if probe_only:
+                self._probe_ids.appendleft(artifact_id)
+            else:
+                self._music_ids.appendleft(artifact_id)
             raise  # a busy database or writer slot is transient: _loop retries it later
         except Exception as exc:  # noqa: BLE001 - stamp it so it leaves the head of the newest-first queue
             logger.warning("Probe warming failed for one file; skipping it: %.300s", repr(exc))
@@ -529,6 +589,9 @@ class ProbeWarming:
             if artifact is None or probe.get("fingerprint") != fingerprint:
                 return True  # the file changed while measuring; its new version is measured next
             with write_transaction(db, name="probe_warming"):
+                # A waveform-only upgrade must not discard an existing successful level.
+                if waveform is not None and isinstance(probe.get("loudness"), dict) and "i" in probe["loudness"]:
+                    loudness = probe["loudness"]
                 artifact.probe = {**probe, "loudness": loudness, **({"waveform": waveform} if waveform is not None else {})}
         return True
 

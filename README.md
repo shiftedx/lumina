@@ -56,8 +56,9 @@ Considering a **Plex or Jellyfin alternative**? Lumina is worth trying when you 
   <img src="docs/assets/library.jpg" alt="Lumina Movies library showing the Blender open-movie demo">
 </p>
 
-## In 0.9.0
+## In 0.9.1
 
+- **Automatic music analysis** · New and changed tracks get loudness and waveform measurements when the server is quiet. Interrupted work resumes after restart.
 - **Music discovery** · Find recordings with similar energy and loudness, preview a new playlist order, or suggest additions from the listener’s accessible library.
 - **Listening rooms** · Share playback with another signed-in household member using an invitation code. Each listener streams from their own authorized library access.
 - **Native Apple players** · The updated source adds longer gapless playback, adaptive transitions, a ten-band parametric equalizer and more precise Signal Path reporting.
@@ -68,19 +69,19 @@ See the [release notes](RELEASE_NOTES.md) for changes and upgrade details.
 
 ## Run
 
-Needs Docker with Compose, on amd64 or arm64. Lumina 0.9.0 uses the pinned multi-platform image `ghcr.io/shiftedx/lumina:0.9.0`.
+Needs Docker with Compose, on amd64 or arm64. Lumina 0.9.1 uses the pinned multi-platform image `ghcr.io/shiftedx/lumina:0.9.1`.
 
 ```bash
 mkdir lumina && cd lumina
-curl -fsSLO https://github.com/shiftedx/lumina/releases/download/v0.9.0/docker-compose.yml
-curl -fsSLO https://github.com/shiftedx/lumina/releases/download/v0.9.0/SHA256SUMS
+curl -fsSLO https://github.com/shiftedx/lumina/releases/download/v0.9.1/docker-compose.yml
+curl -fsSLO https://github.com/shiftedx/lumina/releases/download/v0.9.1/SHA256SUMS
 grep 'docker-compose.yml$' SHA256SUMS | shasum -a 256 -c -
 printf 'LUMINA_RUNTIME_UID=%s\nLUMINA_RUNTIME_GID=%s\n' "$(id -u)" "$(id -g)" > .env
 docker compose pull lumina
 docker compose up -d --no-build lumina
 ```
 
-Open <http://127.0.0.1:8765> and create the first admin. Both native amd64 and arm64 release images pass container smoke checks before publication. The release also includes [image digests and source revision](https://github.com/shiftedx/lumina/releases/download/v0.9.0/release-image.json). The [operator guide](docker/README.md) covers backups, upgrades, release-tag checkouts and source builds.
+Open <http://127.0.0.1:8765> and create the first admin. Both native amd64 and arm64 release images pass container smoke checks before publication. The release also includes [image digests and source revision](https://github.com/shiftedx/lumina/releases/download/v0.9.1/release-image.json). The [operator guide](docker/README.md) covers backups, upgrades, release-tag checkouts and source builds.
 
 | To | See |
 | --- | --- |

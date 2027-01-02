@@ -101,39 +101,12 @@ final class NativeAudioSession {
     private(set) var uiTestingTVRestoreDiagnostics = "outcome=initial events=initial restoring=0 playback=0 ready=0 pending=0 conflict=0 index=0 generation=0"
     private var uiTestingTVRestoreEvents = ["initial"]
 
-    private func uiTestingTVRestoreFailureKind(_ error: Error) -> String {
-        let error = error as NSError
-        switch error.domain {
-        case NSURLErrorDomain:
-            return "url-\(error.code)"
-        case NSPOSIXErrorDomain:
-            return "posix-\(error.code)"
-        default:
-            return "other"
-        }
-    }
-
-    private func uiTestingTVRestoreCancellationMarker() -> String {
-        "taskcancelled=\(Task.isCancelled ? 1 : 0)"
-    }
-
     private func recordTVRestoreDiagnostic(_ outcome: String) {
         uiTestingTVRestoreEvents.append(outcome)
         if uiTestingTVRestoreEvents.count > 8 { uiTestingTVRestoreEvents.removeFirst() }
         uiTestingTVRestoreDiagnostics = "outcome=\(outcome) events=\(uiTestingTVRestoreEvents.joined(separator: ",")) restoring=\(restoringPausedQueue ? 1 : 0) playback=\(playback == nil ? 0 : 1) ready=\(transportReady ? 1 : 0) pending=\(pendingTVRestoreToggle ? 1 : 0) conflict=\(conflict == nil ? 0 : 1) index=\(snapshot.currentIndex == nil ? 0 : 1) generation=\(generation)"
     }
     #endif
-
-    var isSonos: Bool { snapshot.activeOutput.kind == "sonos" && snapshot.activeOutput.ticketID != nil }
-    var isRemoteOutput: Bool {
-        #if os(iOS)
-        casting.isRemoteOutput || casting.canReturnToDevice
-        #else
-        false
-        #endif
-    }
-    var repeatMode: String { snapshot.repeatMode }
-    var pendingEntries: [MusicQueueEntry] { snapshot.entries.filter { $0.state != nil && $0.state != "playable" } }
 
     init() {
         #if os(iOS)

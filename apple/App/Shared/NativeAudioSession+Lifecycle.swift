@@ -23,6 +23,35 @@ enum NativeBackgroundCheckpoint {
 }
 
 extension NativeAudioSession {
+    var isSonos: Bool { snapshot.activeOutput.kind == "sonos" && snapshot.activeOutput.ticketID != nil }
+    var isRemoteOutput: Bool {
+        #if os(iOS)
+        casting.isRemoteOutput || casting.canReturnToDevice
+        #else
+        false
+        #endif
+    }
+    var repeatMode: String { snapshot.repeatMode }
+    var pendingEntries: [MusicQueueEntry] { snapshot.entries.filter { $0.state != nil && $0.state != "playable" } }
+
+    #if LUMINA_UI_TESTING
+    func uiTestingTVRestoreFailureKind(_ error: Error) -> String {
+        let error = error as NSError
+        switch error.domain {
+        case NSURLErrorDomain:
+            return "url-\(error.code)"
+        case NSPOSIXErrorDomain:
+            return "posix-\(error.code)"
+        default:
+            return "other"
+        }
+    }
+
+    func uiTestingTVRestoreCancellationMarker() -> String {
+        "taskcancelled=\(Task.isCancelled ? 1 : 0)"
+    }
+    #endif
+
     func connectivityDidChange() {
         if store?.isOffline == true {
             cancelContinuation()

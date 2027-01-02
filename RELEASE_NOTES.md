@@ -1,5 +1,14 @@
 # Release notes
 
+## Lumina 0.9.0
+
+- **Music discovery** · Find similar tracks, preview an alternate playlist order and suggest additions using cached waveform and loudness measurements. Previewing a mix leaves the saved playlist intact.
+- **Listening rooms** · A household member can host a temporary room. Other signed-in members can follow the host and suggest songs. The server checks library access for each listener. Restarting the server clears active rooms.
+- **Native Apple player** · Eligible long recordings now use file segments for normalization, gapless playback and crossfade. Choose adaptive transitions or tune ten parametric EQ bands and save headphone profiles. Signal Path reports gain and fallback behavior.
+- **iPhone** · Explore live Horizon visuals, reorder upcoming tracks while keeping the next song pinned, request a compatible wired output rate, discover Sonos speakers and use music shortcuts. CarPlay requires a separately entitled build.
+- **Distribution** · Server updates provide the new APIs. Native changes require an updated Apple app. Room playback follows the host on a best-effort basis and can drift between devices.
+- **Upgrade** · Schema 44 is unchanged. Back up application data and keep the current image before upgrading. [Operator guide](https://github.com/shiftedx/lumina/blob/v0.9.0/docker/README.md#upgrades)
+
 ## Lumina 0.8.0
 
 - **Now Playing** · Sleeve puts album artwork, playback controls and Up Next together. Horizon pairs full-size artwork with synced lyrics when available. Open Signal Path to check the recording, audio processing and known output details.

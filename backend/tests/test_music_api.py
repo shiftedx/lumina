@@ -117,6 +117,84 @@ def test_queue_keeps_requested_order_and_hides_private_and_missing_tracks(music_
         assert (reply.status_code, reply.json()) == (404, {"detail": "Track not found"})
 
 
+def _cache_sonic_features(factory, item_id: str, peaks: bytes, loudness: float) -> None:  # noqa: ANN001
+    with factory() as db:
+        artifact = db.scalar(select(MediaArtifact).join(
+            LibraryItemArtifact, LibraryItemArtifact.artifact_id == MediaArtifact.id,
+        ).where(LibraryItemArtifact.library_item_id == item_id))
+        assert artifact is not None
+        fingerprint = f"{artifact.size}:{artifact.mtime_ns}"
+        artifact.probe = {
+            "fingerprint": fingerprint,
+            "loudness": {"i": loudness, "tp": -3.0},
+            "waveform": music_waveform.record(fingerprint, peaks),
+        }
+        db.commit()
+
+
+def test_sonic_mix_routes_rank_cached_audio_and_keep_playlists_immutable(music_world) -> None:  # noqa: ANN001
+    factory, client_for, _root = music_world
+    steady = bytes([128]) * music_waveform.PEAK_COUNT
+    contrasting = bytes([0 if index < 128 else 255 for index in range(music_waveform.PEAK_COUNT)])
+    _cache_sonic_features(factory, TRACKS[0], steady, -18.0)
+    _cache_sonic_features(factory, TRACKS[1], steady, -18.0)
+    _cache_sonic_features(factory, TRACKS[2], steady, -4.0)
+    _cache_sonic_features(factory, SECOND_TRACK, contrasting, -18.0)
+
+    alice = client_for(ALICE)
+    similar = alice.get("/api/music/mixes/similar", params={"seed_id": TRACKS[0]})
+    assert similar.status_code == 200
+    assert [track["id"] for track in similar.json()] == [TRACKS[1], TRACKS[2], SECOND_TRACK]
+    assert TRACKS[0] not in {track["id"] for track in similar.json()}
+    assert PRIVATE_TRACK not in repr(similar.json())
+
+    initial = [TRACKS[0], SECOND_TRACK, TRACKS[2], TRACKS[1]]
+    playlist = alice.post("/api/music/playlists", json={"name": "Sonic flow", "item_ids": initial}).json()
+    flowed = alice.get("/api/music/mixes/flow", params={"seed_id": playlist["id"]})
+    assert flowed.status_code == 200
+    assert [track["id"] for track in flowed.json()] == [TRACKS[0], TRACKS[1], TRACKS[2], SECOND_TRACK]
+    unchanged = alice.get(f"/api/music/playlists/{playlist['id']}/tracks")
+    assert [track["id"] for track in unchanged.json()] == initial
+    assert alice.get("/api/music/playlists").json()[0]["revision"] == playlist["revision"] == 1
+
+    suggestions_playlist = alice.post("/api/music/playlists", json={
+        "name": "Sonic seed", "item_ids": [TRACKS[0], TRACKS[1]],
+    }).json()
+    suggestions = alice.get("/api/music/mixes/suggestions", params={"seed_id": suggestions_playlist["id"]})
+    assert suggestions.status_code == 200
+    assert [track["id"] for track in suggestions.json()] == [TRACKS[2], SECOND_TRACK]
+    assert not {TRACKS[0], TRACKS[1]} & {track["id"] for track in suggestions.json()}
+    explicitly_excluded = alice.get("/api/music/mixes/suggestions", params=[
+        ("seed_id", suggestions_playlist["id"]), ("exclude_item_ids", TRACKS[2]),
+    ])
+    assert [track["id"] for track in explicitly_excluded.json()] == [SECOND_TRACK]
+
+    bob = client_for(BOB)
+    assert bob.get("/api/music/mixes/flow", params={"seed_id": playlist["id"]}).status_code == 404
+    assert bob.get("/api/music/mixes/suggestions", params={"seed_id": playlist["id"]}).status_code == 404
+
+
+def test_sonic_mix_skips_stale_features_without_request_time_analysis(music_world, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: ANN001
+    factory, client_for, _root = music_world
+    steady = bytes([128]) * music_waveform.PEAK_COUNT
+    _cache_sonic_features(factory, TRACKS[0], steady, -18.0)
+    _cache_sonic_features(factory, TRACKS[1], steady, -18.0)
+    with factory() as db:
+        artifact = db.scalar(select(MediaArtifact).join(
+            LibraryItemArtifact, LibraryItemArtifact.artifact_id == MediaArtifact.id,
+        ).where(LibraryItemArtifact.library_item_id == TRACKS[2]))
+        assert artifact is not None
+        fingerprint = f"{artifact.size}:{artifact.mtime_ns}"
+        stale = music_waveform.record(fingerprint, steady)
+        stale["fingerprint"] = "old-cache"
+        artifact.probe = {"fingerprint": fingerprint, "loudness": {"i": -18.0}, "waveform": stale}
+        db.commit()
+
+    monkeypatch.setattr(media_probe.MediaProbeService, "cached_facts", lambda *_args, **_kwargs: pytest.fail("mixes must not probe media"))
+    response = client_for(ALICE).get("/api/music/mixes/similar", params={"seed_id": TRACKS[0]})
+    assert response.status_code == 200 and [track["id"] for track in response.json()] == [TRACKS[1]]
+
+
 def test_waveform_is_private_fingerprint_bound_cache_not_request_time_analysis(
     music_world, monkeypatch: pytest.MonkeyPatch,
 ) -> None:  # noqa: ANN001

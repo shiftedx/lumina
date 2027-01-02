@@ -1,7 +1,7 @@
 import AVFoundation
 import Darwin
 
-/// Two file-backed engine slots at most. Unknown or large files use AVQueuePlayer instead.
+/// Two file-backed engine slots at most. Unknown or unsupported files use AVQueuePlayer instead.
 /// Only the decoded path schedules its successor against the same audio clock.
 @MainActor
 public final class NativeMusicTransport {
@@ -38,6 +38,8 @@ public final class NativeMusicTransport {
         var hostStart: UInt64
         let offset: Double
         let length: Double
+        var nextFrame: AVAudioFramePosition
+        var scheduledUntil: Double
         var end: UInt64 { hostStart + AVAudioTime.hostTime(forSeconds: length) }
     }
     public enum Mode: Sendable { case decoded, progressive, streaming }
@@ -82,7 +84,23 @@ public final class NativeMusicTransport {
     private var generation = 0
     private var lookaheadGeneration = 0
     private var repeatMode = "off"
+    private var equalizer = MusicEqualizer()
+    private var equalizerNodes: [AVAudioUnitEQ] = []
     private var crossfade = 0.0
+
+    /// Report the gain stage that is actually in the playback graph, independently
+    /// of the saved preference. Streaming paths have no local gain stage.
+    public var processingSummary: String {
+        guard mode == .decoded, let current, gainStages.indices.contains(current.node) else {
+            return "Source loudness · local processing bypassed"
+        }
+        guard normalize else { return "Loudness normalization off" }
+        let stages = gainStages[current.node]
+        let db = stages[0].globalGain + stages[1].globalGain
+        guard abs(db) >= 0.05 else { return "Source loudness · no gain applied" }
+        return "Loudness gain · " + String(format: "%+.1f dB", db)
+    }
+
     private var normalize = true
     private var shuffle = false
     private var volume: Float = 0.8
@@ -119,6 +137,7 @@ public final class NativeMusicTransport {
         self.engine = engine
         nodes = [AVAudioPlayerNode(), AVAudioPlayerNode()]
         gainStages = (0..<2).map { _ in [AVAudioUnitEQ(numberOfBands: 0), AVAudioUnitEQ(numberOfBands: 0)] }
+        equalizerNodes = nodes.map { _ in AVAudioUnitEQ(numberOfBands: 10) }
         engine.mainMixerNode.outputVolume = volume
         let format = AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 2)!
         for index in nodes.indices {
@@ -127,7 +146,11 @@ public final class NativeMusicTransport {
             stages.forEach { engine.attach($0) }
             engine.connect(node, to: stages[0], format: format)
             engine.connect(stages[0], to: stages[1], format: format)
-            engine.connect(stages[1], to: engine.mainMixerNode, format: format)
+            let tone = equalizerNodes[index]
+            engine.attach(tone)
+            equalizer.apply(to: tone)
+            engine.connect(stages[1], to: tone, format: format)
+            engine.connect(tone, to: engine.mainMixerNode, format: format)
         }
         installPeakMeterIfPossible()
         return engine
@@ -139,10 +162,15 @@ public final class NativeMusicTransport {
         else { removePeakMeter() }
     }
 
-    public func configure(repeatMode: String, crossfade: Double, normalize: Bool, volume: Float, shuffle: Bool = false) {
+    public func configure(repeatMode: String, crossfade: Double, normalize: Bool, volume: Float, shuffle: Bool = false,
+                          equalizer: MusicEqualizer = MusicEqualizer()) {
+        if self.equalizer != equalizer {
+            self.equalizer = equalizer
+            for unit in equalizerNodes { equalizer.apply(to: unit) }
+        }
         let changed = self.repeatMode != repeatMode || self.crossfade != crossfade
         self.repeatMode = repeatMode
-        self.crossfade = min(12, max(0, crossfade))
+        self.crossfade = crossfade == -1 ? -1 : min(12, max(0, crossfade))
         let gainsChanged = self.normalize != normalize || self.shuffle != shuffle
         self.normalize = normalize
         self.shuffle = shuffle
@@ -180,11 +208,18 @@ public final class NativeMusicTransport {
                 mode = .progressive; onMode?(mode)
                 try await beginStreaming(request, playing: playing)
                 guard token == generation, !Task.isCancelled else { return }
-            } else if MusicPlaybackPolicy.canBuffer(duration: track.duration, sampleRate: track.sampleRate, channels: track.channels),
+            } else if MusicPlaybackPolicy.canDecodeInSegments(duration: track.duration, sampleRate: track.sampleRate, channels: track.channels),
                let audio = try await Self.prepare(request.url) {
                 guard token == generation, !Task.isCancelled else { return }
                 mode = .decoded; onMode?(mode)
-                if playing { try beginDecoded(audio, index: state.index, offset: state.position) }
+                if playing {
+                    do { try beginDecoded(audio, index: state.index, offset: state.position) }
+                    catch {
+                        abandonDecodedPlayback()
+                        mode = .streaming; onMode?(mode)
+                        try await beginStreaming(request, playing: playing)
+                    }
+                }
             } else {
                 guard token == generation, !Task.isCancelled else { return }
                 mode = .streaming; onMode?(mode)
@@ -325,6 +360,13 @@ public final class NativeMusicTransport {
         current = nil; next = nil; retiring = nil
     }
 
+    private func abandonDecodedPlayback() {
+        removePeakMeter()
+        nodes.forEach { $0.stop() }
+        engine?.stop()
+        current = nil; next = nil; retiring = nil
+    }
+
     private func applyGain(index: Int, node: Int, envelope: Float) {
         // AVAudioMixing.volume is limited to 0...1. EQ stages carry positive
         // ReplayGain as decibels; the player volume remains only a fade envelope.
@@ -387,17 +429,53 @@ public final class NativeMusicTransport {
         let file = audio.file
         let rate = file.processingFormat.sampleRate
         let frame = AVAudioFramePosition(min(Double(file.length - 1), max(0, offset) * rate))
-        let count = AVAudioFrameCount(file.length - frame)
-        nodes[0].scheduleSegment(file, startingFrame: frame, frameCount: count, at: nil, completionHandler: nil)
+        let length = Double(file.length - frame) / rate
+        let start = mach_absolute_time() + AVAudioTime.hostTime(forSeconds: 0.08)
+        var slot = Slot(audio: audio, index: index, node: 0, hostStart: start,
+            offset: Double(frame) / rate, length: length, nextFrame: frame, scheduledUntil: 0)
+        guard scheduleSegment(&slot, maximumSeconds: MusicPlaybackPolicy.decodedSchedulingHorizonSeconds, at: nil) else {
+            throw NSError(domain: "LuminaMusicTransport", code: 1, userInfo: [NSLocalizedDescriptionKey: "Audio contains no playable frames"])
+        }
+        scheduleMore(&slot, through: MusicPlaybackPolicy.decodedSchedulingHorizonSeconds)
         nodes[0].prepare(withFrameCount: 4_096)
         engine.prepare(); try engine.start()
-        let start = mach_absolute_time() + AVAudioTime.hostTime(forSeconds: 0.08)
         playbackStartsAt = start
-        current = Slot(audio: audio, index: index, node: 0, hostStart: start, offset: Double(frame) / rate,
-            length: Double(count) / rate)
+        current = slot
         applyGain(index: index, node: 0, envelope: 1)
         nodes[0].play(at: AVAudioTime(hostTime: start))
         reportDecodedQuality(audio, node: 0)
+    }
+
+    private func scheduleSegment(_ slot: inout Slot, maximumSeconds: Double, at: AVAudioTime?) -> Bool {
+        let file = slot.audio.file
+        let rate = file.processingFormat.sampleRate
+        let remainingFrames = file.length - slot.nextFrame
+        guard remainingFrames > 0, rate.isFinite, rate > 0, maximumSeconds.isFinite, maximumSeconds > 0 else { return false }
+        let seconds = min(maximumSeconds, Double(remainingFrames) / rate, MusicPlaybackPolicy.decodedSegmentSeconds)
+        let frames = min(remainingFrames, max(1, Int64(ceil(seconds * rate))))
+        guard frames > 0, frames <= Int64(UInt32.max) else { return false }
+        nodes[slot.node].scheduleSegment(file, startingFrame: slot.nextFrame,
+            frameCount: AVAudioFrameCount(frames), at: at, completionHandler: nil)
+        slot.nextFrame += frames
+        slot.scheduledUntil += Double(frames) / rate
+        return true
+    }
+
+    private func scheduleMore(_ slot: inout Slot, through target: Double) {
+        let target = min(slot.length, max(slot.scheduledUntil, target))
+        while slot.scheduledUntil + 0.000_001 < target {
+            guard scheduleSegment(&slot, maximumSeconds: target - slot.scheduledUntil, at: nil) else { return }
+        }
+    }
+
+    private func topUp(_ slot: inout Slot, at now: UInt64) {
+        let elapsed = now >= slot.hostStart ? AVAudioTime.seconds(forHostTime: now - slot.hostStart) : 0
+        guard elapsed < slot.length,
+              slot.scheduledUntil - elapsed <= MusicPlaybackPolicy.decodedSegmentSeconds else { return }
+        while slot.scheduledUntil - elapsed <= MusicPlaybackPolicy.decodedSegmentSeconds,
+              slot.scheduledUntil + 0.000_001 < slot.length {
+            guard scheduleSegment(&slot, maximumSeconds: MusicPlaybackPolicy.decodedSegmentSeconds, at: nil) else { return }
+        }
     }
 
     private func reportDecodedQuality(_ audio: PreparedAudio, node: Int) {
@@ -436,7 +514,7 @@ public final class NativeMusicTransport {
 
     private func prepareNext() {
         guard state.playing, !preparingNext, fallbackNext == nil, next == nil, retiring == nil else { return }
-        guard mode != .progressive || sourceQueueEligible && crossfade == 0 else { return }
+        guard mode != .progressive || sourceQueueEligible && !equalizer.isActive && crossfade == 0 else { return }
         if let streaming, streaming.items().count >= 2 { return }
         let candidate = MusicPlaybackPolicy.nextIndex(current: state.index, count: tracks.count, repeatMode: repeatMode)
         guard allowsAdvance?(state.index, candidate) != false else { blockedAdvance = (state.index, candidate); return }
@@ -459,20 +537,33 @@ public final class NativeMusicTransport {
                 requests = requests.filter { $0.key == state.index }
                 requests[index] = request
                 let track = tracks[index]
-                guard MusicPlaybackPolicy.canBuffer(duration: track.duration, sampleRate: track.sampleRate, channels: track.channels),
+                guard MusicPlaybackPolicy.canDecodeInSegments(duration: track.duration, sampleRate: track.sampleRate, channels: track.channels),
                       let audio = try await Self.prepare(request.url) else {
                     fallbackNext = index
                     return
                 }
                 guard token == generation, lookaheadToken == lookaheadGeneration, !Task.isCancelled, current?.hostStart == playing.hostStart else { return }
-                let overlap = min(crossfade, playing.length / 2, audio.duration / 2)
+                let requestedOverlap: Double
+                if crossfade == -1, let outgoingURL = current?.audio.file.url {
+                    requestedOverlap = await MusicTransition.overlap(outgoing: outgoingURL, incoming: audio.file.url)
+                    guard token == generation, lookaheadToken == lookaheadGeneration,
+                          !Task.isCancelled, current?.hostStart == playing.hostStart else { return }
+                } else {
+                    requestedOverlap = max(0, crossfade)
+                }
+                let overlap = min(requestedOverlap, playing.length / 2, audio.duration / 2)
                 let node = 1 - playing.node
-                nodes[node].scheduleSegment(audio.file, startingFrame: 0, frameCount: AVAudioFrameCount(audio.file.length),
-                    at: nil, completionHandler: nil)
-                nodes[node].prepare(withFrameCount: 4_096)
                 let wanted = playing.end - AVAudioTime.hostTime(forSeconds: overlap)
                 let host = max(wanted, mach_absolute_time() + AVAudioTime.hostTime(forSeconds: 0.04))
-                let slot = Slot(audio: audio, index: index, node: node, hostStart: host, offset: 0, length: audio.duration)
+                var slot = Slot(audio: audio, index: index, node: node, hostStart: host, offset: 0,
+                    length: audio.duration, nextFrame: 0, scheduledUntil: 0)
+                let initialHorizon = max(MusicPlaybackPolicy.decodedSchedulingHorizonSeconds, overlap + 0.5)
+                guard scheduleSegment(&slot, maximumSeconds: initialHorizon, at: nil) else {
+                    fallbackNext = index
+                    return
+                }
+                scheduleMore(&slot, through: initialHorizon)
+                nodes[node].prepare(withFrameCount: 4_096)
                 next = slot
                 applyGain(index: index, node: slot.node, envelope: overlap > 0 ? 0 : 1)
                 nodes[slot.node].play(at: AVAudioTime(hostTime: host))
@@ -561,10 +652,16 @@ public final class NativeMusicTransport {
             if let request = requests[queued.index] { onTrack?(request, queued.index) }
             reportDecodedQuality(queued.audio, node: queued.node)
         }
-        guard let current else { return }
-        let since = now >= current.hostStart ? AVAudioTime.seconds(forHostTime: now - current.hostStart) : 0
+        guard var active = current else { return }
+        let since = now >= active.hostStart ? AVAudioTime.seconds(forHostTime: now - active.hostStart) : 0
+        topUp(&active, at: now)
+        self.current = active
+        let current = active
         state.position = current.offset + min(since, current.length)
-        if let previous = retiring {
+        if var previous = retiring {
+            // The retiring node can still have an audible tail longer than one segment.
+            topUp(&previous, at: now)
+            retiring = previous
             let overlap = previous.end > current.hostStart ? AVAudioTime.seconds(forHostTime: previous.end - current.hostStart) : 0
             let fraction = overlap > 0 ? min(1, since / overlap) : 1
             applyGain(index: previous.index, node: previous.node, envelope: Float(cos(fraction * .pi / 2)))
@@ -627,12 +724,12 @@ public final class NativeMusicTransport {
         // Keep engine preloading if any occurrence needs processing or an unqualified source format.
         sourceQueueEligible = zip(tracks, gains).allSatisfy { track, gain in
             gain == 1 && codecs.contains(track.codec?.lowercased() ?? "")
-                && MusicPlaybackPolicy.canBuffer(duration: track.duration, sampleRate: track.sampleRate, channels: track.channels)
+                && MusicPlaybackPolicy.canDecodeInSegments(duration: track.duration, sampleRate: track.sampleRate, channels: track.channels)
         }
     }
 
     private func canUseSourcePlayer(_ request: PlaybackRequest, index: Int) -> Bool {
-        sourceQueueEligible && crossfade == 0 && tracks.indices.contains(index)
+        sourceQueueEligible && !equalizer.isActive && crossfade == 0 && tracks.indices.contains(index)
             && !request.isTranscoding && request.url.pathExtension.lowercased() != "m3u8"
     }
 
@@ -791,12 +888,16 @@ public final class NativeMusicTransport {
             do {
                 let file = try AVAudioFile(forReading: local)
                 let format = file.processingFormat
-                guard file.length > 0, file.length <= Int64(UInt32.max),
-                      format.sampleRate.isFinite, format.sampleRate > 0, (1...2).contains(format.channelCount) else { return nil as PreparedAudio? }
-                // Keep the existing admission ceiling; no whole-track PCM is allocated.
-                let convertedFrames = ceil(Double(file.length) * 48_000 / format.sampleRate) + 1
-                guard convertedFrames * 8 + Double(file.length) * Double(format.channelCount) * 4
-                    <= Double(MusicPlaybackPolicy.maximumTrackBytes) else { return nil }
+                guard file.length > 0, format.sampleRate.isFinite, format.sampleRate > 0,
+                      format.sampleRate <= Double(Int.max),
+                      (1...2).contains(format.channelCount),
+                      MusicPlaybackPolicy.canDecodeInSegments(
+                        duration: Double(file.length) / format.sampleRate,
+                        sampleRate: Int(format.sampleRate.rounded()),
+                        channels: Int(format.channelCount)
+                      ) else { return nil as PreparedAudio? }
+                // The input file remains bounded; decoded audio is scheduled in
+                // short AVAudioFile segments rather than materialized wholesale.
                 return PreparedAudio(file: file, temporary: downloaded)
             } catch { return nil }
         }.value

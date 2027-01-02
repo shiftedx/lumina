@@ -7,6 +7,9 @@ struct NativeAudioOptions: View {
     var focusLyricsRequest: Int? = nil
     var showsLyrics: Bool = true
     @State private var radio: NativeMixSeed?
+    @State private var equalizerPresented = false
+    @State private var ordering = false
+    @State private var orderMessage: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -59,9 +62,16 @@ struct NativeAudioOptions: View {
                         Text("Streaming · source loudness")
                             .font(.caption)
                     }
+                    if !hasRemoteOutput && !playback.store.isOffline && session.tracks.count > playback.queueIndex + 3 {
+                        Button("Sequence upcoming tracks") { Task { await sequenceUpcoming() } }
+                            .disabled(ordering || session.busy)
+                        Text(orderMessage ?? "Keep the next track in place and arrange up to 99 more by sound. Your saved playlist stays unchanged.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
                     Text("Crossfade").font(.subheadline).foregroundStyle(.secondary)
                     Picker("Crossfade", selection: $session.crossfadeSeconds) {
                         Text("Off").tag(0.0)
+                        Text("Adaptive").tag(-1.0)
                         Text("3 seconds").tag(3.0)
                         Text("6 seconds").tag(6.0)
                         Text("12 seconds").tag(12.0)
@@ -90,9 +100,38 @@ struct NativeAudioOptions: View {
             }
             #if os(iOS)
             audioOutputRecovery
+            if !playback.store.isOffline && !hasRemoteOutput {
+                NativeAudioDisclosure("Listening room", identifier: "audioListeningRoom") {
+                    MusicRoomView(session: session, playback: playback)
+                }
+            }
             #else
             NativeAudioDisclosure("Audio output", identifier: "audioOutput") { output }
             #endif
+            if !hasRemoteOutput {
+                Button("Equalizer") { equalizerPresented = true }
+                    .frame(minHeight: 44)
+                    .accessibilityIdentifier("audioEqualizer")
+                #if os(iOS)
+                NativeAudioDisclosure("Wired audio and Sonos", identifier: "audioWiredAndSonos") {
+                    VStack(alignment: .leading, spacing: 14) {
+                        Toggle("Match wired output rate", isOn: $session.matchSampleRate)
+                        if session.matchSampleRate {
+                            Text(session.rateMatching.status).font(.caption).foregroundStyle(.secondary)
+                        }
+                        if !playback.store.isOffline && session.pendingSpeakerStop == nil {
+                            Button("Find Sonos speakers") { Task { await session.discoverSpeakers() } }
+                                .disabled(session.busy)
+                            ForEach(session.speakers) { speaker in
+                                Button(speaker.name) { Task { await session.cast(to: speaker) } }
+                                    .disabled(session.busy)
+                            }
+                        }
+                    }
+                    .padding(.vertical, 12)
+                }
+                #endif
+            }
             if !session.pendingEntries.isEmpty {
                 NativeAudioDisclosure("Requested albums", identifier: "audioRequestedAlbums") {
                     Picker("When unavailable", selection: Binding(get: { session.snapshot.unavailablePolicy }, set: session.setUnavailablePolicy)) {
@@ -143,6 +182,19 @@ struct NativeAudioOptions: View {
         .buttonStyle(.plain)
         #endif
         .tint(LuminaTheme.ink)
+        .sheet(isPresented: $equalizerPresented) {
+            NavigationStack {
+                MusicEqualizerView(settings: $session.equalizer,
+                                   isProcessingAvailable: session.playbackMode != .streaming && !hasRemoteOutput)
+                    .padding(.horizontal, 24)
+                    .toolbar {
+                        ToolbarItem(placement: .confirmationAction) {
+                            Button("Done") { equalizerPresented = false }
+                        }
+                    }
+            }
+            .preferredColorScheme(.dark)
+        }
         .sheet(item: $radio) { seed in
             NativeContextualMixView(store: playback.store, audio: session, seed: seed, onPlay: { _ in })
         }
@@ -151,6 +203,27 @@ struct NativeAudioOptions: View {
                 await playback.store.music.refreshHomeCapability()
             }
         }
+    }
+
+    private func sequenceUpcoming() async {
+        guard !ordering else { return }
+        ordering = true
+        defer { ordering = false }
+        let start = playback.queueIndex + 1
+        let ids = session.tracks.dropFirst(start).prefix(100).map(\.id)
+        let owner = session.identity
+        do {
+            let order = try await playback.store.music.upcomingOrder(ids)
+            guard owner == session.identity, session.playback === playback,
+                  start == playback.queueIndex + 1, order.count == ids.count,
+                  ids == session.tracks.dropFirst(start).prefix(100).map(\.id) else { return }
+            if order == Array(ids.indices) {
+                orderMessage = "No changes. Tracks without analysis stay in place."
+            } else {
+                orderMessage = session.applyUpcomingOrder(order, startingAt: start)
+                    ? "Upcoming tracks reordered." : "Queue changed. Try again after refreshing."
+            }
+        } catch { orderMessage = "Couldn’t arrange this queue. Try again later." }
     }
 
     private var albumItems: [MediaItem] {

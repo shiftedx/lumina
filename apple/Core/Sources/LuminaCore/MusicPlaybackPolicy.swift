@@ -3,10 +3,25 @@ import Foundation
 /// The same gain and bounded-decoding contract used by the web listening session.
 public enum MusicPlaybackPolicy {
     public static let maximumTrackBytes = 128 * 1024 * 1024
+    /// Keep only a short scheduling window ahead of both sides of a fade.
+    static let decodedSegmentSeconds = 8.0
+    static let decodedSchedulingHorizonSeconds = 12.0
+    /// A finite duration keeps malformed metadata from creating unbounded host
+    /// clock or frame-position arithmetic. The media model caps playback at a
+    /// week as well.
+    static let maximumSegmentedDuration = 7 * 24 * 60 * 60
+
+    public static func canDecodeInSegments(duration: Double?, sampleRate: Int?, channels: Int?) -> Bool {
+        guard let duration, duration.isFinite, duration > 0,
+              duration <= Double(maximumSegmentedDuration),
+              let sampleRate, sampleRate > 0, let channels, (1...2).contains(channels) else { return false }
+        let frames = duration * Double(sampleRate)
+        return frames.isFinite && frames > 0 && frames <= Double(Int64.max)
+    }
 
     public static func canBuffer(duration: Double?, sampleRate: Int?, channels: Int?) -> Bool {
-        guard let duration, duration.isFinite, duration > 0,
-              let sampleRate, sampleRate > 0, let channels, (1...2).contains(channels) else { return false }
+        guard canDecodeInSegments(duration: duration, sampleRate: sampleRate, channels: channels),
+              let duration, let sampleRate, let channels else { return false }
         // Include both source PCM and the hardware-rate stereo conversion estimate.
         return duration * (Double(sampleRate) * Double(channels) + 48_000 * 2) * 4 + 8 <= Double(maximumTrackBytes)
     }

@@ -6,6 +6,26 @@ import XCTest
 
 @MainActor
 final class NativeMusicTransportTests: XCTestCase {
+    func testSignalPathReportsAppliedGainAndBypassWhenProcessingIsUnavailable() async throws {
+        var fixture = try audioFixture(duration: 3)
+        defer { try? FileManager.default.removeItem(at: fixture.url) }
+        fixture.track.gainDB = -6
+        let local = transport(tracks: [fixture.track], url: fixture.url)
+        defer { local.stop() }
+        await local.start()
+        XCTAssertTrue(local.processingSummary.contains("-6.0 dB"), local.processingSummary)
+        local.configure(repeatMode: "off", crossfade: 0, normalize: false, volume: 0)
+        XCTAssertEqual(local.processingSummary, "Loudness normalization off")
+        local.stop()
+
+        fixture.track.duration = nil
+        let fallback = transport(tracks: [fixture.track], url: fixture.url)
+        defer { fallback.stop() }
+        await fallback.start()
+        XCTAssertEqual(fallback.mode, .streaming)
+        XCTAssertEqual(fallback.processingSummary, "Source loudness · local processing bypassed")
+    }
+
     func testDecodedQueueAdvancesDuplicateOccurrencesOnTheAudioClock() async throws {
         let fixture = try audioFixture(duration: 0.8)
         defer { try? FileManager.default.removeItem(at: fixture.url) }
@@ -394,6 +414,31 @@ final class NativeMusicTransportTests: XCTestCase {
         transport.stop()
         XCTAssertTrue(FileManager.default.fileExists(atPath: first.url.path))
         XCTAssertTrue(FileManager.default.fileExists(atPath: second.url.path))
+    }
+
+    func testKnownLongTrackUsesBoundedDecodedSegmentsForGainCrossfadeAndSeek() async throws {
+        var fixture = try audioFixture(duration: 180, sampleRate: 48_000, channelCount: 2)
+        defer { try? FileManager.default.removeItem(at: fixture.url) }
+        fixture.track.gainDB = 6 // Normalization must stay in the engine's gain stages.
+        XCTAssertFalse(MusicPlaybackPolicy.canBuffer(duration: fixture.track.duration,
+            sampleRate: fixture.track.sampleRate, channels: fixture.track.channels))
+        XCTAssertTrue(MusicPlaybackPolicy.canDecodeInSegments(duration: fixture.track.duration,
+            sampleRate: fixture.track.sampleRate, channels: fixture.track.channels))
+        let transport = transport(tracks: [fixture.track, fixture.track], url: fixture.url, crossfade: 0.6)
+        defer { transport.stop() }
+        var played = [Int]()
+        transport.onTrack = { _, index in played.append(index) }
+        await transport.start()
+        XCTAssertEqual(transport.mode, .decoded)
+        let started = await transport.confirmPlaying(timeout: 2)
+        XCTAssertTrue(started)
+        await transport.seek(165)
+        let resumed = await transport.confirmPlaying(timeout: 2)
+        XCTAssertTrue(resumed)
+        try await observe(timeout: 19) { transport.state.index == 1 && transport.state.position > 0.1 }
+        XCTAssertEqual(transport.mode, .decoded)
+        XCTAssertEqual(played, [0, 0, 1])
+        XCTAssertNil(transport.state.error)
     }
 
     func testTenDecodedPauseResumeCyclesReuseTheDownloadedAudio() async throws {

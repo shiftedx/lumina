@@ -4,7 +4,7 @@ import Observation
 import SwiftUI
 
 /// Keep native list behavior on iOS and an explicit, focusable scrolling surface on Apple TV.
-private struct NativeMusicList<Content: View>: View {
+struct NativeMusicList<Content: View>: View {
     let horizontalInset: CGFloat
     let content: Content
 
@@ -207,6 +207,14 @@ struct NativeMusicLibraryView: View {
             mixLink("Unplayed", kind: "unplayed", glyph: .discover,
                     description: "A fresh listen from your own collection.")
             if let current = audioSession.playback?.request.item {
+                #if os(iOS)
+                if !store.isOffline {
+                    NavigationLink {
+                        NativeIntelligentMusicMixView(store: store, kind: .similar, seedID: current.id, seedName: current.name)
+                    } label: { Label("Similar to \(current.name)", glyph: .discover) }
+                        .accessibilityIdentifier("musicMix-similar")
+                }
+                #endif
                 NavigationLink {
                     NativeMusicMixView(store: store, kind: "radio", title: "Track radio", seedID: current.id)
                 } label: { Label("Radio from \(current.name)", systemImage: "dot.radiowaves.left.and.right") }
@@ -390,6 +398,45 @@ struct NativePlaylistDetail: View {
                     Button("Delete playlist", glyph: .trash, role: .destructive) { deleting = true }
                 }
             }
+            #if os(iOS)
+            if !store.isOffline {
+                Section("Intelligent mixes") {
+                    NavigationLink {
+                        NativeIntelligentMusicMixView(
+                            store: store,
+                            kind: .flow,
+                            seedID: current.id,
+                            seedName: current.name,
+                            playlist: current,
+                            existingTrackIDs: tracks.map(\.id)
+                        ) {
+                            Task { await load() }
+                        }
+                    } label: {
+                        Label("Smooth flow", glyph: .discover)
+                    }
+                    .disabled(loading)
+                    .accessibilityIdentifier("musicPlaylistFlowButton")
+
+                    NavigationLink {
+                        NativeIntelligentMusicMixView(
+                            store: store,
+                            kind: .suggestions,
+                            seedID: current.id,
+                            seedName: current.name,
+                            playlist: current,
+                            existingTrackIDs: tracks.map(\.id)
+                        ) {
+                            Task { await load() }
+                        }
+                    } label: {
+                        Label("Suggestions", glyph: .discover)
+                    }
+                    .disabled(loading)
+                    .accessibilityIdentifier("musicPlaylistSuggestionsButton")
+                }
+            }
+            #endif
             NativeMusicTrackSections(store: store, tracks: tracks) { playback = $0 }
         }
         .navigationTitle(current.name)
@@ -469,6 +516,9 @@ private struct NativeMusicTrackSections: View {
     @State private var errorMessage: String?
     @State private var preparing = false
     @State private var mixSeed: NativeMixSeed?
+    #if os(iOS)
+    @State private var intelligentMixSeed: NativeMixSeed?
+    #endif
     #if os(tvOS)
     @State private var lastRadioTrack: String?
     @FocusState private var focusedRadioTrack: String?
@@ -503,6 +553,13 @@ private struct NativeMusicTrackSections: View {
                 trackButton(track)
                     .contextMenu {
                         if canStartRadio { Button("Track Radio", glyph: .discover) { openRadio(track) } }
+                        #if os(iOS)
+                        if !store.isOffline {
+                            Button("Similar tracks", glyph: .discover) {
+                                intelligentMixSeed = NativeMixSeed(kind: .track, itemID: track.nativeID, name: track.title)
+                            }
+                        }
+                        #endif
                     }
                 #endif
             }
@@ -510,6 +567,11 @@ private struct NativeMusicTrackSections: View {
         .sheet(item: $mixSeed, onDismiss: restoreRadioFocus) { seed in
             NativeContextualMixView(store: store, audio: audioSession, seed: seed, onPlay: onPlayback)
         }
+        #if os(iOS)
+        .sheet(item: $intelligentMixSeed) { seed in
+            NativeIntelligentMusicMixView(store: store, kind: .similar, seedID: seed.itemID, seedName: seed.name)
+        }
+        #endif
     }
 
     private var canStartRadio: Bool { store.music.homeCapability == .available && !store.isOffline }
@@ -548,7 +610,7 @@ private struct NativeMusicTrackSections: View {
     }
 }
 
-private struct NativeMusicTrackLabel: View {
+struct NativeMusicTrackLabel: View {
     let item: MediaItem
     let store: LuminaStore
     var body: some View {

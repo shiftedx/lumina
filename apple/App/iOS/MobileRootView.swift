@@ -12,7 +12,7 @@ extension EnvironmentValues {
 struct MobileRootView: View {
     @Bindable var store: LuminaStore
     let isRestoring: Bool
-    @State private var audioSession = NativeAudioSession()
+    @State private var audioSession = LuminaPhoneSystemSession.shared.audioSession
     @State private var videoSession = NativeVideoSession()
     @State private var remoteStream: HomeExternalItem?
     @State private var userSettings = LuminaUserSettings()

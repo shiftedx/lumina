@@ -68,13 +68,24 @@ extension PlaybackScreen {
                             } else {
                                 Text(playback.request.methodLabel == "Compatible audio" ? "Compatible stream" : "Original stream")
                             }
-                            Text(audioSession.normalization ? "Loudness normalization enabled" : "Loudness normalization off")
-                            if audioSession.playbackMode == .decoded && audioSession.crossfadeSeconds > 0 {
-                                Text("Crossfade · \(Int(audioSession.crossfadeSeconds)) seconds")
+                            Text(audioSession.processingSummary)
+                                .accessibilityIdentifier("audioActiveProcessing")
+                            if audioSession.playbackMode == .decoded {
+                                if audioSession.equalizer.isActive { Text("Equalizer active") }
+                                if audioSession.crossfadeSeconds < 0 {
+                                    Text("Adaptive transitions selected")
+                                } else if audioSession.crossfadeSeconds > 0 {
+                                    Text("Crossfade selected · \(Int(audioSession.crossfadeSeconds)) seconds")
+                                }
                             }
                         } else { Text("Waiting for playback format…") }
                     }
                     signalStep(signalDestination, glyph: .airplay) {
+                        #if os(iOS)
+                        if audioSession.matchSampleRate && !remote {
+                            Text(audioSession.rateMatching.status)
+                        }
+                        #endif
                         if remote || device.sampleRate <= 0 {
                             Text("Output rate unknown")
                         } else {

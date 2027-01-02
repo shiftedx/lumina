@@ -1,17 +1,46 @@
 """Member-owned playlists and bounded, visibility-filtered smart music mixes."""
 from __future__ import annotations
 
+import base64
+import math
 import uuid
+from dataclasses import dataclass
 
 from fastapi import HTTPException
 from sqlalchemy import Integer, and_, case, cast, exists, false, func, or_, select, true
 from sqlalchemy.orm import Session
 
-from app.models import LibraryItem, MediaTitle, MemberFavorite, MusicPlaylist, MusicTrackOverride, PlaybackProgress, User
+from app.models import (
+    LibraryItem,
+    LibraryItemArtifact,
+    MediaArtifact,
+    MediaTitle,
+    MemberFavorite,
+    MusicPlaylist,
+    MusicTrackOverride,
+    PlaybackProgress,
+    StorageRoot,
+    User,
+)
 from app.music_schemas import MusicMixItem, MusicMixPreview, MusicMixReason, MusicMixSeed, MusicPlaylistRules, MusicPlaylistSave
 from app.persistence import write_transaction
 from app.services import music_library
+from app.services import music_waveform
 from app.services.library import LibraryService
+
+
+SONIC_RESULT_LIMIT = 100
+SONIC_CANDIDATE_LIMIT = 5_000
+FLOW_TRACK_LIMIT = 5_000
+WAVEFORM_WEIGHT = 0.8
+LOUDNESS_WEIGHT = 0.2
+LOUDNESS_RANGE_DB = 24.0
+
+
+@dataclass(frozen=True)
+class _SonicFeatures:
+    peaks: tuple[float, ...]
+    loudness: float
 
 
 def visible(db: Session, user: User, playlist_id: str) -> MusicPlaylist:
@@ -92,19 +121,198 @@ def smart_query(user: User, rules: MusicPlaylistRules):
     return query
 
 
-def tracks(db: Session, user: User, playlist_id: str) -> list:
+def _playlist_items(db: Session, user: User, playlist_id: str) -> list[LibraryItem]:
     row = visible(db, user, playlist_id)
     if row.rules is not None:
-        items = list(db.scalars(smart_query(user, MusicPlaylistRules.model_validate(row.rules)).order_by(MediaTitle.year.desc(), LibraryItem.title, LibraryItem.id).limit(5000)))
-    else:
-        # Shared playlists never reveal now-private, removed or missing entries.
-        items_by_id = {i.id: i for i in db.scalars(select(LibraryItem).where(LibraryItem.id.in_(row.item_ids or []),
-                       LibraryItem.kind.in_(("track", "audio")), LibraryItem.status != "missing", LibraryService.visible_predicate(user)))}
-        items = [items_by_id[i] for i in (row.item_ids or []) if i in items_by_id]
+        return list(db.scalars(smart_query(user, MusicPlaylistRules.model_validate(row.rules)).order_by(
+            MediaTitle.year.desc(), LibraryItem.title, LibraryItem.id,
+        ).limit(FLOW_TRACK_LIMIT)))
+    # Shared playlists never reveal now-private, removed or missing entries.
+    items_by_id = {i.id: i for i in db.scalars(select(LibraryItem).where(LibraryItem.id.in_(row.item_ids or []),
+                   LibraryItem.kind.in_(("track", "audio")), LibraryItem.status != "missing", LibraryService.visible_predicate(user)))}
+    return [items_by_id[i] for i in (row.item_ids or []) if i in items_by_id]
+
+
+def tracks(db: Session, user: User, playlist_id: str) -> list:
+    return music_library.manifests(db, user, _playlist_items(db, user, playlist_id))
+
+
+def _sonic_features(db: Session, items: list[LibraryItem]) -> dict[str, _SonicFeatures]:
+    """Read only current, cached sonic features for already-authorized items.
+
+    Similarity must never turn a mix request into a media probe or decode. A
+    feature is usable only when its artifact is still available and its probe,
+    waveform and loudness all carry the artifact's current size/mtime
+    fingerprint.
+    """
+    ids = [item.id for item in items]
+    if not ids:
+        return {}
+    rows = db.execute(
+        select(
+            LibraryItemArtifact.library_item_id,
+            MediaArtifact.probe,
+            MediaArtifact.size,
+            MediaArtifact.mtime_ns,
+        )
+        .join(MediaArtifact, MediaArtifact.id == LibraryItemArtifact.artifact_id)
+        .join(StorageRoot, StorageRoot.id == MediaArtifact.root_id)
+        .where(
+            LibraryItemArtifact.library_item_id.in_(ids),
+            MediaArtifact.lifecycle == "available",
+            StorageRoot.enabled.is_(True),
+        )
+    ).all()
+    result: dict[str, _SonicFeatures] = {}
+    for item_id, probe, size, mtime_ns in rows:
+        if not isinstance(probe, dict) or size is None or mtime_ns is None:
+            continue
+        fingerprint = f"{size}:{mtime_ns}"
+        if probe.get("fingerprint") != fingerprint:
+            continue
+        encoded = music_waveform.peaks_from_probe(probe)
+        loudness = probe.get('loudness')
+        level = loudness.get('i') if isinstance(loudness, dict) else None
+        if encoded is None or type(level) not in (int, float) or not math.isfinite(level):
+            continue
+        try:
+            peaks = base64.b64decode(encoded, validate=True)
+        except (TypeError, ValueError):
+            continue
+        if len(peaks) != music_waveform.PEAK_COUNT:
+            continue
+        result[item_id] = _SonicFeatures(tuple(value / 255.0 for value in peaks), float(level))
+    return result
+
+
+def _sonic_similarity(left: _SonicFeatures, right: _SonicFeatures) -> float:
+    if len(left.peaks) != len(right.peaks):
+        return 0.0
+    waveform_distance = math.sqrt(sum((a - b) ** 2 for a, b in zip(left.peaks, right.peaks, strict=True)) / len(left.peaks))
+    waveform_similarity = max(0.0, 1.0 - waveform_distance)
+    loudness_similarity = max(0.0, 1.0 - abs(left.loudness - right.loudness) / LOUDNESS_RANGE_DB)
+    return WAVEFORM_WEIGHT * waveform_similarity + LOUDNESS_WEIGHT * loudness_similarity
+
+
+def _sonic_profile(features: list[_SonicFeatures]) -> _SonicFeatures:
+    if not features:
+        raise ValueError("A sonic profile needs at least one track")
+    count = len(features)
+    peaks = tuple(sum(feature.peaks[index] for feature in features) / count for index in range(music_waveform.PEAK_COUNT))
+    loudness = sum(feature.loudness for feature in features) / count
+    return _SonicFeatures(peaks, loudness)
+
+
+def _accessible_candidates(db: Session, user: User, excluded_ids: set[str]) -> list[LibraryItem]:
+    query = _visible_music_query(user)
+    if excluded_ids:
+        query = query.where(LibraryItem.id.not_in(excluded_ids))
+    return list(db.scalars(query.order_by(LibraryItem.id).limit(SONIC_CANDIDATE_LIMIT)))
+
+
+def _rank_sonic_candidates(
+    db: Session,
+    user: User,
+    reference: _SonicFeatures,
+    *,
+    excluded_ids: set[str],
+    limit: int = SONIC_RESULT_LIMIT,
+) -> list[LibraryItem]:
+    candidates = _accessible_candidates(db, user, excluded_ids)
+    features = _sonic_features(db, candidates)
+    ranked = sorted(
+        ((-_sonic_similarity(reference, features[item.id]), item.id, item) for item in candidates if item.id in features),
+        key=lambda entry: (entry[0], entry[1]),
+    )
+    return [item for _score, _item_id, item in ranked[:limit]]
+
+
+def _sonic_flow(items: list[LibraryItem], features: dict[str, _SonicFeatures]) -> list[LibraryItem]:
+    """Greedily make adjacent cached tracks sonically close, retaining gaps."""
+    known = [item for item in items if item.id in features]
+    if len(known) < 2:
+        return items
+    # A bounded lookahead preserves the complete playlist without a quadratic
+    # number of full waveform comparisons on 5,000-track smart playlists.
+    remaining = known[1:]
+    ordered = [known[0]]
+    while remaining:
+        current = features[ordered[-1].id]
+        next_index = min(
+            range(min(32, len(remaining))),
+            key=lambda index: -_sonic_similarity(current, features[remaining[index].id]),
+        )
+        ordered.append(remaining.pop(next_index))
+    by_id = iter(ordered)
+    return [next(by_id) if item.id in features else item for item in items]
+
+
+def order_upcoming(db: Session, user: User, ids: list[str]) -> list[int]:
+    """Return an occurrence permutation, leaving the first (pinned) track in place."""
+    if not 1 <= len(ids) <= 100:
+        raise HTTPException(422, "Select between 1 and 100 upcoming tracks")
+    items = music_library.visible_tracks(db, user, ids)
+    ordered = _sonic_flow(items, _sonic_features(db, items))
+    indices: dict[str, list[int]] = {}
+    for index in reversed(range(len(items))):
+        indices.setdefault(items[index].id, []).append(index)
+    return [indices[item.id].pop() for item in ordered]
+
+
+def _similar(db: Session, user: User, seed_id: str) -> list:
+    seed = music_library.visible_tracks(db, user, [seed_id])[0]
+    features = _sonic_features(db, [seed])
+    reference = features.get(seed.id)
+    if reference is None:
+        return []
+    items = _rank_sonic_candidates(db, user, reference, excluded_ids={seed.id})
     return music_library.manifests(db, user, items)
 
 
-def mix(db: Session, user: User, kind: str, seed_id: str | None = None) -> list:
+def _flow(db: Session, user: User, playlist_id: str) -> list:
+    items = _playlist_items(db, user, playlist_id)
+    if len(items) > FLOW_TRACK_LIMIT:
+        items = items[:FLOW_TRACK_LIMIT]
+    features = _sonic_features(db, items)
+    return music_library.manifests(db, user, _sonic_flow(items, features))
+
+
+def _suggestions(db: Session, user: User, playlist_id: str, exclude_item_ids: list[str] | None = None) -> list:
+    requested_exclusions = set(exclude_item_ids or [])
+    if len(requested_exclusions) > FLOW_TRACK_LIMIT:
+        raise HTTPException(422, "Exclude up to 5,000 tracks")
+    items = _playlist_items(db, user, playlist_id)
+    features = _sonic_features(db, items)
+    if not features:
+        return []
+    reference = _sonic_profile(list(features.values()))
+    existing_ids = {item.id for item in items}
+    existing_ids.update(requested_exclusions)
+    if len(existing_ids) > FLOW_TRACK_LIMIT:
+        raise HTTPException(422, "Exclude up to 5,000 tracks")
+    candidates = _rank_sonic_candidates(db, user, reference, excluded_ids=existing_ids)
+    return music_library.manifests(db, user, candidates)
+
+
+def mix(
+    db: Session,
+    user: User,
+    kind: str,
+    seed_id: str | None = None,
+    exclude_item_ids: list[str] | None = None,
+) -> list:
+    if kind == "similar":
+        if not seed_id:
+            raise HTTPException(422, "Choose a track to find similar music")
+        return _similar(db, user, seed_id)
+    if kind == "flow":
+        if not seed_id:
+            raise HTTPException(422, "Choose a playlist to sequence")
+        return _flow(db, user, seed_id)
+    if kind == "suggestions":
+        if not seed_id:
+            raise HTTPException(422, "Choose a playlist for suggestions")
+        return _suggestions(db, user, seed_id, exclude_item_ids)
     rules = MusicPlaylistRules(favorites=kind == "favorites", unplayed=kind == "unplayed")
     if kind == "radio":
         if not seed_id:

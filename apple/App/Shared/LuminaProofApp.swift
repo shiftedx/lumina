@@ -7,8 +7,13 @@ import UIKit
 @main
 @MainActor
 struct LuminaProofApp: App {
+    #if os(iOS)
+    private static let initialStore = makeStore()
+    #endif
+
     init() {
         #if os(iOS)
+        LuminaPhoneSystemSession.shared.configure(store: Self.initialStore)
         NativeVideoCasting.configure()
         #if LUMINA_UI_TESTING
         if Self.usesStaticTestAnimations { UIView.setAnimationsEnabled(false) }
@@ -16,7 +21,13 @@ struct LuminaProofApp: App {
         #endif
     }
 
-    @State private var store = makeStore()
+    @State private var store: LuminaStore = {
+        #if os(iOS)
+        Self.initialStore
+        #else
+        makeStore()
+        #endif
+    }()
     @State private var restorationStarted = false
     @State private var isRestoring = true
 
@@ -65,7 +76,11 @@ struct LuminaProofApp: App {
             .task {
                 guard !restorationStarted else { return }
                 restorationStarted = true
+                #if os(iOS)
+                await LuminaPhoneSystemSession.shared.restoreExistingSession()
+                #else
                 await store.restore()
+                #endif
                 #if os(tvOS) && LUMINA_UI_TESTING
                 if ProcessInfo.processInfo.arguments.contains("--ui-testing-purge-current-audio"),
                    let namespace = ProcessInfo.processInfo.environment["LUMINA_UI_TEST_NAMESPACE"],

@@ -81,6 +81,7 @@ RATE_LIMIT_RULES: dict[str, RateLimitRule] = {
     # A TMDB round trip per preview; people typeahead is cheap but per keystroke burst.
     "metadata_preview": RateLimitRule(max_requests=6, window_seconds=60),
     "metadata_people": RateLimitRule(max_requests=120, window_seconds=60),
+    "music_room_entry": RateLimitRule(max_requests=12, window_seconds=60),
     "music_cast": RateLimitRule(max_requests=12, window_seconds=60),
     "music_control": RateLimitRule(max_requests=120, window_seconds=60),
     "popular": RateLimitRule(max_requests=60, window_seconds=60),

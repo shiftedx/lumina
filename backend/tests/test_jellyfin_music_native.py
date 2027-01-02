@@ -153,6 +153,10 @@ def test_native_metadata_lyrics_mixes_and_queue_mapping(native):  # noqa: ANN001
     assert call(native, "GET", f"/tracks/{ONE}/lyrics").json()["cues"] == [{"start": 1.0, "text": "Synthetic lyric"}]
     queue = call(native, "POST", "/queue", json={"title_id": jellyfin_id(ALBUM)}).json()
     assert [t["id"] for t in queue] == [ONE, TWO]
+    order = call(native, "POST", "/queue/order", json={"item_ids": [jellyfin_id(ONE), TWO, ONE]})
+    assert order.json() == [0, 1, 2]  # No analysis yet. Preserve both copies.
+    assert call(native, "POST", "/queue/order", json={"item_ids": [ONE, HIDDEN]}).status_code == 404
+    assert call(native, "POST", "/queue/order", json={"item_ids": [ONE] * 101}).status_code == 422
     for kind in ("unplayed", "rotation", "radio"):
         mixed = call(native, "GET", f"/mixes/{kind}", params={"seed_id": jellyfin_id(ONE)})
         assert mixed.status_code == 200 and {t["id"] for t in mixed.json()} == {ONE, TWO}
@@ -165,6 +169,35 @@ def test_native_metadata_lyrics_mixes_and_queue_mapping(native):  # noqa: ANN001
     assert_native_track(contextual.json()["items"][0])
     assert call(native, "GET", f"/tracks/{HIDDEN}/lyrics").status_code == 404
     assert call(native, "GET", "/contextual-mix", params={"seed_kind": "track", "seed_id": HIDDEN}).status_code == 404
+
+
+def test_native_sonic_mix_kinds_map_ids_and_preserve_playlist_visibility(native):  # noqa: ANN001
+    with db_module.SessionLocal.begin() as db:
+        for item_id, value in ((ONE, 100), (TWO, 110)):
+            artifact = db.scalar(select(MediaArtifact).join(
+                LibraryItemArtifact, LibraryItemArtifact.artifact_id == MediaArtifact.id,
+            ).where(LibraryItemArtifact.library_item_id == item_id))
+            fingerprint = f"{artifact.size}:{artifact.mtime_ns}"
+            artifact.probe = {
+                "fingerprint": fingerprint,
+                "loudness": {"i": -18.0},
+                "waveform": music_waveform.record(fingerprint, bytes([value]) * music_waveform.PEAK_COUNT),
+            }
+
+    similar = call(native, "GET", "/mixes/similar", params={"seed_id": jellyfin_id(ONE)})
+    assert similar.status_code == 200 and [track["id"] for track in similar.json()] == [TWO]
+    assert_native_track(similar.json()[0])
+
+    playlist = call(native, "POST", "/playlists", json={"name": "Sonic native", "item_ids": [ONE]}).json()
+    flowed = call(native, "GET", "/mixes/flow", params={"seed_id": jellyfin_id(playlist["id"])})
+    suggested = call(native, "GET", "/mixes/suggestions", params={"seed_id": jellyfin_id(playlist["id"])})
+    assert [track["id"] for track in flowed.json()] == [ONE]
+    assert [track["id"] for track in suggested.json()] == [TWO]
+    assert_native_track(suggested.json()[0])
+
+    private = call(native, "POST", "/playlists", json={"name": "Private sonic", "item_ids": [ONE]}).json()
+    assert call(native, "GET", "/mixes/flow", token=BOB_TOKEN,
+                params={"seed_id": jellyfin_id(private["id"])}).status_code == 404
 
 
 def test_native_waveform_maps_ids_and_preserves_the_private_web_contract(native):  # noqa: ANN001

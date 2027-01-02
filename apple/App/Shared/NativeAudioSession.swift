@@ -11,6 +11,7 @@ private enum NativeAudioOutputError: LocalizedError {
 final class NativeAudioSession {
     #if os(iOS)
     let casting = NativeMusicCasting()
+    @ObservationIgnored lazy var roomController = MusicRoomController(session: self)
     #endif
     private(set) var playback: PlaybackModel?
     private var compatibleAudioIDs = Set<String>()
@@ -29,17 +30,26 @@ final class NativeAudioSession {
     private(set) var playbackQuality: MusicPlaybackQuality?
     private(set) var musicLevels: NativeMusicTransport.PeakLevels?
     var compatibility = false { didSet { persistPreferences() } }
+    var equalizer = MusicEqualizer() { didSet { configureTransport(); persistPreferences() } }
+    #if os(iOS)
+    let rateMatching = MusicRateMatching()
+    var matchSampleRate = false { didSet { updateOutputRate(); persistPreferences() } }
+    private func updateOutputRate() {
+        rateMatching.update(enabled: matchSampleRate, sampleRate: playbackQuality?.playback.sampleRate,
+                            remote: isSonos || isRemoteOutput || isAirPlaying)
+    }
+    #endif
     var normalization = true { didSet { configureTransport(); persistPreferences() } }
     var crossfadeSeconds = 0.0 {
         didSet {
-            if ![0.0, 3, 6, 12].contains(crossfadeSeconds) { crossfadeSeconds = 0 }
+            if ![-1.0, 0, 3, 6, 12].contains(crossfadeSeconds) { crossfadeSeconds = 0 }
             configureTransport(); persistPreferences()
         }
     }
     #if os(iOS)
-    private static let defaultLocalVolume: Float = 1
+    static let defaultLocalVolume: Float = 1
     #else
-    private static let defaultLocalVolume: Float = 0.8
+    static let defaultLocalVolume: Float = 0.8
     #endif
     var volume: Float = NativeAudioSession.defaultLocalVolume {
         didSet {
@@ -48,7 +58,7 @@ final class NativeAudioSession {
             configureTransport(); persistPreferences()
         }
     }
-    private var restoringPreferences = false
+    var restoringPreferences = false
     private(set) var sleepUntil: Date?
     private(set) var pendingSpeakerStop: String?
     private(set) var remoteVolumeDraft: Float?
@@ -67,7 +77,15 @@ final class NativeAudioSession {
     var statusTask: Task<Void, Never>?
     var syncTask: Task<Void, Never>?
     private var sleepTimer: DispatchSourceTimer?
-    private var transport: NativeMusicTransport?
+    private(set) var transport: NativeMusicTransport? {
+        didSet {
+            guard transport == nil else { return }
+            playbackQuality = nil
+            #if os(iOS)
+            rateMatching.stop()
+            #endif
+        }
+    }
     private var musicLevelsVisible = false
     private var dirty = false
     private var syncing = false
@@ -339,6 +357,9 @@ final class NativeAudioSession {
             transport.onQuality = { [weak self, weak model] quality in
                 guard let self, let model, self.playback === model else { return }
                 self.playbackQuality = quality
+                #if os(iOS)
+                self.updateOutputRate()
+                #endif
             }
             transport.onUnsupportedAudio = { [weak self, weak model, weak transport] in
                 guard let self, let model, let transport, self.playback === model,
@@ -1024,6 +1045,21 @@ final class NativeAudioSession {
         playback?.reflectQueueRemoval(at: index)
         queueEdited()
     }
+    func applyUpcomingOrder(_ order: [Int], startingAt start: Int) -> Bool {
+        let range = start..<(start + order.count)
+        guard !transferring, !isSonos, !isRemoteOutput, !busy, conflict == nil,
+              start == (playback?.queueIndex ?? -2) + 1, start >= 0, range.upperBound <= tracks.count,
+              order.first == 0, order.sorted() == Array(order.indices),
+              snapshot.entries.allSatisfy({ $0.kind == "track" }),
+              snapshot.entries.isEmpty || snapshot.entries.count == tracks.count else { return false }
+        tracks.replaceSubrange(range, with: order.map { tracks[start + $0] })
+        if !snapshot.entries.isEmpty {
+            snapshot.entries.replaceSubrange(range, with: order.map { snapshot.entries[start + $0] })
+        }
+        queueEdited()
+        return true
+    }
+
     private func queueEdited() {
         snapshot.queue = tracks
         if snapshot.entries.count != tracks.count {
@@ -1111,32 +1147,6 @@ final class NativeAudioSession {
         }
     }
 
-    private func restorePreferences(owner: String?) {
-        restoringPreferences = true
-        defer { restoringPreferences = false }
-        let values = owner.flatMap { LuminaPreferences.defaults.dictionary(forKey: "lumina.music.preferences.\($0)") }
-        normalization = values?["normalization"] as? Bool ?? true
-        crossfadeSeconds = values?["crossfadeSeconds"] as? Double ?? 0
-        #if os(iOS)
-        volume = Self.defaultLocalVolume
-        #else
-        volume = Float(values?["volume"] as? Double ?? Double(Self.defaultLocalVolume))
-        #endif
-        compatibility = values?["compatibility"] as? Bool ?? false
-    }
-    private func persistPreferences() {
-        guard !restoringPreferences, let identity, identity == store?.music.sessionIdentity else { return }
-        var values: [String: Any] = ["normalization": normalization, "crossfadeSeconds": crossfadeSeconds,
-                                     "compatibility": compatibility]
-        #if os(tvOS)
-        values["volume"] = Double(volume)
-        #endif
-        LuminaPreferences.defaults.set(values, forKey: "lumina.music.preferences.\(identity)")
-    }
-
-    private func configureTransport() {
-        transport?.configure(repeatMode: snapshot.repeatMode, crossfade: crossfadeSeconds, normalize: normalization, volume: volume, shuffle: snapshot.shuffle)
-    }
     func setSleep(minutes: Int?) {
         sleepTimer?.cancel(); sleepTimer = nil
         sleepUntil = minutes.map { Date().addingTimeInterval(Double($0) * 60) }
@@ -1197,6 +1207,9 @@ final class NativeAudioSession {
             }
             transport?.pause()
             snapshot = result.session; tracks = result.session.queue
+            #if os(iOS)
+            rateMatching.stop()
+            #endif
             dirty = false; persist()
             playback?.configureAudioQueue(tracks.map(\.mediaItem), index: result.currentIndex, repeatMode: snapshot.repeatMode)
             if result.excludedCount > 0 { message = "\(result.excludedCount) unsupported or unavailable tracks were excluded from the speaker." }
@@ -1318,14 +1331,6 @@ final class NativeAudioSession {
         } catch { if owner == store.music.sessionIdentity { message = error.localizedDescription } }
     }
 
-    /// Snapshot only local queue state. The Cast controller owns receiver state and may not
-    /// infer a track from a receiver URL.
-    func musicCastState() -> (index: Int, track: LuminaCore.MusicTrack, position: Double, playing: Bool)? {
-        guard let index = snapshot.currentIndex, tracks.indices.contains(index) else { return nil }
-        let position = max(0, playback?.elapsedSeconds ?? snapshot.positionSeconds)
-        return (index, tracks[index], position, playback?.isPlaying == true)
-    }
-
     func prepareMusicCastTicket(for index: Int, position: Double) async throws -> MusicReceiverTicket {
         guard let store, identity == store.music.sessionIdentity else {
             throw LuminaError.notSignedIn
@@ -1337,6 +1342,9 @@ final class NativeAudioSession {
     }
 
     func beginMusicCastHandoff() {
+        #if os(iOS)
+        rateMatching.stop()
+        #endif
         cancelContinuation()
         transport?.pause()
         playback?.receiveAudioState(.init(index: snapshot.currentIndex ?? 0,
@@ -1364,20 +1372,6 @@ final class NativeAudioSession {
         return true
     }
 
-    func musicCastTrack(at index: Int) -> LuminaCore.MusicTrack? {
-        tracks.indices.contains(index) ? tracks[index] : nil
-    }
-
-    func musicCastTracks(from index: Int) -> [(index: Int, track: LuminaCore.MusicTrack)] {
-        guard tracks.indices.contains(index) else { return [] }
-        return Array(tracks[index...].prefix(100).enumerated()).map { offset, track in
-            (index + offset, track)
-        }
-    }
-
-    func musicCastQueueIsLimited(from index: Int, limit: Int) -> Bool {
-        tracks.indices.contains(index) && tracks.distance(from: index, to: tracks.endIndex) > limit
-    }
     func setOutputVolume(_ value: Float) async {
         volumeTask?.cancel()
         #if os(iOS)
@@ -1445,6 +1439,7 @@ final class NativeAudioSession {
     private func clearPlayback() {
         cancelContinuation()
         #if os(iOS)
+        roomController.reset()
         casting.detach()
         #endif
         cancelRestoreTask()

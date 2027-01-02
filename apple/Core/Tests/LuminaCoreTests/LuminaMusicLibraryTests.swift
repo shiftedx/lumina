@@ -97,6 +97,39 @@ final class LuminaMusicLibraryTests: XCTestCase {
         XCTAssertNil(library.homeState.content)
     }
 
+    func testGeneratedMixKindsSendSeedAndRepeatedSuggestionsExclusions() async throws {
+        let requests = MusicRequests()
+        let library = library()
+        library.configure(session: session())
+        MusicURLProtocol.handler = { transport in
+            requests.append(transport.request)
+            transport.respond([trackJSON(id: musicTrackTwoID)])
+        }
+
+        for (kind, seedID, excluded) in [
+            ("similar", musicTrackID, []),
+            ("flow", "playlist-one", []),
+            ("suggestions", "playlist-one", [musicTrackID, musicTrackTwoID]),
+        ] {
+            let tracks = try await library.generatedMix(kind: kind, seedID: seedID, excluding: excluded)
+            XCTAssertEqual(tracks.map(\.id), [musicTrackTwoID])
+        }
+
+        XCTAssertEqual(requests.all.map { $0.url?.path }, [
+            "/Lumina/Music/mixes/similar",
+            "/Lumina/Music/mixes/flow",
+            "/Lumina/Music/mixes/suggestions",
+        ])
+        let suggestionsQuery = try XCTUnwrap(
+            requests.all[2].url.flatMap { URLComponents(url: $0, resolvingAgainstBaseURL: false)?.queryItems }
+        )
+        XCTAssertEqual(suggestionsQuery.first(where: { $0.name == "seed_id" })?.value, "playlist-one")
+        XCTAssertEqual(
+            suggestionsQuery.filter { $0.name == "exclude_item_ids" }.compactMap(\.value),
+            [musicTrackID, musicTrackTwoID]
+        )
+    }
+
     func testOfflineHomeKeepsOnlyMemberLayoutAndSavedOccurrence() async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }

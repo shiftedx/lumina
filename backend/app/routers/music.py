@@ -497,9 +497,9 @@ def playlist_tracks(playlist_id: str, user: User = Depends(get_current_user), db
     return music_playlists.tracks(db, user, playlist_id)
 
 
-def mix(kind: Literal["favorites", "unplayed", "rotation", "radio"], seed_id: str | None = None, user: User = Depends(get_current_user), db: Session = Depends(get_db, scope="function")) -> list[MusicTrack]:
+def mix(kind: Literal["favorites", "unplayed", "rotation", "radio", "similar", "flow", "suggestions"], seed_id: str | None = None, user: User = Depends(get_current_user), db: Session = Depends(get_db, scope="function"), exclude_item_ids: list[str] = Query(default=[])) -> list[MusicTrack]:
     screen_time.enforce(db, user, fresh=True)
-    return music_playlists.mix(db, user, kind, seed_id)
+    return music_playlists.mix(db, user, kind, seed_id, exclude_item_ids)
 
 
 def contextual_mix(

@@ -11,9 +11,9 @@ from sqlalchemy.orm import Session
 from app.config import settings
 from app.db import get_db
 from app.music_schemas import CastControl, CastRequest, MusicHomeLayout, MusicPlaylistSave, MusicQueueRequest
-from app.routers import music, music_listening_session, music_receiver
+from app.routers import jellyfin_music_rooms, music, music_listening_session, music_receiver
 from app.routers.jellyfin_integration import JellyfinCaller, jellyfin_caller
-from app.services import music_home, music_playlists
+from app.services import music_home, music_playlists, screen_time
 from app.services.media_titles import jellyfin_id, parse_item_id
 
 router = APIRouter(prefix="/jellyfin/lumina/music")
@@ -77,8 +77,8 @@ def playlist_tracks(playlist_id: str, caller: Caller, db: Db) -> list:
 
 
 @router.get("/mixes/{kind}")
-def mix(kind: Literal["favorites", "unplayed", "rotation", "radio"], caller: Caller, db: Db, seed_id: str | None = None) -> list:
-    return _native(music.mix(kind, _id(seed_id) if seed_id else None, caller.user, db))
+def mix(kind: Literal["favorites", "unplayed", "rotation", "radio", "similar", "flow", "suggestions"], caller: Caller, db: Db, seed_id: str | None = None, exclude_item_ids: list[str] = Query(default=[])) -> list:
+    return _native(music.mix(kind, _id(seed_id) if seed_id else None, caller.user, db, [_id(value) for value in exclude_item_ids]))
 
 
 @router.get("/contextual-mix")
@@ -93,6 +93,12 @@ def contextual_mix(
     return _native(music.contextual_mix(
         seed_kind, _id(seed_id), [_id(value) for value in exclude_item_ids], caller.user, db,
     ))
+
+
+@router.post("/queue/order")
+def order_upcoming(body: MusicQueueRequest, caller: Caller, db: Db) -> list[int]:
+    screen_time.enforce(db, caller.user, fresh=True)
+    return music_playlists.order_upcoming(db, caller.user, [_id(value) for value in body.item_ids])
 
 
 @router.post("/queue")
@@ -220,3 +226,8 @@ def collection_quality(title_id: str, caller: Caller, db: Db) -> dict:
         "tracks": {jellyfin_id(track.item_id): track.audio_quality.model_dump()
                    for track in tracks if track.audio_quality is not None},
     }
+
+
+# Keep the room contract isolated from the existing music handlers while
+# letting Jellyfin's native /Lumina path middleware see it as one music surface.
+router.include_router(jellyfin_music_rooms.router)

@@ -42,6 +42,14 @@ final class MusicPlaybackPolicyTests: XCTestCase {
         XCTAssertFalse(MusicPlaybackPolicy.canBuffer(duration: 180, sampleRate: 48_000, channels: 8))
     }
 
+    func testKnownLongTracksCanUseBoundedSegmentsWithoutWholeTrackAdmission() {
+        XCTAssertTrue(MusicPlaybackPolicy.canDecodeInSegments(duration: 3_600, sampleRate: 48_000, channels: 2))
+        XCTAssertFalse(MusicPlaybackPolicy.canBuffer(duration: 3_600, sampleRate: 48_000, channels: 2))
+        XCTAssertFalse(MusicPlaybackPolicy.canDecodeInSegments(duration: nil, sampleRate: 48_000, channels: 2))
+        XCTAssertFalse(MusicPlaybackPolicy.canDecodeInSegments(duration: 8 * 24 * 60 * 60, sampleRate: 48_000, channels: 2))
+        XCTAssertFalse(MusicPlaybackPolicy.canDecodeInSegments(duration: 3_600, sampleRate: nil, channels: 2))
+    }
+
     func testQueueTransitionsUsePositionsSoRepeatedTrackIDsDoNotSkipEntries() {
         // Two identical recordings at positions zero and one must still advance once.
         XCTAssertEqual(MusicPlaybackPolicy.nextIndex(current: 0, count: 2, repeatMode: "off"), 1)

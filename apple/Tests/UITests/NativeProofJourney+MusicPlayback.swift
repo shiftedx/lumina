@@ -232,7 +232,11 @@ extension NativeProofJourney {
             try attachFrame(named: "Phone Sleeve player")
             try activateMediaControl(element("audioOptionsButton"))
             try activate(menuAction("Use Horizon presentation"))
-            XCTAssertTrue(waitUntil(timeout: 5) { self.hasVisibleFrame(self.element("audioAlbumArtwork")) })
+            let horizonArtwork = element("audioAlbumArtwork")
+            XCTAssertTrue(waitUntil(timeout: 15) {
+                let frame = horizonArtwork.frame
+                return frame.intersects(window) && abs(frame.width - window.width) < 2
+            }, "Horizon should expand the cover to the visible phone width.")
             XCTAssertTrue(hasVisibleFrame(element("audioPlayPauseButton")),
                           "Horizon keeps playback controls available.")
             try attachFrame(named: "Phone Horizon player")

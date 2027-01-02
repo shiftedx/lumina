@@ -41,6 +41,9 @@ extension PlaybackScreen {
                 phoneAudioHeader
                 if horizon {
                     phoneAudioArtwork(side: geometry.size.width, height: artworkSide + 24, horizon: true)
+                        .overlay {
+                            NativeHorizonVisualizer(session: audioSession, isPlaying: playback.isPlaying)
+                        }
                         .clipped()
                         .padding(.horizontal, -24)
                 } else {
@@ -556,6 +559,9 @@ extension PlaybackScreen {
                     phoneAudioPresentation = phoneAudioPresentation == "horizon" ? "sleeve" : "horizon"
                 }
                 .accessibilityIdentifier("audioPresentationButton")
+                if phoneAudioPresentation == "horizon" {
+                    NativeHorizonVisualizerToggle()
+                }
             }
             Button("Stop", glyph: .stop) { stopAudio() }
                 .accessibilityIdentifier("audioStopButton")

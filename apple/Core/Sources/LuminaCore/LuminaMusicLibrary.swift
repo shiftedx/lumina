@@ -219,9 +219,24 @@ import Observation
         guard owner == generation else { throw CancellationError() }
     }
 
+    public func upcomingOrder(_ ids: [String]) async throws -> [Int] {
+        try await request("queue/order", method: "POST", body: ["item_ids": ids])
+    }
+
     public func mix(_ kind: String, seedID: String? = nil) async throws -> [MusicTrack] {
+        try await mix(kind, seedID: seedID, excluding: [])
+    }
+
+    /// Requests a server-generated mix with a required seed and optional exclusions.
+    /// The server owns the ranking and ordering; this client only presents the result.
+    public func generatedMix(kind: String, seedID: String, excluding itemIDs: [String] = []) async throws -> [MusicTrack] {
+        try await mix(kind, seedID: seedID, excluding: itemIDs)
+    }
+
+    public func mix(_ kind: String, seedID: String? = nil, excluding itemIDs: [String]) async throws -> [MusicTrack] {
         var query: [URLQueryItem] = []
-        if let seedID { query.append(URLQueryItem(name: "seed_id", value: seedID)) }
+        if let seedID { query.append(URLQueryItem(name: "seed_id", value: try safeID(seedID))) }
+        query.append(contentsOf: try itemIDs.map { URLQueryItem(name: "exclude_item_ids", value: try safeID($0)) })
         let tracks: [MusicTrack] = try await request("mixes/\(try safeID(kind))", query: query)
         remember(tracks)
         return tracks
@@ -371,7 +386,7 @@ import Observation
         return value
     }
 
-    private func request<Value: Decodable>(_ path: String, method: String = "GET", query: [URLQueryItem] = [], body: [String: Any]? = nil) async throws -> Value {
+    func request<Value: Decodable>(_ path: String, method: String = "GET", query: [URLQueryItem] = [], body: [String: Any]? = nil) async throws -> Value {
         guard let session else { throw LuminaError.notSignedIn }
         let current = generation
         let request = client.request(origin: session.serverURL, path: "/Lumina/Music/" + path, method: method, query: query,
@@ -379,6 +394,7 @@ import Observation
         do {
             let data = try await client.send(request)
             guard current == generation else { throw CancellationError() }
+            if data.isEmpty, let empty = MusicRoomNoContent() as? Value { return empty }
             return try JSONDecoder().decode(Value.self, from: data)
         } catch LuminaError.http(let code) {
             guard current == generation else { throw CancellationError() }

@@ -1,9 +1,35 @@
 import SwiftUI
 
+@MainActor
+enum NativeMusicLevelMonitoring {
+    private static var referenceCounts: [ObjectIdentifier: Int] = [:]
+
+    static func acquire(_ session: NativeAudioSession) {
+        let identifier = ObjectIdentifier(session)
+        let count = referenceCounts[identifier, default: 0]
+        referenceCounts[identifier] = count + 1
+        if count == 0 {
+            session.attachMusicLevels()
+        }
+    }
+
+    static func release(_ session: NativeAudioSession) {
+        let identifier = ObjectIdentifier(session)
+        guard let count = referenceCounts[identifier] else { return }
+        if count <= 1 {
+            referenceCounts.removeValue(forKey: identifier)
+            session.detachMusicLevels()
+        } else {
+            referenceCounts[identifier] = count - 1
+        }
+    }
+}
+
 struct NativeMusicLevels: View {
     let session: NativeAudioSession
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var hasMonitoringLease = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -17,8 +43,20 @@ struct NativeMusicLevels: View {
                 .accessibilityLabel("Stereo output levels")
             }
         }
-        .onAppear { session.attachMusicLevels() }
-        .onDisappear { session.detachMusicLevels() }
+        .onAppear { beginMonitoring() }
+        .onDisappear { endMonitoring() }
+    }
+
+    private func beginMonitoring() {
+        guard !hasMonitoringLease else { return }
+        NativeMusicLevelMonitoring.acquire(session)
+        hasMonitoringLease = true
+    }
+
+    private func endMonitoring() {
+        guard hasMonitoringLease else { return }
+        NativeMusicLevelMonitoring.release(session)
+        hasMonitoringLease = false
     }
 }
 

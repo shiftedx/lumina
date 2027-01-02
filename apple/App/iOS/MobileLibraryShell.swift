@@ -194,6 +194,14 @@ struct LibraryShellView: View {
             resetHomeNavigation() // Pop Home details, clear its refinement, and return to the top.
             destination = .home
         })
+        .onChange(of: LuminaPhoneSystemSession.shared.openMusicLibrary, initial: true) { _, requested in
+            guard requested else { return }
+            LuminaPhoneSystemSession.shared.openMusicLibrary = false
+            guard isLibraryCategoryAvailable(.music) else { return }
+            libraryPath = NavigationPath()
+            category = .music
+            destination = .library
+        }
         .onChange(of: store.availableLibraryCategories, initial: true) { _, available in
             guard !isLibraryCategoryAvailable(category) else { return }
             libraryPath = NavigationPath()

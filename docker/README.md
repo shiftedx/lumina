@@ -34,12 +34,12 @@ until those books are no longer needed. No schema migration is required.
 
 ## Install
 
-The release Compose file defaults to the pinned multi-platform image `ghcr.io/shiftedx/lumina:0.9.0` for amd64 and arm64. It pulls the published image; it does not build on the host.
+The release Compose file defaults to the pinned multi-platform image `ghcr.io/shiftedx/lumina:0.9.1` for amd64 and arm64. It pulls the published image; it does not build on the host.
 
 ```bash
 mkdir lumina && cd lumina
-curl -fsSLO https://github.com/shiftedx/lumina/releases/download/v0.9.0/docker-compose.yml
-curl -fsSLO https://github.com/shiftedx/lumina/releases/download/v0.9.0/SHA256SUMS
+curl -fsSLO https://github.com/shiftedx/lumina/releases/download/v0.9.1/docker-compose.yml
+curl -fsSLO https://github.com/shiftedx/lumina/releases/download/v0.9.1/SHA256SUMS
 grep 'docker-compose.yml$' SHA256SUMS | shasum -a 256 -c -
 cat > .env <<EOF
 LUMINA_RUNTIME_UID=$(id -u)
@@ -52,7 +52,7 @@ docker compose ps          # lumina must report "healthy"
 
 Open <http://127.0.0.1:8765>. Stop with `docker compose down`; logs with `docker compose logs --tail=100 lumina`.
 
-To keep a release-tag checkout for Compose overrides, clone the same release instead: `git clone --branch v0.9.0 --depth 1 https://github.com/shiftedx/lumina lumina`. Create the same `.env`, then run the same `pull` and `up -d --no-build` commands. The optional hardware and HTTPS sections below download their companion release files.
+To keep a release-tag checkout for Compose overrides, clone the same release instead: `git clone --branch v0.9.1 --depth 1 https://github.com/shiftedx/lumina lumina`. Create the same `.env`, then run the same `pull` and `up -d --no-build` commands. The optional hardware and HTTPS sections below download their companion release files.
 
 ### Build from source
 
@@ -75,9 +75,9 @@ For hosts without Landlock, append `-f docker-compose.parser-namespace.yml` to t
 For a downloaded release, retrieve and verify both optional files beside the existing Compose configuration:
 
 ```bash
-curl -fsSLO https://github.com/shiftedx/lumina/releases/download/v0.9.0/docker-compose.parser-namespace.yml
+curl -fsSLO https://github.com/shiftedx/lumina/releases/download/v0.9.1/docker-compose.parser-namespace.yml
 mkdir -p docker
-curl -fsSL https://github.com/shiftedx/lumina/releases/download/v0.9.0/parser-namespace-seccomp.json -o docker/parser-namespace-seccomp.json
+curl -fsSL https://github.com/shiftedx/lumina/releases/download/v0.9.1/parser-namespace-seccomp.json -o docker/parser-namespace-seccomp.json
 grep 'docker-compose.parser-namespace.yml$' SHA256SUMS | shasum -a 256 -c -
 (cd docker && grep 'parser-namespace-seccomp.json$' ../SHA256SUMS | shasum -a 256 -c -)
 ```
@@ -113,7 +113,7 @@ All settings are `LUMINA_*` environment variables (full list: `backend/app/confi
 | `LUMINA_JELLYFIN_TRACE` | `0` | `1` logs each Jellyfin request's method, route template and query parameter names (never values or headers). Use it only while capturing client traffic. |
 | `LUMINA_LAN_HTTP` | `false` | `true` serves plain http on a private LAN IP without a proxy. Set it only through the override in "LAN HTTP mode". |
 | `TZ` | `UTC` | Server time zone, e.g. `America/Chicago`. Library scans set to **Nightly at** use it. See "Automatic scans and folder watching". |
-| `LUMINA_DOCKER_IMAGE` | `ghcr.io/shiftedx/lumina:0.9.0` | Pinned published image. Set `lumina:local` only when intentionally building the checked-out source. |
+| `LUMINA_DOCKER_IMAGE` | `ghcr.io/shiftedx/lumina:0.9.1` | Pinned published image. Set `lumina:local` only when intentionally building the checked-out source. |
 
 AI and ASR values are only defaults: an admin can change or clear them under **Manage Server → AI features** (the API key is write-only there). Tunables such as `LUMINA_QUARANTINE_RETENTION_HOURS`, `LUMINA_REMOTE_STREAM_*`, `LUMINA_RELAY_*` and `LUMINA_LIVE_RECORDING_*` keep safe defaults; add them to the `environment:` block only when you need to.
 
@@ -493,7 +493,7 @@ To update, set or replace the image line in `.env` with the exact release you wa
 Set this line in `.env` (replace an existing `LUMINA_DOCKER_IMAGE` line):
 
 ```dotenv
-LUMINA_DOCKER_IMAGE=ghcr.io/shiftedx/lumina:0.9.0
+LUMINA_DOCKER_IMAGE=ghcr.io/shiftedx/lumina:0.9.1
 ```
 
 ```bash
@@ -501,7 +501,7 @@ docker compose pull lumina
 docker compose up -d --no-build lumina
 ```
 
-For a checkout-based install, first update the Compose file with `git fetch origin tag v0.9.0 && git checkout --detach v0.9.0`. Lumina supports only the current schema-44 database. Before changing the running image, make and verify a backup; an older, newer, foreign, or corrupt database is refused without modification. A current-schema backup can be restored with the current release.
+For a checkout-based install, first update the Compose file with `git fetch origin tag v0.9.1 && git checkout --detach v0.9.1`. Lumina supports only the current schema-44 database. Before changing the running image, make and verify a backup; an older, newer, foreign, or corrupt database is refused without modification. A current-schema backup can be restored with the current release.
 
 ### Retaining a rollback image
 
@@ -691,7 +691,7 @@ Lumina detects usable H.264, HEVC and AV1 encoders with real one-frame encodes b
 The Intel QSV and VA-API overrides both expose `/dev/dri` and grant only its host render group:
 
 ```bash
-curl -fsSLO https://github.com/shiftedx/lumina/releases/download/v0.9.0/docker-compose.qsv.yml
+curl -fsSLO https://github.com/shiftedx/lumina/releases/download/v0.9.1/docker-compose.qsv.yml
 echo "LUMINA_RENDER_GID=$(stat -c %g /dev/dri/renderD128)" >> .env
 # Intel QSV
 docker compose -f docker-compose.yml -f docker-compose.qsv.yml up -d --no-build
@@ -780,9 +780,9 @@ Direct LAN HTTP responses compress text assets and JSON when the client accepts 
 Keep port 8765 on loopback. The only supported remote topology is one TLS-terminating Caddy proxy in front of Lumina (`docker-compose.https.example.yml` + `docker/Caddyfile.example`). Create the first administrator over loopback first: remote mode refuses to start on an empty database.
 
 ```bash
-curl -fsSLO https://github.com/shiftedx/lumina/releases/download/v0.9.0/docker-compose.https.example.yml
+curl -fsSLO https://github.com/shiftedx/lumina/releases/download/v0.9.1/docker-compose.https.example.yml
 mkdir -p docker
-curl -fsSL https://github.com/shiftedx/lumina/releases/download/v0.9.0/Caddyfile.example -o docker/Caddyfile.example
+curl -fsSL https://github.com/shiftedx/lumina/releases/download/v0.9.1/Caddyfile.example -o docker/Caddyfile.example
 echo LUMINA_HOSTNAME=vault.example.com >> .env
 docker compose -f docker-compose.yml -f docker-compose.https.example.yml pull
 docker compose -f docker-compose.yml -f docker-compose.https.example.yml up -d --no-build
@@ -995,9 +995,11 @@ On the first v3 boot after an upgrade, restart recovery re-queues any `queued` o
 
 ### Optional loudness and caption backfills
 
-Automatic loudness analysis and caption ingestion are quiet by default. Existing automatically queued caption jobs remain pending; they are not deleted or marked failed. Requested-item loudness work and explicitly requested caption bulk work run once the app is quiet. Interactive caption generation and playback subtitle extraction remain available on demand.
+Music imports automatically analyze new and changed tracks for loudness and waveforms. On startup the worker resumes unfinished music, including tracks with loudness but no waveform. It works one file at a time after 30 seconds of quiet. A configured maintenance window also limits this automatic music work. No window is required for music.
 
-To enable automatic backfills during a daily maintenance window, add both variables to the Compose `environment:` block (or the native service environment) and set both `LUMINA_BACKGROUND_BACKFILL_START_HOUR` and `LUMINA_BACKGROUND_BACKFILL_END_HOUR` to different integers from 0 through 23. For example, `2` and `5` allow work from 02:00 inclusive to 05:00 exclusive in the server's local timezone (`TZ` in Docker). A start later than the end crosses midnight. Leaving both unset disables automatic backfills; incomplete or empty windows are rejected at startup.
+Automatic loudness analysis for other media and automatic caption ingestion are disabled by default. Existing automatically queued caption jobs remain pending; they are not deleted or marked failed. Requested-item loudness work and explicitly requested caption bulk work run once the app is quiet. Interactive caption generation and playback subtitle extraction remain available on demand.
+
+To enable automatic backfills during a daily maintenance window, add both variables to the Compose `environment:` block (or the native service environment) and set both `LUMINA_BACKGROUND_BACKFILL_START_HOUR` and `LUMINA_BACKGROUND_BACKFILL_END_HOUR` to different integers from 0 through 23. For example, `2` and `5` allow work from 02:00 inclusive to 05:00 exclusive in the server's local timezone (`TZ` in Docker). A start later than the end crosses midnight. Leaving both unset disables non-music backfills; incomplete or empty windows are rejected at startup.
 
 Loudness and background caption extraction share one running media-child slot; interactive subtitle extraction keeps its own path. Artwork preparation and unrelated AI workers are outside this slot. Authenticated app activity pauses background media children immediately. They remain paused until requests finish and the app has been quiet for 30 seconds; maintenance work also pauses when its window closes. Authenticated polling counts conservatively as app use; passive server-sent event connections alone do not keep the server busy indefinitely. Paused time does not consume extraction/analysis timeouts. Scheduled recordings and backups continue independently.
 

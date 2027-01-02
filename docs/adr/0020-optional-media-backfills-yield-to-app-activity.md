@@ -21,3 +21,9 @@ Full-file loudness measurement and automatic caption ingestion can keep a large 
 The default server does less optional analysis without changing the media playback decision or schema. Fresh normalization measurements and automatically ingested captions may wait until a requested-item quiet period or an operator-enabled maintenance window. Authenticated polling conservatively counts as activity except the identity-free library progress endpoint. This passive endpoint must let the idle grace period elapse; browsing, playback and all writes retain activity protection. Empty queues and disabled backfills must avoid repeated broad database selection.
 
 Amendment (2026-10-22): finite POST household-transfer streams retain authenticated activity until the response finishes or disconnects. They perform user-requested work, so optional analysis must remain paused while histories are read and committed. Passive GET subscriptions retain the header-time release.
+
+## Music import amendment in 0.9.1
+
+Music discovery needs both loudness and waveform measurements before the first play. Imported tracks now enter the existing low-priority worker after codec probing. A configured maintenance window still applies. With no window, music analysis proceeds during quiet periods. Listener requests keep priority. Caption and non-music backfill rules remain unchanged.
+
+The worker uses stored probe results as its durable queue. It checks enabled, available music in bounded batches on startup and after changed imports, including tracks with loudness but no waveform. It skips completed and terminal records so a silent or unsupported track cannot repeatedly occupy the worker. Older installations may need a one-time pass over tracks missing waveforms.
